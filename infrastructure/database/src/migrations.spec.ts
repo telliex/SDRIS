@@ -88,9 +88,25 @@ describe('committed migrations', () => {
     }
   });
 
+  it('retains the applied 0001 and 0002 checksums', () => {
+    assert.deepEqual(
+      migrations.slice(0, 2).map((migration) => migration.checksum),
+      [
+        'c9add3b033050413c54e851957ba9fdec6e3513ffc35668bb1c4b6aba916847b',
+        'b4914ddb67a28615d9342ebac4bbcada02fa8ccbbaea28f0f0721ff61eac0f49',
+      ],
+    );
+  });
+
   it('the Investigation tables live only in the investigation schema', () => {
     const sql = migrations.map((m) => m.sql).join('\n');
-    for (const table of ['uut', 'test_attempt', 'investigation_case', 'case_test_attempt_link']) {
+    for (const table of [
+      'uut',
+      'test_attempt',
+      'investigation_case',
+      'case_test_attempt_link',
+      'audit_record',
+    ]) {
       assert.match(sql, new RegExp(`create table investigation\\.${table} `));
     }
     assert.doesNotMatch(sql, /failure_observation/, 'FailureObservation is deferred (Owner Q8)');

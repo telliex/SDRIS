@@ -174,6 +174,7 @@ test(
       'no NODE_OPTIONS',
       'no .ts extension handler registered',
       'composition returns a service',
+      'audit migration creates an empty Investigation audit table',
       'positive control: an ephemeral principal obtains a handle that resolves',
       'every refusal happened before any query or connection checkout',
       'authentication and authorization refuse in order with the approved error codes',

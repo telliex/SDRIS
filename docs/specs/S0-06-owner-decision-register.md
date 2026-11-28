@@ -314,3 +314,173 @@ WP-03 implementation authorization is OPEN FOR WP-03 ONLY. It is not open for WP
 | S0-06                                                                                                                                                                 | **IN PROGRESS**, not complete                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 WP-03 acceptance is not production authentication approval: the synthetic issuer is local and test only and has no production counterpart. The documentation commit that records this acceptance received no independent review.
+
+### WP-04 execution baseline and authorization record (ADR governance G-2)
+
+The Engineering Owner approved `f7d400e94c19786a06975030f9aa426722bee252` as the WP-04 execution baseline and authorized only WP-04 implementation and verification. The authorization was given in the project conversation in response to the request for the Engineering Owner's confirmation.
+
+| Field                       | Value                                                                                                                                    |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Decision authority          | Engineering Owner                                                                                                                        |
+| Authorized executor         | Codex, under the Owner's bounded authorization                                                                                           |
+| Reviewed contract           | S0-06 specification §4 and WP-04 implementation plan, under D4–D6 and accepted ADR-025 Amendment A5                                      |
+| Execution-start HEAD        | `f7d400e94c19786a06975030f9aa426722bee252`, independently matched to remote `main` before creating `codex/s0-06-wp-04-audit-persistence` |
+| Authorized scope            | WP-04 audit schema, persistence port and adapter, readiness check, migration inventory, and applicable verification                      |
+| Exclusions                  | WP-05 command wiring and activation, WP-06, production deployment, push, PR creation, merge, and changes to the approved architecture    |
+| Completion and verification | Report implementation checks, followed by independent review and Owner acceptance                                                        |
+| Independent review          | PENDING                                                                                                                                  |
+
+WP-04 implementation and verification are authorized. The accepted WP-03 implementation remains integrated. WP-05 and WP-06 still require separate authorization.
+
+### WP-04 historical ratification, acceptance and integration closure record (ADR governance G-2)
+
+This record supplements, and does not replace, the entry "WP-04 execution baseline and authorization record" above (commit `88d5955`). That entry stays as written. This record states what could and could not be verified about it.
+
+**Owner decision (Engineering Owner, recorded 2026-11-28, quoted verbatim):**
+
+> ### SDRIS S0-06 WP-04 — Engineering Owner Decision
+>
+> 我以 SDRIS Engineering Owner 身分，針對現有 WP-04 Implementation 作出以下正式決策。
+>
+> ### Approved References
+>
+> WP-04 Execution Baseline：`f7d400e94c19786a06975030f9aa426722bee252`
+>
+> Reviewed WP-04 Implementation：`fdf5059b6f6023bd0fead0ab1bb45d20341b8690`
+>
+> Existing Feature Branch：`codex/s0-06-wp-04-audit-persistence`
+>
+> ### WP04-D1 — Historical Implementation Ratification
+>
+> APPROVE WITH CONDITIONS。
+>
+> 我確認目前缺乏可驗證的原始 WP-04 Implementation Authorization。
+>
+> 在既有 G-2 治理規則允許的前提下，正式追認上述 Reviewed Implementation SHA 所包含的四個既有 Commit 與已核准 WP-04 實作範圍。
+>
+> 本次追認不得被記錄為先前已存在的授權，不得補造歷史授權原文或日期。
+>
+> 若既有治理規則不允許本次追認，必須停止並回報。
+>
+> ### WP04-D2 — Agent Role Assignment
+>
+> APPROVE WITH CONDITIONS。
+>
+> 本次 WP-04 採用：
+>
+> - Codex：Implementation Executor。
+> - Claude Code：Independent Reviewer。
+>
+> 必須確認實際 Implementation Executor，不能僅依 Git Author Identity 或未經驗證的 Register Entry 作出判斷。
+>
+> 本次角色分工僅適用於 WP-04，不自動延伸至 WP-05 或 WP-06。
+>
+> ### WP04-D3 — Independent Review Acceptance
+>
+> APPROVE。
+>
+> 在確認 Claude Code 未參與 WP-04 Implementation，且符合 G2-07 Independent Verification 要求的前提下，正式接受 Claude Code 已完成的：READY FOR OWNER ACCEPTANCE WITH CONDITIONS 作為 WP-04 Independent Review Evidence。
+>
+> 不要求重複進行完整 Technical Review。
+>
+> ### WP04-D4 — Readiness Check Limitation
+>
+> APPROVE。
+>
+> 接受 assertAuditSchemaReady 目前驗證 Trigger Identity 與 Configuration，但不驗證 reject_audit_mutation Function Body Integrity 的限制。
+>
+> 將此限制記錄至既有 OBL-AUD-1。
+>
+> 不要求本次增加 Function Hash、修改 Architecture Contract 或額外 Production Code Changes。
+>
+> OBL-AUD-1 維持 OPEN。
+>
+> ### WP04-D5 — Governance Record Correction
+>
+> AUTHORIZE。
+>
+> 依 G-2 授權 Claude Code：
+>
+> 1. 驗證既有治理規則是否允許本次有限範圍的歷史追認。
+> 2. 驗證 WP-03 Integration、WP-04 Execution Baseline、Reviewed Implementation SHA、Commit Ancestry 與實際 Executor。
+> 3. 記錄本次 Owner Decision 原文。
+> 4. 保留原始 Authorization Record 與歷史證據，明確補充先前授權證據不足的事實。
+> 5. 記錄 Claude Code Independent Review、Owner 對 Reviewer Assignment 的確認，以及已接受的 Readiness Limitation。
+> 6. 同步必要的既有治理文件。
+>
+> 僅允許必要的 docs-only Changes，不得修改已審查的 Production Code、Tests、Migration、Dependencies 或 Architecture Contract。
+>
+> ### WP-04 Formal Acceptance
+>
+> 在 WP04-D1 至 WP04-D5 的所有必要條件均滿足後，正式核准 WP-04 Audit Persistence Acceptance。
+>
+> 核准範圍限於已審查的 Implementation SHA：`fdf5059b6f6023bd0fead0ab1bb45d20341b8690`
+>
+> 允許沿用確實對應上述 SHA 的完整測試證據；僅在必要證據不足時補跑相關測試。
+>
+> ### Conditional Integration Authorization
+>
+> 依 G-2 授權 Claude Code：
+>
+> 1. Fetch 並驗證遠端 main 仍等於已核准 WP-04 Execution Baseline。
+> 2. 確認上述治理條件與 Acceptance Conditions 全部滿足。
+> 3. 建立必要的 docs-only Acceptance Commit。
+> 4. 驗證最終 PR HEAD 與已審查 Implementation SHA 之間僅有授權的文件異動。
+> 5. 正常 Push 現有 Feature Branch。
+> 6. 建立以 main 為 Base Branch 的 WP-04 Pull Request。
+> 7. 驗證遠端 PR HEAD、Baseline、必要檢查與 Mergeability。
+> 8. 僅在所有必要條件滿足、無未審查程式碼變更、無 Baseline Drift 且 PR 可合併時，授權以 Merge Commit 合併至 main。
+> 9. 合併後驗證實際 main SHA、Merge Commit Parents、Commit Ancestry 與 Tree Integrity。
+> 10. 確認 WP-04 Implementation Authorization CLOSED。
+>
+> ### Remaining Obligations
+>
+> - WP-01 至 WP-03：ACCEPTED AND INTEGRATED。
+> - FU-3：CLOSED。
+> - FU-1、FU-2、FU-4：TRACKED。
+> - OBL-SEC-1、OBL-AUD-1：OPEN。
+> - Production Security Log Retention：OUTSTANDING。
+> - WP-05、WP-06：NOT AUTHORIZED。
+>
+> 本次不授權 Audit Activation、WP-05 Wiring、Atomic Audit Integration、Recovery Implementation、Architecture Contract Changes、額外 Production Code Changes、Squash、Rebase、Force Push 或 Deployment。
+>
+> 本次授權不包含 WP-05 Execution Baseline Approval。
+>
+> 若任何必要條件不滿足，停止並回報，不得自行擴張授權。
+
+**Owner supplemental decision (Engineering Owner, recorded 2026-11-28, quoted verbatim):**
+
+> 我以 SDRIS Engineering Owner 身分，確認接受前次提出的 Supplemental Reviewer Decision。
+>
+> **1. Executor Provenance** 接受新取得的 Codex Execution Provenance Evidence，作為確認實際 Implementation Executor 的依據。Executor: Codex；Session ID: `01a20706-2a0d-7cb0-a4b2-feab6d779674`；Execution Turn ID: `01a221a7-704c-7ca2-b288-3aad18917d61`；Reviewed Implementation SHA: `fdf5059b6f6023bd0fead0ab1bb45d20341b8690`。請直接查閱原始 Transcript，Relevant lines: 1075, 1092, 1113, 1289, 1292, 1309。確認四個 Commit 的實際執行來源，並讀取完整原始授權訊息。若原始 Implementation Authorization 仍不完整，依已核准的 WP04-D1 Historical Ratification 與 G2-10 處理，不得補造歷史授權。
+>
+> **2. Independent Reviewer Acceptance** 正式接受 Claude Code 的 Session-level Independence Attestation。在符合 G2-07 且無相反證據顯示該 Reviewer 參與被審查實作的前提下，接受 Claude Code 已完成的 READY FOR OWNER ACCEPTANCE WITH CONDITIONS 作為 WP-04 Independent Verification Evidence。如實記錄 Reviewer Independence 的證據範圍及限制。不要求第二位 Reviewer，不要求重複完整 Technical Review。
+>
+> **3. Resume Execution** 依先前已核准的 WP04-D1 至 WP04-D5、Formal Acceptance 與 Conditional Integration Authorization，從停止的 Phase A 繼續執行。完成剩餘必要驗證後，直接執行：Resolve WP04-D2 and WP04-D3；Record Historical Ratification under G2-10；Record actual Executor and Independent Reviewer evidence；Record accepted readiness limitation under OBL-AUD-1；Record WP-04 Formal Acceptance；Create the authorized docs-only Acceptance Commit；Push the existing feature branch；Create the WP-04 Pull Request；Execute the conditionally authorized Merge Commit；Verify actual main SHA, Merge Parents, Ancestry and Tree Integrity；Close WP-04 Implementation Authorization。
+
+These are the current Owner decisions. They are **not** evidence that the same authorization existed before the four WP-04 commits were created.
+
+| Field                                                             | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Decision authority                                                | Engineering Owner                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| WP-04 execution baseline                                          | `f7d400e94c19786a06975030f9aa426722bee252` (the PR #12 merge commit; parents `6b3039e15c859974dfe7e014e5e50f6e54774f5b` and `ebd4a0fa7363e17462ca194abf447316c4e2f261`; verified equal to remote `main` before this record)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Reviewed implementation                                           | `fdf5059b6f6023bd0fead0ab1bb45d20341b8690` on `codex/s0-06-wp-04-audit-persistence`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| The four commits covered by the ratification                      | `88d5955451c75f7c44318cbd0d6560011443099a` docs record; `5559a82b15acedf4fc5fdaa940096dc50ce80b79` migration 0003; `2f0d8fc8945d28453fbd63cef274138955456053` audit port, adapter and readiness check; `fdf5059b6f6023bd0fead0ab1bb45d20341b8690` PostgreSQL tests. Fifteen files changed against the baseline                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| What the original authorization was                               | The Owner's message of the Codex session (below) approved the baseline and authorized "me", the receiving Codex session, to implement and verify only WP-04. It is short: it contains none of the elements of G2-03 beyond the baseline and the one-sentence scope (no closed operation list, no exclusions, no verification conditions). The table in the entry of `88d5955` was composed by the executor and does not appear in the Owner's message. The gap is therefore not that no authorization was given, but that the authorization that was given is incomplete under G2-03                                                                                                                                                                                                                                                                                                                                                                                              |
+| Verbatim original authorization                                   | "身分核准 `f7d400e94c19786a06975030f9aa426722bee252` 為 WP-04 執行基線，並授權我**僅實作與驗證 WP-04**" (user message, 2026-11-28T10:15:51Z, Codex session `01a20706-2a0d-7cb0-a4b2-feab6d779674`, turn `01a221a7-704c-7ca2-b288-3aad18917d61`, transcript line 1075, provenance recorded as user input). No date or wording has been added to it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Actual implementation executor                                    | **Codex**, verified from the Codex transcript (read directly by Claude Code on 2026-11-28) and cross-checked with the repository. Line 1092: the branch is created from the baseline by the executor's tool call (10:16:08Z). Line 1113: migration 0003 is written (10:17:22Z; the file modification time in the repository is 02:17:22 -0800, the same instant). Line 1289: one tool call creates the four commits (10:21:45Z; all four commit timestamps in the repository are 02:21:49 -0800). Line 1292: its output lists the four short SHAs, subjects and change counts, which match the repository exactly (1 file +17; 5 files +110 -4; 6 files +180 -3; 3 files +350 -1). Line 1309: the final report names `fdf5059b6f6023bd0fead0ab1bb45d20341b8690` as HEAD. The turn contains one user message (the authorization above) and 31 tool calls, one of them the commit call. Git author identity (`Telliex Chiu`, no co-author trailer) is not evidence and was not used |
+| Limits of the executor evidence                                   | The transcript shows the first three commits by short SHA; they match by prefix, subject and change counts to the full SHAs in the repository, not by a full-SHA string in the transcript. The transcript is a local file of the Owner and is not committed; this record cites the session and turn identifiers and line numbers, not the file path                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Governing basis for the ratification                              | **G2-10** (README conventions, ADR governance G-2): "G-2 is prospective and legitimizes no earlier operation. A historical procedural deviation needs its own explicit, bounded Owner decision naming the operations and commits." WP04-D1 is such a decision: separate, explicit, naming the four commits above and the approved WP-04 scope. This ratification does not rely on the A5 ratification, which was its own bounded decision. G2-03 and G2-06 are the provisions the original record fell short of; G2-10 is the provision that allows the Owner to resolve that shortfall afterwards                                                                                                                                                                                                                                                                                                                                                                                |
+| Scope of the ratification                                         | The four commits above and the approved WP-04 scope (audit schema, port, adapter, readiness check, migration inventory and their verification). It is **not** recorded as an authorization that existed beforehand, it does not extend to WP-05, WP-06 or any other operation, and it does not remove the historical evidence gap, which stays visible in this record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Roles for WP-04 only                                              | Implementation executor: Codex (verified above). Independent reviewer: Claude Code (designated by the Owner by WP04-D2 and the supplemental decision, after the review had been done, and not before). Delegated execution of this governance record and the conditional integration: Claude Code. WP-05 and WP-06 roles are not assigned                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Independent review                                                | Claude Code, against `fdf5059b6f6023bd0fead0ab1bb45d20341b8690`, disposition **READY FOR OWNER ACCEPTANCE WITH CONDITIONS**, kept as the original verdict: (1) the readiness check does not detect replacement of the trigger function body; (2) the original authorization record could not be verified. Condition 1 is accepted by the Owner as the limitation below. Condition 2 is resolved by this record: the authorization message and the executor are now verified, and its incompleteness is ratified under G2-10                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Reviewer independence (G2-07)                                     | **Session-level attestation, accepted by the Owner.** The Claude Code session that reviewed did not create or modify any of the four commits: its own repository history contains no WP-04 commit, and the transcript shows the commits created by the Codex turn. **Limit:** this does not attest anything about other Claude Code sessions; the Owner accepted that limit and does not require a second reviewer. The reviewer's own later documentation changes (this record) are not independently reviewed                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Independent review evidence                                       | At the exact reviewed SHA, clean tracked tree: `check:structure`, `check:architecture` (100 files, 10 type surfaces), `typecheck`, `lint`, `build` pass; `pnpm test` 271; unit database 32, investigation 197, api 129; `pnpm db:test` database integration 53, investigation integration 6, api integration 66, compiled runtime 5; 0 failed and 0 skipped; tracked-file formatting and `git diff --check` pass; `pnpm format:check` fails only for the untracked Codex reference report. Reviewer probes: 44 migration and constraint checks without failure, including a byte-for-byte upgrade from 0002 with existing domain data; token probes (missing, null, falsy, forged, ended tokens refused with no pool fallback; valid token commits and rolls back with its unit); readiness negative probes 9 of 10 detected. The counts are per suite and are not summed                                                                                                         |
+| Evidence limitations                                              | The new tests were not mutation-tested. The probe that deletes the referenced case does not isolate the audit foreign key, because link rows also block that delete; the foreign key is shown by the rejected insert (23503). The review did not repeat the executor's own run, and the executor's report counts (130 database-dependent tests) were not independently combined with the reviewer's. The evidence was reused for acceptance and not rerun, because no commit has been added to the branch since the review                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Accepted readiness limitation (WP04-D4), recorded under OBL-AUD-1 | "The audit schema readiness check verifies trigger identity and configuration but does not verify trigger function body integrity. Replacement of the reject_audit_mutation function body with a no-op was not detected by the independent review probe. This limitation is accepted for WP-04 and remains subject to OBL-AUD-1 production security disposition." Append-only enforcement by the triggers, verification of trigger identity and configuration, trigger function body integrity, protection against privileged DDL and tamper-evidence are separate things: only the first two are verified. The triggers do not protect against a privileged database administrator. No function hash is added, and the readiness check and migration 0003 are unchanged                                                                                                                                                                                                          |
+| Formal acceptance                                                 | WP-04 Audit Persistence is accepted by the Owner for the reviewed implementation `fdf5059b6f6023bd0fead0ab1bb45d20341b8690` only, effective on the conditions of WP04-D1 to WP04-D5, which this record resolves. Integration is conditional on the authorized merge of its pull request by a merge commit. This record states no merge SHA: the actual merge commit and `main` SHA are reported at integration and are not written into the repository by a further commit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| WP-04 implementation authorization                                | **CLOSED, effective on successful integration**; no further WP-04 implementation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Not authorized by this record                                     | Audit activation, WP-05 wiring, atomic audit integration, recovery implementation, WP-05 and WP-06, a WP-05 execution baseline, architecture contract changes, extra production code changes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Obligations, unchanged                                            | FU-3 CLOSED; FU-1, FU-2 and FU-4 TRACKED; OBL-SEC-1 and **OBL-AUD-1 OPEN**; Production Security Log retention OUTSTANDING; S0-06 IN PROGRESS                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+
+The documentation commit that records this acceptance is not part of the reviewed implementation and was not independently reviewed. WP-04 integration establishes no production audit activation.

@@ -67,6 +67,11 @@ const causedBy = (error, pattern) => {
       'migration',
       path.join(repo, 'infrastructure', 'database', 'migrations'),
     );
+    check(
+      'audit migration creates an empty Investigation audit table',
+      (await pool.query('select count(*)::int as n from investigation.audit_record')).rows[0].n ===
+        0,
+    );
     // Paired startup verification (specification 3.2): the positive control, then the same code, database and
     // principal list with only the environment changed. A refusal must carry code SYNTHETIC_IDENTITY_FORBIDDEN
     // and happen before any query or connection checkout.
