@@ -47,6 +47,7 @@ describe('migrations against real PostgreSQL', () => {
     assert.deepEqual(applied, [
       '0001_create_bounded_context_schemas.sql',
       '0002_create_investigation_case_tables.sql',
+      '0003_create_investigation_audit_record.sql',
     ]);
     const rows = await q(
       `select nspname, obj_description(oid, 'pg_namespace') as description from pg_namespace where nspname = any($1)`,
@@ -63,6 +64,7 @@ describe('migrations against real PostgreSQL', () => {
       [SCHEMA_NAMES],
     );
     assert.deepEqual(rows, [
+      { table_schema: 'investigation', table_name: 'audit_record' },
       { table_schema: 'investigation', table_name: 'case_test_attempt_link' },
       { table_schema: 'investigation', table_name: 'investigation_case' },
       { table_schema: 'investigation', table_name: 'test_attempt' },
@@ -81,12 +83,15 @@ describe('migrations against real PostgreSQL', () => {
       SCHEMA_NAMES,
     ]);
     assert.deepEqual(after, before);
-    assert.equal((await q('select count(*)::int as n from system.schema_migrations'))[0].n, 2);
+    assert.equal(
+      (await q('select count(*)::int as n from system.schema_migrations'))[0].n,
+      COMMITTED,
+    );
   });
 
   it('makes applied versions observable with a checksum', async () => {
     const status = await scriptStatus(target.connection.pool, 'migration', MIGRATIONS);
-    assert.equal(status.length, 2);
+    assert.equal(status.length, COMMITTED);
     assert.ok(status.every((s) => s.state === 'applied'));
     assert.ok(status[0]!.appliedAt instanceof Date);
     const [row] = await q(
@@ -138,7 +143,7 @@ describe('migrations against real PostgreSQL', () => {
     await q(
       `insert into system.schema_migrations (version, name, checksum) values ('0005', 'later', 'x')`,
     );
-    const dir = scratchMigrations({ '0003_late.sql': 'create schema late_schema;' });
+    const dir = scratchMigrations({ '0004_late.sql': 'create schema late_schema;' });
     // 0005 has no file here, so supply a file for it to isolate the ordering rule.
     writeFileSync(path.join(dir, '0005_later.sql'), 'x');
     await q(`update system.schema_migrations set checksum = $1 where version = '0005'`, [
