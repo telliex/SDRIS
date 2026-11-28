@@ -1,8 +1,8 @@
-import { integer, pgSchema, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { integer, jsonb, pgSchema, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 /**
- * Drizzle table definitions for the Investigation context. They mirror migration
- * 0002_create_investigation_case_tables.sql, which stays the authoritative schema definition.
+ * Drizzle table definitions for the Investigation context. They mirror the SQL migrations,
+ * which remain the authoritative schema definitions.
  * ORM models are an internal detail of this adapter and never become domain entities.
  */
 const investigation = pgSchema('investigation');
@@ -35,4 +35,21 @@ export const caseTestAttemptLink = investigation.table('case_test_attempt_link',
   uutId: uuid('uut_id').notNull(),
   role: text('role').notNull(),
   linkedAt: timestamp('linked_at', { withTimezone: true, mode: 'date' }).notNull(),
+});
+
+export const auditRecord = investigation.table('audit_record', {
+  auditId: uuid('audit_id').primaryKey(),
+  action: text('action').notNull(),
+  actorType: text('actor_type').notNull(),
+  actorId: uuid('actor_id').notNull(),
+  actorKind: text('actor_kind').notNull(),
+  subjectType: text('subject_type').notNull(),
+  subjectId: uuid('subject_id').notNull(),
+  caseId: uuid('case_id').references(() => investigationCase.id),
+  occurredAt: timestamp('occurred_at', { withTimezone: true, mode: 'date' }).notNull(),
+  correlationId: text('correlation_id').notNull(),
+  causationId: uuid('causation_id'),
+  source: text('source').notNull(),
+  schemaVersion: integer('schema_version').notNull(),
+  details: jsonb('details'),
 });

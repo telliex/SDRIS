@@ -21,3 +21,6 @@ export type {
 } from '../application/investigation-service';
 export type { ActorHandle } from '../application/ports/actor-resolver';
 export type { AccessError, RequestContext } from '../application/access-control';
+
+export type { InvestigationAuditAction, InvestigationAuditEntry } from '../application/audit-entry';
+export type { AuditTransactionRequiredError } from '../application/ports/audit-writer';
