@@ -314,3 +314,20 @@ WP-03 implementation authorization is OPEN FOR WP-03 ONLY. It is not open for WP
 | S0-06                                                                                                                                                                 | **IN PROGRESS**, not complete                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 WP-03 acceptance is not production authentication approval: the synthetic issuer is local and test only and has no production counterpart. The documentation commit that records this acceptance received no independent review.
+
+### WP-04 execution baseline and authorization record (ADR governance G-2)
+
+The Engineering Owner approved `f7d400e94c19786a06975030f9aa426722bee252` as the WP-04 execution baseline and authorized only WP-04 implementation and verification. The authorization was given in the project conversation in response to the request for the Engineering Owner's confirmation.
+
+| Field                       | Value                                                                                                                                    |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Decision authority          | Engineering Owner                                                                                                                        |
+| Authorized executor         | Codex, under the Owner's bounded authorization                                                                                           |
+| Reviewed contract           | S0-06 specification §4 and WP-04 implementation plan, under D4–D6 and accepted ADR-025 Amendment A5                                      |
+| Execution-start HEAD        | `f7d400e94c19786a06975030f9aa426722bee252`, independently matched to remote `main` before creating `codex/s0-06-wp-04-audit-persistence` |
+| Authorized scope            | WP-04 audit schema, persistence port and adapter, readiness check, migration inventory, and applicable verification                      |
+| Exclusions                  | WP-05 command wiring and activation, WP-06, production deployment, push, PR creation, merge, and changes to the approved architecture    |
+| Completion and verification | Report implementation checks, followed by independent review and Owner acceptance                                                        |
+| Independent review          | PENDING                                                                                                                                  |
+
+WP-04 implementation and verification are authorized. The accepted WP-03 implementation remains integrated. WP-05 and WP-06 still require separate authorization.
