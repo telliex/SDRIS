@@ -186,6 +186,58 @@ describe('WP-05 restore and PITR isolation (SI-10) on a separate restore server'
     assert.equal(await count('uut'), before, 'no row appeared');
   });
 
+  /** A real Unix-socket connection made by another OS user in the restore host, as an unauthorized local process would. */
+  const viaSocket = (osUser: string, role: string, password?: string) => {
+    try {
+      docker([
+        'exec',
+        '-u',
+        osUser,
+        ...(password ? ['-e', `PGPASSWORD=${password}`] : []),
+        name,
+        'psql',
+        '-h',
+        '/var/run/postgresql',
+        '-U',
+        role,
+        '-d',
+        database,
+        '-Atc',
+        'select 1',
+      ]);
+      return { ok: true as const, message: '' };
+    } catch (error) {
+      const text = String((error as { stderr?: unknown }).stderr ?? error);
+      return { ok: false as const, message: text };
+    }
+  };
+
+  it('regression (finding 1): Unix-socket connections are not trusted: only the recovery administrator, with a password, during isolation', () => {
+    assert.ok(!/^local\s+all\s+all\s+trust/m.test(isolationRules(ADMIN)));
+    assert.ok(
+      !/^local\s+all\s+all\s+trust/m.test(
+        releaseRules({ recoveryAdmin: ADMIN, writerRole: WRITER }),
+      ),
+    );
+    for (const osUser of ['postgres', 'nobody']) {
+      // restored legacy credentials, with and without the password, from a process that shares the socket directory
+      for (const password of [LEGACY_PASSWORD, undefined]) {
+        const r = viaSocket(osUser, LEGACY, password);
+        assert.equal(r.ok, false, `${osUser} as the legacy role`);
+        assert.match(r.message, /pg_hba\.conf rejects connection/);
+      }
+      // impersonating the administrator without the password does not work
+      const impersonation = viaSocket(osUser, ADMIN);
+      assert.equal(impersonation.ok, false, `${osUser} as the administrator without a password`);
+      // the administrator with the password does
+      assert.equal(
+        viaSocket(osUser, ADMIN, ADMIN_PASSWORD).ok,
+        true,
+        `${osUser} as the administrator with the password`,
+      );
+    }
+  });
+
   it('(b) sessions pointed at the old address never reach the restored target', async () => {
     await admin.pool.query('create table investigation.restore_only_marker (id int)');
     const old = createDatabase(
@@ -272,6 +324,15 @@ describe('WP-05 restore and PITR isolation (SI-10) on a separate restore server'
     assert.equal(
       currentRules(),
       releaseRules({ recoveryAdmin: ADMIN, writerRole: WRITER }).trimEnd(),
+    );
+    // release does not bring back an unrestricted local path (finding 1)
+    assert.ok(!/^local\s+all\s+all\s+trust/m.test(currentRules()));
+    assert.equal(viaSocket('nobody', LEGACY, LEGACY_PASSWORD).ok, false);
+    assert.equal(viaSocket('nobody', ADMIN).ok, false);
+    assert.equal(
+      viaSocket('nobody', WRITER, WRITER_PASSWORD).ok,
+      false,
+      'the writer connects over TCP only',
     );
     const writerConnection = connect(WRITER, WRITER_PASSWORD, 'sdris-api');
     try {

@@ -25,8 +25,10 @@ export function isolationRules(recoveryAdmin: string): string {
   const admin = assertRoleName(recoveryAdmin);
   return [
     '# Isolation: only the named recovery administrator may connect (specification 6.3.1).',
-    '# The local socket is reachable only from the restore host itself, by recovery administration.',
-    'local   all   all                      trust',
+    '# Unix sockets are NOT trusted: another process on the restore host can reach the socket directory, so the',
+    '# administrator needs a password there too and every other local connection is rejected.',
+    `local   all   ${admin}                 scram-sha-256`,
+    'local   all   all                      reject',
     `host    all   ${admin}   0.0.0.0/0     scram-sha-256`,
     `host    all   ${admin}   ::/0          scram-sha-256`,
     'host    all   all        0.0.0.0/0     reject',
@@ -50,7 +52,9 @@ export function releaseRules(input: {
   );
   return [
     '# Release: the recovery administrator and the audited writer only (specification 6.3.1 step 5).',
-    'local   all   all                      trust',
+    '# No unrestricted local path comes back: the socket admits the administrator with a password and nothing else.',
+    `local   all   ${assertRoleName(input.recoveryAdmin)}                 scram-sha-256`,
+    'local   all   all                      reject',
     ...roles.flatMap((role) => [
       `host    all   ${role}   0.0.0.0/0     scram-sha-256`,
       `host    all   ${role}   ::/0          scram-sha-256`,
