@@ -216,7 +216,7 @@ describe('WP-05 F1 write fence on real PostgreSQL', () => {
     // item 4: the hold is real: the writer itself can no longer write, and no writer is started
     assert.equal(
       await attempt(world.connect(world.names.writer, WRITER_PASSWORD), INSERT_UUT()),
-      '42501',
+      '28000',
     );
     await world.admin(`revoke insert on investigation.uut from ${world.names.legacy}`);
     const cleared = await activateOrHold(world.persistence, world.config, {
@@ -523,7 +523,7 @@ describe('WP-05 F1 write fence on real PostgreSQL', () => {
     assert.ok(outcome.state === 'WRITE_HOLD' && outcome.isolationFindings.length >= 1);
     assert.equal(
       await attempt(world.connect(world.names.writer, WRITER_PASSWORD), INSERT_UUT()),
-      '42501',
+      '28000',
       'writes are held',
     );
     // rotation: the leaked credential stops working, the check is repeated before any writer starts
@@ -703,6 +703,162 @@ describe('WP-05 effective-privilege negatives (specification 6.5 item 15)', () =
       }
     });
   }
+
+  it('regression (finding 2): a NOLOGIN group that alone can execute a write-capable SECURITY DEFINER function, assumed with SET ROLE, is a write path', async () => {
+    const w = await makeWorld();
+    try {
+      await w.applyFence();
+      assert.equal((await w.verify()).ok, true);
+      await w.admin(
+        `create function investigation.sneaky() returns void language sql security definer as $$ insert into investigation.uut (id, created_at) values (gen_random_uuid(), now()) $$`,
+      );
+      await w.admin(`alter function investigation.sneaky() owner to ${w.names.owner}`);
+      await w.admin(`revoke execute on function investigation.sneaky() from public`);
+      await w.admin(`create role ${w.names.group} nologin`);
+      await w.admin(`grant execute on function investigation.sneaky() to ${w.names.group}`);
+      await w.admin(`grant usage on schema investigation to ${w.names.group}`);
+      await w.admin(`grant ${w.names.group} to ${w.names.legacy} with inherit false, set true`);
+      // the arrangement really is a bypass: the legacy role assumes the group and writes without an audit row
+      const before = (await w.rows('select count(*)::int as n from investigation.uut'))[0]!
+        .n as number;
+      const client = await w.observer.pool.connect();
+      try {
+        await client.query('begin');
+        await client.query(`set local role ${w.names.legacy}`);
+        await client.query(`set local role ${w.names.group}`);
+        await client.query('select investigation.sneaky()');
+        await client.query('commit');
+      } finally {
+        client.release();
+      }
+      assert.equal(
+        (await w.rows('select count(*)::int as n from investigation.uut'))[0]!.n,
+        before + 1,
+        'an unaudited write went through',
+      );
+      const report = await w.verify();
+      assert.equal(report.ok, false, 'the check must detect it');
+      assert.ok(
+        report.findings.some(
+          (f) =>
+            f.code === 'security_definer_write_path' &&
+            f.role === w.names.legacy &&
+            f.via === w.names.group,
+        ),
+        JSON.stringify(report.findings),
+      );
+      const outcome = await activateOrHold(w.persistence, w.config, {
+        writerRole: w.names.writer,
+        writerCredential: WRITER_PASSWORD,
+        deployments: [],
+      });
+      assert.equal(outcome.state, 'WRITE_HOLD');
+    } finally {
+      await w.dispose();
+    }
+  });
+
+  describe('regression (finding 3): WRITE_HOLD must block every effective write path of the writer', () => {
+    const variants: Array<[string, (w: World) => string[]]> = [
+      [
+        'a direct write grant outside the least privileges',
+        (w) => [`grant delete on investigation.uut to ${w.names.writer}`],
+      ],
+      [
+        'a write privilege inherited through a group membership',
+        (w) => [
+          `create role ${w.names.group} nologin`,
+          `grant delete, insert on investigation.uut to ${w.names.group}`,
+          `grant ${w.names.group} to ${w.names.writer} with inherit true`,
+        ],
+      ],
+      [
+        'a write privilege reachable only by SET ROLE (inherit false)',
+        (w) => [
+          `create role ${w.names.group} nologin`,
+          `grant delete, insert on investigation.uut to ${w.names.group}`,
+          `grant ${w.names.group} to ${w.names.writer} with inherit false, set true`,
+        ],
+      ],
+    ];
+    for (const [label, statements] of variants) {
+      it(`${label}: after WRITE_HOLD the writer cannot write, through separate connections`, async () => {
+        const w = await makeWorld();
+        try {
+          await w.applyFence();
+          for (const statement of statements(w)) await w.admin(statement);
+          // a session that already exists when the hold is applied
+          const live = w.connect(w.names.writer, WRITER_PASSWORD);
+          live.pool.on('error', () => undefined); // the hold ends this session on purpose
+          await live.pool.query('select 1');
+          const outcome = await activateOrHold(w.persistence, w.config, {
+            writerRole: w.names.writer,
+            writerCredential: WRITER_PASSWORD,
+            deployments: [],
+          });
+          assert.equal(outcome.state, 'WRITE_HOLD');
+          assert.equal(
+            outcome.state === 'WRITE_HOLD' && outcome.holdEnforced,
+            true,
+            'the hold reports that it is enforced',
+          );
+          // every write path is closed: an existing session, a new login and an assumed role
+          const stillWorks = await attempt(live, INSERT_UUT());
+          assert.notEqual(stillWorks, 'ok', 'the pre-existing writer session no longer writes');
+          assert.notEqual(
+            await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()),
+            'ok',
+          );
+          const probe = await w.rows(
+            `select has_table_privilege($1, 'investigation.uut', 'INSERT') as i, has_table_privilege($1, 'investigation.uut', 'DELETE') as d,
+                    (select count(*)::int from pg_auth_members m join pg_roles r on r.oid = m.member where r.rolname = $1) as memberships`,
+            [w.names.writer],
+          );
+          assert.deepEqual(probe[0], { i: false, d: false, memberships: 0 });
+        } finally {
+          await w.dispose();
+        }
+      });
+    }
+
+    it('if the hold cannot be enforced the outcome says so and is never success-like', async () => {
+      const w = await makeWorld();
+      try {
+        await w.applyFence();
+        await w.admin(`grant delete on investigation.uut to ${w.names.writer}`);
+        // the privileged administrator drops the writer role out from under the hold: statements fail
+        const broken = { ...w.config, writerRole: 'role_that_does_not_exist' };
+        const outcome = await activateOrHold(w.persistence, broken, {
+          writerRole: 'role_that_does_not_exist',
+          writerCredential: WRITER_PASSWORD,
+          deployments: [],
+        });
+        assert.equal(outcome.state, 'WRITE_HOLD');
+        assert.equal(outcome.state === 'WRITE_HOLD' && outcome.holdEnforced, false);
+        assert.ok(outcome.state === 'WRITE_HOLD' && outcome.enforcementFailures.length > 0);
+      } finally {
+        await w.dispose();
+      }
+    });
+
+    it('a held writer can be activated again once the findings are removed', async () => {
+      const w = await makeWorld();
+      try {
+        await w.applyFence();
+        await w.admin(`grant delete on investigation.uut to ${w.names.writer}`);
+        const input = {
+          writerRole: w.names.writer,
+          writerCredential: WRITER_PASSWORD,
+          deployments: [],
+        };
+        assert.equal((await activateOrHold(w.persistence, w.config, input)).state, 'WRITE_HOLD');
+        assert.equal((await activateOrHold(w.persistence, w.config, input)).state, 'READY');
+        assert.equal(await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()), 'ok');
+      } finally {
+        await w.dispose();
+      }
+    });
+  });
 
   it('a role with no effective write path (SELECT only) passes', async () => {
     const w = await makeWorld();

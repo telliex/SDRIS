@@ -35,6 +35,7 @@ export type FenceFindingCode =
   | 'unsupported_server_version'
   | 'protected_tables_missing'
   | 'writer_role_invalid'
+  | 'writer_login_disabled'
   | 'owner_role_invalid'
   | 'owner_can_login'
   | 'schema_not_owned_by_owner'
@@ -119,6 +120,7 @@ export function fenceStatements(config: FenceConfig): string[] {
 export function writerGrantStatements(config: FenceConfig): string[] {
   const writer = q(config.writerRole);
   return [
+    `alter role ${writer} login`,
     `grant usage on schema ${SCHEMA} to ${writer}`,
     ...DOMAIN_TABLES.map((t) => `grant select, insert on ${table(t)} to ${writer}`),
     `grant update (version) on ${table('investigation_case')} to ${writer}`,
@@ -135,6 +137,60 @@ export function suspendWriterStatements(config: FenceConfig): string[] {
     ),
     `revoke update (version) on ${table('investigation_case')} from ${writer}`,
   ];
+}
+
+/**
+ * WRITE HOLD for the writer (specification 6.2 step 7(a)) as an EFFECTIVE block. Suspending the writer's own grants is
+ * not enough: privileges inherited from a group, or reachable with SET ROLE, remain. So the hold also removes every
+ * membership of the writer, disables its login and ends its sessions. The fence for every other role is untouched.
+ */
+export function holdWriterStatements(config: FenceConfig): string[] {
+  const writer = q(config.writerRole);
+  return [
+    ...suspendWriterStatements(config),
+    `do $$ declare m record; begin for m in select pg_get_userbyid(roleid) as grp from pg_auth_members where member = '${config.writerRole}'::regrole loop execute format('revoke %I from %I', m.grp, '${config.writerRole}'); end loop; end $$`,
+    `alter role ${writer} nologin`,
+    `select pg_terminate_backend(pid) from pg_stat_activity where usename = '${config.writerRole}' and pid <> pg_backend_pid()`,
+  ];
+}
+
+/** Observes whether the hold closed every write path of the writer. Returns the paths still open (empty = enforced). */
+export async function verifyWriterHeld(
+  persistence: PersistenceHandle,
+  config: FenceConfig,
+): Promise<string[]> {
+  const executor = executorOf(persistence);
+  const open: string[] = [];
+  const role = (
+    await executor.execute<{ oid: number; canlogin: boolean }>(
+      sql`select oid::int as oid, rolcanlogin as canlogin from pg_roles where rolname = ${config.writerRole}`,
+    )
+  ).rows[0];
+  if (!role) return ['the writer role does not exist'];
+  if (role.canlogin) open.push('the writer role can still log in');
+  const memberships = (
+    await executor.execute<{ n: number }>(
+      sql`select count(*)::int as n from pg_auth_members where member = ${role.oid}::oid`,
+    )
+  ).rows[0]!.n;
+  if (memberships > 0) open.push('the writer still belongs to other roles');
+  const privileges = (
+    await executor.execute<{ tbl: string; priv: string }>(
+      sql`select c.relname::text as tbl, p.priv from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          cross join (values ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p(priv)
+          where n.nspname = ${SCHEMA} and c.relkind in ('r', 'p') and has_table_privilege(${role.oid}::oid, c.oid, p.priv)`,
+    )
+  ).rows;
+  for (const p of privileges) open.push(`the writer can still ${p.priv} ${p.tbl}`);
+  const columns = (
+    await executor.execute<{ tbl: string; col: string }>(
+      sql`select c.relname::text as tbl, a.attname::text as col from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+          where n.nspname = ${SCHEMA} and c.relkind in ('r', 'p') and has_column_privilege(${role.oid}::oid, c.oid, a.attnum, 'UPDATE')`,
+    )
+  ).rows;
+  for (const c of columns) open.push(`the writer can still UPDATE ${c.tbl}.${c.col}`);
+  return open;
 }
 
 export async function runStatements(
@@ -206,12 +262,15 @@ export async function verifyFence(
   const writer = byName.get(config.writerRole);
   const owner = byName.get(config.ownerRole);
   if (
-    !writer ||
-    !writer.rolcanlogin ||
-    writer.rolsuper ||
-    writer.rolcreaterole ||
-    writer.rolbypassrls
+    writer &&
+    !writer.rolcanlogin &&
+    !writer.rolsuper &&
+    !writer.rolcreaterole &&
+    !writer.rolbypassrls
   ) {
+    // A held writer is NOLOGIN on purpose (holdWriterStatements); activation re-enables it only after the check passes.
+    add({ code: 'writer_login_disabled', role: config.writerRole });
+  } else if (!writer || writer.rolsuper || writer.rolcreaterole || writer.rolbypassrls) {
     add({
       code: 'writer_role_invalid',
       role: config.writerRole,
@@ -400,13 +459,23 @@ export async function verifyFence(
   for (const fn of definers) {
     if (hasWrite(fn.owner).length === 0) continue;
     for (const login of roles.filter((r) => isSubject(r) && !bypass.has(r.rolname))) {
-      const executable = (
-        await rows<{ ok: boolean }>(
-          sql`select has_function_privilege(${login.oid}::oid, ${fn.oid}::oid, 'EXECUTE') as ok`,
-        )
-      )[0]!.ok;
-      if (executable)
-        add({ code: 'security_definer_write_path', role: login.rolname, detail: fn.fn });
+      // EXECUTE is judged over the login's own privileges AND every role it can assume: a NOLOGIN group that alone
+      // holds EXECUTE, reached with SET ROLE (inherit false), is a path although has_function_privilege(login) is false.
+      for (const candidate of [login.oid, ...closure(login.oid)]) {
+        const executable = (
+          await rows<{ ok: boolean }>(
+            sql`select has_function_privilege(${candidate}::oid, ${fn.oid}::oid, 'EXECUTE') as ok`,
+          )
+        )[0]!.ok;
+        if (!executable) continue;
+        add({
+          code: 'security_definer_write_path',
+          role: login.rolname,
+          ...(candidate === login.oid ? {} : { via: byOid.get(candidate)!.rolname }),
+          detail: fn.fn,
+        });
+        break;
+      }
     }
   }
 

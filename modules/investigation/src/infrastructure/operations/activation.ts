@@ -1,7 +1,8 @@
 import type { PersistenceHandle } from '@sdris/database';
 import {
   runStatements,
-  suspendWriterStatements,
+  holdWriterStatements,
+  verifyWriterHeld,
   verifyFence,
   writerGrantStatements,
   type FenceConfig,
@@ -82,7 +83,45 @@ export type ActivationOutcome =
       readonly fenceFindings: readonly FenceFinding[];
       readonly isolationFindings: readonly IsolationFinding[];
       readonly reason: string;
+      /**
+       * True only when the hold was applied AND observed to close every write path of the writer. False means the
+       * enforcement is incomplete: writes may still be possible and the target must be treated as exposed.
+       */
+      readonly holdEnforced: boolean;
+      readonly enforcementFailures: readonly string[];
     };
+
+async function hold(
+  persistence: PersistenceHandle,
+  config: FenceConfig,
+  base: {
+    fenceFindings: readonly FenceFinding[];
+    isolationFindings: readonly IsolationFinding[];
+    reason: string;
+  },
+): Promise<ActivationOutcome> {
+  const failures: string[] = [];
+  try {
+    await runStatements(persistence, holdWriterStatements(config));
+  } catch (error) {
+    failures.push(
+      `the hold statements failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+    );
+  }
+  try {
+    failures.push(...(await verifyWriterHeld(persistence, config)));
+  } catch (error) {
+    failures.push(
+      `the hold could not be verified: ${error instanceof Error ? error.message : 'unknown error'}`,
+    );
+  }
+  return {
+    state: 'WRITE_HOLD',
+    ...base,
+    holdEnforced: failures.length === 0,
+    enforcementFailures: failures,
+  };
+}
 
 /**
  * Verifies the fence and the credential isolation and either grants the writer its least privileges (READY) or holds
@@ -100,40 +139,37 @@ export async function activateOrHold(
     report = await verifyFence(persistence, config);
   } catch (error) {
     // Evidence that cannot be produced is a hold, never a pass.
-    await runStatements(persistence, suspendWriterStatements(config)).catch(() => undefined);
-    return {
-      state: 'WRITE_HOLD',
+    return hold(persistence, config, {
       fenceFindings: [],
       isolationFindings: [],
       reason: `fence verification could not be produced: ${error instanceof Error ? error.message : 'unknown error'}`,
-    };
+    });
   }
   const credentials = checkCredentialIsolation(isolation);
-  // A writer whose grants were suspended by an earlier hold is expected to lack them: that alone is not a reason to stay
-  // held. Every other finding is. The grants are applied only after this pass and the full check is repeated below.
-  const blocking = report.findings.filter((f) => f.code !== 'writer_underprivileged');
+  // A writer held by an earlier activation is expected to lack its grants and its login: that alone is not a reason to
+  // stay held. Every other finding is. The grants and the login are restored only after this pass, and the full check is
+  // repeated below.
+  const blocking = report.findings.filter(
+    (f) => f.code !== 'writer_underprivileged' && f.code !== 'writer_login_disabled',
+  );
   if (blocking.length > 0 || !credentials.ok) {
-    await runStatements(persistence, suspendWriterStatements(config));
-    return {
-      state: 'WRITE_HOLD',
+    return hold(persistence, config, {
       fenceFindings: report.findings,
       isolationFindings: credentials.findings,
       reason:
         blocking.length > 0
           ? 'the effective-privilege check failed'
           : 'credential isolation is not demonstrated',
-    };
+    });
   }
   await runStatements(persistence, writerGrantStatements(config));
   const final = await verifyFence(persistence, config);
   if (!final.ok) {
-    await runStatements(persistence, suspendWriterStatements(config));
-    return {
-      state: 'WRITE_HOLD',
+    return hold(persistence, config, {
       fenceFindings: final.findings,
       isolationFindings: [],
       reason: 'the effective-privilege check failed after the writer grants were applied',
-    };
+    });
   }
   return { state: 'READY', effectiveWriters: final.effectiveWriters };
 }
