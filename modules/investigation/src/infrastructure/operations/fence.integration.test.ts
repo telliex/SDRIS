@@ -10,9 +10,13 @@ import {
   type DatabaseConnection,
 } from '@sdris/database';
 import { createIsolatedDatabase, type IsolatedDatabase } from '@sdris/database/testing';
-import { newEntityId, type Result } from '@sdris/shared-kernel';
+import { newEntityId, timestampFromDate, type Result } from '@sdris/shared-kernel';
 import { FakeIdentity } from '../../application/test-identity.spec';
-import { createInvestigationModule } from '../../composition';
+import { createInvestigationService } from '../../application/investigation-service';
+import { assertAuditSchemaReady } from '../persistence/audit-schema-readiness';
+import { DrizzleAuditWriter } from '../persistence/drizzle-audit-writer';
+import { DrizzleInvestigationRepository } from '../persistence/drizzle-investigation-repository';
+import { PersistenceTransactionScope } from '../persistence/persistence-transaction-scope';
 import {
   activateOrHold,
   checkCredentialIsolation,
@@ -54,6 +58,28 @@ interface World {
   dispose(): Promise<void>;
 }
 const track = new Set<string>();
+
+/** The audited service as the composition factory wires it, built from the same infrastructure pieces. */
+const auditedModule = (connection: DatabaseConnection, identity: FakeIdentity) => {
+  const handle = createPersistenceHandle(connection);
+  return {
+    service: createInvestigationService({
+      actorResolver: identity.resolver,
+      securityLog: { record: () => undefined },
+      repository: new DrizzleInvestigationRepository(handle),
+      transactions: new PersistenceTransactionScope(handle),
+      audit: new DrizzleAuditWriter(handle),
+      source: 'test',
+      now: () => {
+        const result = timestampFromDate(new Date());
+        if (!result.ok) throw new Error('bad clock');
+        return result.value;
+      },
+      newId: newEntityId,
+    }),
+    assertStartupReady: () => assertAuditSchemaReady(handle),
+  };
+};
 
 async function makeWorld(): Promise<World> {
   const target = await createIsolatedDatabase();
@@ -277,11 +303,7 @@ describe('WP-05 F1 write fence on real PostgreSQL', () => {
     try {
       const identity = new FakeIdentity();
       const ctx = identity.context();
-      const module = createInvestigationModule(createPersistenceHandle(writerConnection), {
-        actorResolver: identity.resolver,
-        securityLog: { record: () => undefined },
-        source: 'test',
-      });
+      const module = auditedModule(writerConnection, identity);
       await module.assertStartupReady();
       const must = <T>(r: Result<T, unknown>): T => {
         assert.ok(r.ok, JSON.stringify(r));
@@ -362,11 +384,7 @@ describe('WP-05 F1 write fence on real PostgreSQL', () => {
       await world.rows(revoke);
       const writerConnection = world.connect(world.names.writer, WRITER_PASSWORD);
       try {
-        const module = createInvestigationModule(createPersistenceHandle(writerConnection), {
-          actorResolver: identity.resolver,
-          securityLog: { record: () => undefined },
-          source: 'test',
-        });
+        const module = auditedModule(writerConnection, identity);
         const call = {
           registerUut: () => module.service.registerUut(ctx, {}),
           registerTestAttempt: () =>
@@ -450,11 +468,7 @@ describe('WP-05 F1 write fence on real PostgreSQL', () => {
     const identity = new FakeIdentity();
     const connection = world.connect(world.names.writer, WRITER_PASSWORD);
     try {
-      const module = createInvestigationModule(createPersistenceHandle(connection), {
-        actorResolver: identity.resolver,
-        securityLog: { record: () => undefined },
-        source: 'test',
-      });
+      const module = auditedModule(connection, identity);
       assert.ok((await module.service.registerUut(identity.context(), {})).ok);
     } finally {
       await connection.close();

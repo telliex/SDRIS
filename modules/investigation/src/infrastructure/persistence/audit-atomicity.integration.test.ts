@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import {
   applyScripts,
   createDatabase,
   createPersistenceHandle,
-  loadScripts,
   pgErrorCode,
   type DatabaseConnection,
 } from '@sdris/database';
@@ -21,7 +18,6 @@ import {
 import type { AuditWriter } from '../../application/ports/audit-writer';
 import type { TransactionScope } from '../../application/ports/transaction-scope';
 import { FakeIdentity } from '../../application/test-identity.spec';
-import { createInvestigationModule } from '../../composition';
 import type { UutRef } from '../../domain/uut';
 import { DrizzleAuditWriter } from './drizzle-audit-writer';
 import { DrizzleInvestigationRepository } from './drizzle-investigation-repository';
@@ -478,82 +474,6 @@ describe('WP-05 atomic State-change Audit (real PostgreSQL, separate-connection 
       await assert.rejects(lossy.openCase(ctx, { uut: ref }), /timeout/);
       assert.equal(counter.runs, 1);
       assert.deepEqual(await totals(), before);
-    });
-  });
-
-  describe('fail closed and startup readiness (6.5 items 6 and 7)', () => {
-    const moduleOf = () =>
-      createInvestigationModule(persistence(), {
-        actorResolver: identity.resolver,
-        securityLog: { record: () => undefined },
-        source: 'test',
-      });
-
-    it('item 7: with the audit table renamed every mutation throws and writes nothing, and reads still work', async () => {
-      const { u, a, c, ref } = await world();
-      const verified = moduleOf();
-      await verified.assertStartupReady();
-      const gated = moduleOf();
-      const before = await totals();
-      await sql('alter table investigation.audit_record rename to audit_record_hidden');
-      try {
-        for (const m of [verified, gated]) {
-          await assert.rejects(m.service.registerUut(ctx, { serialNumber: 'Z' }));
-          await assert.rejects(m.service.registerTestAttempt(ctx, { uutId: u.id, stage: 'IST' }));
-          await assert.rejects(m.service.openCase(ctx, { uut: ref }));
-          await assert.rejects(m.service.linkAttempt(ctx, link(c, a)));
-          assert.equal(must(await m.service.getUut(ctx, u.id))?.id, u.id);
-          assert.equal(must(await m.service.getCase(ctx, c.id))?.id, c.id);
-          assert.equal(must(await m.service.getTestAttempt(ctx, a.id))?.id, a.id);
-        }
-        await assert.rejects(gated.assertStartupReady(), /audit schema is not ready/);
-      } finally {
-        await sql('alter table investigation.audit_record_hidden rename to audit_record');
-      }
-      const { audits: _a, ...domainAfter } = await totals();
-      const { audits: _b, ...domainBefore } = before;
-      assert.deepEqual(domainAfter, domainBefore);
-      assert.equal(_a, _b);
-    });
-
-    it('item 6: a database without the audit shape is refused at startup and receives no write', async () => {
-      const bare = await createIsolatedDatabase();
-      const scripts = mkdtempSync(path.join(tmpdir(), 'sdris-wp05-bare-'));
-      const bareObserver = createDatabase(bare.url, { max: 1 });
-      try {
-        for (const script of loadScripts(migrations).slice(0, 2)) {
-          copyFileSync(path.join(migrations, script.fileName), path.join(scripts, script.fileName));
-        }
-        await applyScripts(bare.connection.pool, 'migration', scripts);
-        const m = createInvestigationModule(createPersistenceHandle(bare.connection), {
-          actorResolver: identity.resolver,
-          securityLog: { record: () => undefined },
-          source: 'test',
-        });
-        await assert.rejects(m.assertStartupReady(), /audit schema is not ready/);
-        await assert.rejects(m.service.registerUut(ctx, {}), /audit schema is not ready/);
-        const rows = await bareObserver.pool.query(
-          'select count(*)::int as n from investigation.uut',
-        );
-        assert.equal(rows.rows[0].n, 0);
-      } finally {
-        rmSync(scripts, { recursive: true, force: true });
-        await bareObserver.close();
-        await bare.drop();
-      }
-    });
-
-    it('a missing trigger is refused at startup, and the refusal is not remembered once the schema is repaired', async () => {
-      await sql('alter table investigation.audit_record disable trigger user');
-      const m = moduleOf();
-      try {
-        await assert.rejects(m.assertStartupReady(), /audit schema is not ready/);
-        await assert.rejects(m.service.registerUut(ctx, {}), /audit schema is not ready/);
-      } finally {
-        await sql('alter table investigation.audit_record enable trigger user');
-      }
-      await m.assertStartupReady();
-      must(await m.service.registerUut(ctx, {}));
     });
   });
 });

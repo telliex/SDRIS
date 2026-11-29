@@ -19,7 +19,6 @@ export const PROTECTED_TABLES = [
 ] as const;
 export const DOMAIN_TABLES = PROTECTED_TABLES.filter((t) => t !== 'audit_record');
 const SCHEMA = 'investigation';
-const WRITE_PRIVILEGES = ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'] as const;
 
 export interface FenceConfig {
   /** The dedicated audited-writer login role (proposed name `sdris_investigation_writer`). */
