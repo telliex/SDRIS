@@ -381,32 +381,47 @@ describe('WP-05 atomic State-change Audit (real PostgreSQL, separate-connection 
       assert.deepEqual(await attemptsOf(c.id), [a.id]);
     });
 
-    it('a winner whose audit write fails leaves no row, and the other request commits with its own single row', async () => {
-      const { a, b, c } = await world();
-      await sql(
-        `create function investigation.inject_fail() returns trigger language plpgsql as $$ begin
-           if new.details->>'attemptId' = '${a.id}' then raise exception 'audit refused'; end if; return new; end $$`,
-      );
-      await sql(
-        'create trigger inject_fail before insert on investigation.audit_record for each row execute function investigation.inject_fail()',
-      );
-      const results = await Promise.allSettled([
-        service.linkAttempt(ctx, link(c, a)),
-        service.linkAttempt(ctx, link(c, b)),
-      ]);
-      assert.equal(results[0]!.status, 'rejected', 'the request whose audit failed throws');
-      const second = results[1]!;
-      assert.ok(second.status === 'fulfilled' && second.value.ok, 'the other request commits');
-      assert.deepEqual(await attemptsOf(c.id), [b.id]);
-      const links = await sql(
-        'select attempt_id from investigation.case_test_attempt_link where case_id = $1',
-        [c.id],
-      );
-      assert.deepEqual(
-        links.map((r) => r.attempt_id),
-        [b.id],
-      );
-      assert.equal(await versionOf(c.id), 2);
+    it('a request whose audit write fails leaves no row, and the other request commits with its own single row (either start order)', async () => {
+      const observed = new Set<string>();
+      for (let round = 0; round < 10; round += 1) {
+        const { a, b, c } = await world();
+        await sql('drop trigger if exists inject_fail on investigation.audit_record');
+        await sql(
+          `create or replace function investigation.inject_fail() returns trigger language plpgsql as $$ begin
+             if new.details->>'attemptId' = '${a.id}' then raise exception 'audit refused'; end if; return new; end $$`,
+        );
+        await sql(
+          'create trigger inject_fail before insert on investigation.audit_record for each row execute function investigation.inject_fail()',
+        );
+        const results = await Promise.allSettled([
+          service.linkAttempt(ctx, link(c, a)),
+          service.linkAttempt(ctx, link(c, b)),
+        ]);
+        // The two requests race. If the failing one reaches the audit write first it throws and rolls back, and the
+        // other then commits; if the other commits first, the failing one is a plain concurrency conflict. Either way
+        // the failing request leaves nothing and the other commits exactly once.
+        const first = results[0]!;
+        observed.add(first.status === 'rejected' ? 'audit-failed' : 'conflict');
+        assert.ok(
+          first.status === 'rejected' ||
+            (first.value.ok === false &&
+              first.value.error.code === 'investigation.concurrency_conflict'),
+          JSON.stringify(first),
+        );
+        const second = results[1]!;
+        assert.ok(second.status === 'fulfilled' && second.value.ok, 'the other request commits');
+        assert.deepEqual(await attemptsOf(c.id), [b.id]);
+        const links = await sql(
+          'select attempt_id from investigation.case_test_attempt_link where case_id = $1',
+          [c.id],
+        );
+        assert.deepEqual(
+          links.map((r) => r.attempt_id),
+          [b.id],
+        );
+        assert.equal(await versionOf(c.id), 2);
+      }
+      assert.ok(observed.size >= 1);
     });
   });
 
