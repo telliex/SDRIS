@@ -391,6 +391,57 @@ describe('WP-05 restore and PITR isolation (SI-10) on a separate restore server'
     }
   });
 
+  it('re-isolation failure after a release failure, on the real server: the exposure is reported, then really closed', async () => {
+    // an unfenced restored role stands for a legacy deployment that F1 has not (yet) covered
+    const stray = 'restore_unfenced';
+    await admin.pool.query(`create role ${stray} login password 'stray-secret'`);
+    const probeStray = async () => {
+      const r = await tryConnect(stray, 'stray-secret');
+      return !r.ok && r.rules;
+    };
+    try {
+      const failing = await releaseRestoredTarget(
+        stepsFor({
+          // the release (wrongly) admits the unfenced role, so the legacy refusal check fails
+          releaseToWriter: () =>
+            writeRules(
+              releaseRules({ recoveryAdmin: ADMIN, writerRole: WRITER, extraRoles: [stray] }),
+            ),
+          verifyLegacyStillRefused: async () => !(await tryConnect(stray, 'stray-secret')).ok,
+          isolationInForce: async () => probeStray(),
+          isolate: async () => {
+            throw new Error('re-isolation failed on the host');
+          },
+        }),
+      );
+      assert.equal(failing.state, 'WRITE_HOLD');
+      assert.ok(failing.state === 'WRITE_HOLD' && failing.isolationVerified === false);
+      // the behaviour behind the report: the unfenced role really connects
+      assert.equal(
+        (await tryConnect(stray, 'stray-secret')).ok,
+        true,
+        'the target really is exposed',
+      );
+      // the same sequence with a working re-isolation is verified by a real probe
+      const recovered = await releaseRestoredTarget(
+        stepsFor({
+          releaseToWriter: () =>
+            writeRules(
+              releaseRules({ recoveryAdmin: ADMIN, writerRole: WRITER, extraRoles: [stray] }),
+            ),
+          verifyLegacyStillRefused: async () => !(await tryConnect(stray, 'stray-secret')).ok,
+          isolationInForce: async () => probeStray(),
+        }),
+      );
+      assert.ok(recovered.state === 'WRITE_HOLD' && recovered.isolationVerified === true);
+      assert.equal((await tryConnect(stray, 'stray-secret')).ok, false, 'really isolated again');
+      assert.equal(currentRules(), isolationRules(ADMIN).trimEnd());
+    } finally {
+      await writeRules(isolationRules(ADMIN));
+      await admin.pool.query(`drop role if exists ${stray}`);
+    }
+  });
+
   it('(f) isolation withdrawn before F1 is verified: the legacy reconnect is the failure; the procedure refuses, re-isolates and detects the write', async () => {
     // a fresh restore of the older state: legacy LOGIN is back, with its write grants and the old ownership
     await admin.pool.query(`alter role ${LEGACY} login`);

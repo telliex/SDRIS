@@ -1,12 +1,13 @@
 import type { PersistenceHandle } from '@sdris/database';
 import {
-  runStatements,
   holdWriterStatements,
-  verifyWriterHeld,
+  runStatement,
   verifyFence,
+  verifyWriterHeld,
   writerGrantStatements,
   type FenceConfig,
   type FenceFinding,
+  type FenceReport,
 } from './fence';
 
 /**
@@ -76,100 +77,160 @@ export function checkCredentialIsolation(input: CredentialIsolationInput): {
   return { ok: findings.length === 0, findings };
 }
 
+/**
+ * What an unsuccessful activation reports. The four things that are easy to conflate are separate fields:
+ *
+ * - the hold was REQUESTED (`state: 'WRITE_HOLD'`; this says nothing about the database);
+ * - the configured writer is VERIFIED suspended (`writerSuspended`): it cannot log in, has no membership, no write
+ *   privilege and no session, each observed in the catalogue after the hold;
+ * - the TARGET is verified write-isolated (`targetWriteIsolated`): the writer is suspended AND the fence check, run after
+ *   the hold, finds no other effective write path;
+ * - the enforcement is INCOMPLETE (`enforcement: 'incomplete'`): something could not be applied or observed.
+ *
+ * `enforcement` is `target_isolated` only when `targetWriteIsolated`; `writer_suspended_only` when the writer is held but
+ * another effective write path (`openWritePaths`) remains; `incomplete` otherwise. Anything but `target_isolated` means
+ * the database must not be treated as safe, the target must not be released or activated, and the Engineering Owner is
+ * to be told (`escalation`).
+ */
 export type ActivationOutcome =
   | { readonly state: 'READY'; readonly effectiveWriters: readonly string[] }
   | {
       readonly state: 'WRITE_HOLD';
+      readonly reason: string;
       readonly fenceFindings: readonly FenceFinding[];
       readonly isolationFindings: readonly IsolationFinding[];
-      readonly reason: string;
-      /**
-       * True only when the hold was applied AND observed to close every write path of the writer. False means the
-       * enforcement is incomplete: writes may still be possible and the target must be treated as exposed.
-       */
-      readonly holdEnforced: boolean;
+      readonly writerSuspended: boolean;
+      readonly targetWriteIsolated: boolean;
+      readonly openWritePaths: readonly FenceFinding[];
+      readonly enforcement: 'target_isolated' | 'writer_suspended_only' | 'incomplete';
       readonly enforcementFailures: readonly string[];
+      readonly escalation: string;
     };
 
+/** Test seams for failure injection. Production callers pass nothing. */
+export interface ActivationDependencies {
+  readonly runStatement?: (statement: string) => Promise<void>;
+  readonly verifyFence?: () => Promise<FenceReport>;
+}
+
+const WRITER_ONLY_CODES = new Set(['writer_underprivileged', 'writer_login_disabled']);
+const message = (error: unknown) => (error instanceof Error ? error.message : 'unknown error');
+
+/**
+ * Applies the hold and reports only what it then OBSERVES. Never throws: every statement is attempted even when an
+ * earlier one failed, and every failure, including a failed verification, is reported instead of swallowed.
+ */
 async function hold(
   persistence: PersistenceHandle,
   config: FenceConfig,
+  deps: ActivationDependencies,
   base: {
+    reason: string;
     fenceFindings: readonly FenceFinding[];
     isolationFindings: readonly IsolationFinding[];
-    reason: string;
   },
 ): Promise<ActivationOutcome> {
+  const run = deps.runStatement ?? ((statement: string) => runStatement(persistence, statement));
   const failures: string[] = [];
+  for (const statement of holdWriterStatements(config)) {
+    try {
+      await run(statement);
+    } catch (error) {
+      failures.push(`a hold statement failed (${statement.slice(0, 60)}): ${message(error)}`);
+    }
+  }
+  let writerPaths: string[] = [];
   try {
-    await runStatements(persistence, holdWriterStatements(config));
+    writerPaths = await verifyWriterHeld(persistence, config);
   } catch (error) {
+    writerPaths = [`the writer hold could not be verified: ${message(error)}`];
+  }
+  failures.push(...writerPaths);
+  const writerSuspended = writerPaths.length === 0;
+
+  let openWritePaths: FenceFinding[] = [];
+  let targetVerified = false;
+  try {
+    const report = await (deps.verifyFence ?? (() => verifyFence(persistence, config)))();
+    openWritePaths = report.findings.filter(
+      (f) => f.role !== config.writerRole && !WRITER_ONLY_CODES.has(f.code),
+    );
+    targetVerified = true;
+  } catch (error) {
+    failures.push(`target-wide write isolation could not be verified: ${message(error)}`);
+  }
+  if (openWritePaths.length > 0) {
     failures.push(
-      `the hold statements failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+      `${openWritePaths.length} effective write path(s) other than the writer remain open`,
     );
   }
-  try {
-    failures.push(...(await verifyWriterHeld(persistence, config)));
-  } catch (error) {
-    failures.push(
-      `the hold could not be verified: ${error instanceof Error ? error.message : 'unknown error'}`,
-    );
-  }
+  const targetWriteIsolated = writerSuspended && targetVerified && openWritePaths.length === 0;
+  const enforcement = targetWriteIsolated
+    ? 'target_isolated'
+    : writerSuspended
+      ? 'writer_suspended_only'
+      : 'incomplete';
   return {
     state: 'WRITE_HOLD',
     ...base,
-    holdEnforced: failures.length === 0,
+    writerSuspended,
+    targetWriteIsolated,
+    openWritePaths,
+    enforcement,
     enforcementFailures: failures,
+    escalation:
+      enforcement === 'target_isolated'
+        ? 'Writes are held and verified closed. Repair the findings and repeat the activation checks; no release without them.'
+        : 'ENFORCEMENT IS INCOMPLETE: the target must not be treated as safe, released or activated. Escalate to the Engineering Owner and close the listed paths by hand.',
   };
 }
 
 /**
  * Verifies the fence and the credential isolation and either grants the writer its least privileges (READY) or holds
- * writes (WRITE_HOLD, specification 6.2 step 7): the writer's write grants are suspended and the fence stays in place.
- * Verification is run by the caller again after the other checks (step 6(b)); this gate never lifts or narrows the
- * fence and never grants any role other than the writer anything.
+ * writes (WRITE_HOLD, specification 6.2 step 7). Anything that goes wrong once activation has begun, including an
+ * exception while granting, after the login was enabled or during the final verification, takes the hold path, and the
+ * result reports what the hold actually achieved. The login is enabled last so that a failure while granting leaves a
+ * writer that cannot connect. The gate never lifts or narrows the fence and never grants any other role anything.
  */
 export async function activateOrHold(
   persistence: PersistenceHandle,
   config: FenceConfig,
   isolation: CredentialIsolationInput,
+  deps: ActivationDependencies = {},
 ): Promise<ActivationOutcome> {
-  let report;
+  const run = deps.runStatement ?? ((statement: string) => runStatement(persistence, statement));
+  const verify = deps.verifyFence ?? (() => verifyFence(persistence, config));
   try {
-    report = await verifyFence(persistence, config);
+    const report = await verify();
+    const credentials = checkCredentialIsolation(isolation);
+    // A writer held by an earlier activation lacks its grants and its login: that alone is not a reason to stay held.
+    const blocking = report.findings.filter((f) => !WRITER_ONLY_CODES.has(f.code));
+    if (blocking.length > 0 || !credentials.ok) {
+      return await hold(persistence, config, deps, {
+        reason:
+          blocking.length > 0
+            ? 'the effective-privilege check failed'
+            : 'credential isolation is not demonstrated',
+        fenceFindings: report.findings,
+        isolationFindings: credentials.findings,
+      });
+    }
+    for (const statement of writerGrantStatements(config)) await run(statement);
+    const final = await verify();
+    if (!final.ok) {
+      return await hold(persistence, config, deps, {
+        reason: 'the effective-privilege check failed after the writer grants were applied',
+        fenceFindings: final.findings,
+        isolationFindings: [],
+      });
+    }
+    return { state: 'READY', effectiveWriters: final.effectiveWriters };
   } catch (error) {
-    // Evidence that cannot be produced is a hold, never a pass.
-    return hold(persistence, config, {
+    // Evidence or a grant that failed is a hold, never a pass, and never an exception that leaves the writer half enabled.
+    return hold(persistence, config, deps, {
+      reason: `activation failed: ${message(error)}`,
       fenceFindings: [],
       isolationFindings: [],
-      reason: `fence verification could not be produced: ${error instanceof Error ? error.message : 'unknown error'}`,
     });
   }
-  const credentials = checkCredentialIsolation(isolation);
-  // A writer held by an earlier activation is expected to lack its grants and its login: that alone is not a reason to
-  // stay held. Every other finding is. The grants and the login are restored only after this pass, and the full check is
-  // repeated below.
-  const blocking = report.findings.filter(
-    (f) => f.code !== 'writer_underprivileged' && f.code !== 'writer_login_disabled',
-  );
-  if (blocking.length > 0 || !credentials.ok) {
-    return hold(persistence, config, {
-      fenceFindings: report.findings,
-      isolationFindings: credentials.findings,
-      reason:
-        blocking.length > 0
-          ? 'the effective-privilege check failed'
-          : 'credential isolation is not demonstrated',
-    });
-  }
-  await runStatements(persistence, writerGrantStatements(config));
-  const final = await verifyFence(persistence, config);
-  if (!final.ok) {
-    return hold(persistence, config, {
-      fenceFindings: final.findings,
-      isolationFindings: [],
-      reason: 'the effective-privilege check failed after the writer grants were applied',
-    });
-  }
-  return { state: 'READY', effectiveWriters: final.effectiveWriters };
 }

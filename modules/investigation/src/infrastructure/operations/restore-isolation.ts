@@ -89,19 +89,51 @@ export interface RestoreReleaseSteps {
   verifyLegacyStillRefused(): Promise<boolean>;
 }
 
-export type RestoreReleaseOutcome =
-  { readonly state: 'RELEASED' } | { readonly state: 'WRITE_HOLD'; readonly reason: string };
-
 /**
- * The release procedure of 6.3.1. Every failure, and every step that cannot be performed, ends in WRITE HOLD with the
- * target isolated: there is no partial release, no read-only release of an unverified target and no override.
+ * `WRITE_HOLD` means the hold was REQUESTED. `isolationVerified` says whether the target was then OBSERVED isolated
+ * (`isolationInForce()` after `isolate()`); when it is false the enforcement is incomplete, the restored target may be
+ * reachable by legacy connections, and the Engineering Owner must be told. A failed re-isolation is never suppressed.
  */
+export type RestoreReleaseOutcome =
+  | { readonly state: 'RELEASED' }
+  | {
+      readonly state: 'WRITE_HOLD';
+      readonly reason: string;
+      readonly isolationVerified: boolean;
+      readonly enforcementFailures: readonly string[];
+      readonly escalation: string;
+    };
+
 export async function releaseRestoredTarget(
   steps: RestoreReleaseSteps,
 ): Promise<RestoreReleaseOutcome> {
   const hold = async (reason: string): Promise<RestoreReleaseOutcome> => {
-    await steps.isolate().catch(() => undefined);
-    return { state: 'WRITE_HOLD', reason };
+    const failures: string[] = [];
+    try {
+      await steps.isolate();
+    } catch (error) {
+      failures.push(
+        `re-isolation failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+    let verified = false;
+    try {
+      verified = await steps.isolationInForce();
+    } catch (error) {
+      failures.push(
+        `isolation could not be verified: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+    if (!verified) failures.push('the restored target is not observed to be isolated');
+    return {
+      state: 'WRITE_HOLD',
+      reason,
+      isolationVerified: verified,
+      enforcementFailures: failures,
+      escalation: verified
+        ? 'The target is isolated and verified. Repair the cause and repeat the release procedure.'
+        : 'ENFORCEMENT IS INCOMPLETE: the restored target may be reachable. Do not release or activate it; escalate to the Engineering Owner and isolate it by hand.',
+    };
   };
   try {
     // Step 1 and the variant of 6.5 item 21(f): isolation must already be in force before anything else happens.

@@ -120,11 +120,12 @@ export function fenceStatements(config: FenceConfig): string[] {
 export function writerGrantStatements(config: FenceConfig): string[] {
   const writer = q(config.writerRole);
   return [
-    `alter role ${writer} login`,
     `grant usage on schema ${SCHEMA} to ${writer}`,
     ...DOMAIN_TABLES.map((t) => `grant select, insert on ${table(t)} to ${writer}`),
     `grant update (version) on ${table('investigation_case')} to ${writer}`,
     `grant insert on ${table('audit_record')} to ${writer}`,
+    // The login is enabled LAST: a failure while granting leaves a writer that still cannot connect.
+    `alter role ${writer} login`,
   ];
 }
 
@@ -147,9 +148,10 @@ export function suspendWriterStatements(config: FenceConfig): string[] {
 export function holdWriterStatements(config: FenceConfig): string[] {
   const writer = q(config.writerRole);
   return [
-    ...suspendWriterStatements(config),
-    `do $$ declare m record; begin for m in select pg_get_userbyid(roleid) as grp from pg_auth_members where member = '${config.writerRole}'::regrole loop execute format('revoke %I from %I', m.grp, '${config.writerRole}'); end loop; end $$`,
+    // Closing the login first stops a reconnect while the rest is applied; ending sessions comes last for the same reason.
     `alter role ${writer} nologin`,
+    `do $$ declare m record; begin for m in select pg_get_userbyid(roleid) as grp from pg_auth_members where member = '${config.writerRole}'::regrole loop execute format('revoke %I from %I', m.grp, '${config.writerRole}'); end loop; end $$`,
+    ...suspendWriterStatements(config),
     `select pg_terminate_backend(pid) from pg_stat_activity where usename = '${config.writerRole}' and pid <> pg_backend_pid()`,
   ];
 }
@@ -168,6 +170,18 @@ export async function verifyWriterHeld(
   ).rows[0];
   if (!role) return ['the writer role does not exist'];
   if (role.canlogin) open.push('the writer role can still log in');
+  // Session termination is asynchronous and its result is not trusted: observe that no session of the writer is left.
+  let sessions = 0;
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    sessions = (
+      await executor.execute<{ n: number }>(
+        sql`select count(*)::int as n from pg_stat_activity where usename = ${config.writerRole} and pid <> pg_backend_pid()`,
+      )
+    ).rows[0]!.n;
+    if (sessions === 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (sessions > 0) open.push(`${sessions} session(s) of the writer are still connected`);
   const memberships = (
     await executor.execute<{ n: number }>(
       sql`select count(*)::int as n from pg_auth_members where member = ${role.oid}::oid`,
@@ -191,6 +205,13 @@ export async function verifyWriterHeld(
   ).rows;
   for (const c of columns) open.push(`the writer can still UPDATE ${c.tbl}.${c.col}`);
   return open;
+}
+
+export async function runStatement(
+  persistence: PersistenceHandle,
+  statement: string,
+): Promise<void> {
+  await executorOf(persistence).execute(sql.raw(statement));
 }
 
 export async function runStatements(

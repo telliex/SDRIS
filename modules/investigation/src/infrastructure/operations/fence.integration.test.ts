@@ -25,6 +25,7 @@ import {
 import { captureBaseline, findUnauditedRows } from './completeness';
 import {
   fenceStatements,
+  runStatement,
   runStatements,
   suspendWriterStatements,
   verifyFence,
@@ -798,10 +799,11 @@ describe('WP-05 effective-privilege negatives (specification 6.5 item 15)', () =
           });
           assert.equal(outcome.state, 'WRITE_HOLD');
           assert.equal(
-            outcome.state === 'WRITE_HOLD' && outcome.holdEnforced,
-            true,
-            'the hold reports that it is enforced',
+            outcome.state === 'WRITE_HOLD' && outcome.enforcement,
+            'target_isolated',
+            'the hold reports target-wide isolation only because it was observed',
           );
+          assert.equal(outcome.state === 'WRITE_HOLD' && outcome.writerSuspended, true);
           // every write path is closed: an existing session, a new login and an assumed role
           const stillWorks = await attempt(live, INSERT_UUT());
           assert.notEqual(stillWorks, 'ok', 'the pre-existing writer session no longer writes');
@@ -821,24 +823,276 @@ describe('WP-05 effective-privilege negatives (specification 6.5 item 15)', () =
       });
     }
 
-    it('if the hold cannot be enforced the outcome says so and is never success-like', async () => {
+    const input = (w: World) => ({
+      writerRole: w.names.writer,
+      writerCredential: WRITER_PASSWORD,
+      deployments: [],
+    });
+    const writerState = async (w: World) =>
+      (
+        await w.rows(
+          `select rolcanlogin as login,
+                  (select count(*)::int from pg_stat_activity where usename = $1) as sessions
+           from pg_roles where rolname = $1`,
+          [w.names.writer],
+        )
+      )[0];
+
+    it('a failed suspension (nonexistent configured writer) is incomplete, and the real writer demonstrably keeps writing', async () => {
       const w = await makeWorld();
       try {
         await w.applyFence();
         await w.admin(`grant delete on investigation.uut to ${w.names.writer}`);
-        // the privileged administrator drops the writer role out from under the hold: statements fail
-        const broken = { ...w.config, writerRole: 'role_that_does_not_exist' };
+        const broken = { ...w.config, writerRole: 'wp5_role_that_does_not_exist' };
         const outcome = await activateOrHold(w.persistence, broken, {
-          writerRole: 'role_that_does_not_exist',
+          writerRole: 'wp5_role_that_does_not_exist',
           writerCredential: WRITER_PASSWORD,
           deployments: [],
         });
         assert.equal(outcome.state, 'WRITE_HOLD');
-        assert.equal(outcome.state === 'WRITE_HOLD' && outcome.holdEnforced, false);
-        assert.ok(outcome.state === 'WRITE_HOLD' && outcome.enforcementFailures.length > 0);
+        assert.ok(outcome.state === 'WRITE_HOLD');
+        if (outcome.state !== 'WRITE_HOLD') return;
+        assert.equal(outcome.writerSuspended, false);
+        assert.equal(outcome.targetWriteIsolated, false);
+        assert.equal(outcome.enforcement, 'incomplete');
+        assert.ok(outcome.enforcementFailures.length > 0);
+        assert.match(outcome.escalation, /INCOMPLETE/);
+        // the behaviour behind the report: the actual writer can still log in and write through a separate connection
+        const before = (await w.rows('select count(*)::int as n from investigation.uut'))[0]!.n;
+        assert.equal(await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()), 'ok');
+        assert.equal(
+          (await w.rows('select count(*)::int as n from investigation.uut'))[0]!.n,
+          (before as number) + 1,
+        );
       } finally {
         await w.dispose();
       }
+    });
+
+    it('a verified writer suspension is not target-wide isolation while a legacy write path remains', async () => {
+      const w = await makeWorld();
+      try {
+        await w.applyFence();
+        await w.admin(`grant insert on investigation.uut to ${w.names.legacy}`);
+        const outcome = await activateOrHold(w.persistence, w.config, input(w));
+        assert.ok(outcome.state === 'WRITE_HOLD');
+        if (outcome.state !== 'WRITE_HOLD') return;
+        assert.equal(outcome.writerSuspended, true);
+        assert.equal(outcome.targetWriteIsolated, false);
+        assert.equal(outcome.enforcement, 'writer_suspended_only');
+        assert.ok(
+          outcome.openWritePaths.some(
+            (f) => f.code === 'effective_write_path' && f.role === w.names.legacy,
+          ),
+        );
+        assert.match(outcome.escalation, /INCOMPLETE/);
+        // actual behaviour: the writer is denied at login ...
+        assert.equal(
+          await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()),
+          '28000',
+        );
+        // ... while the legacy path really writes (a role switch from a separate administrative session)
+        const client = await w.observer.pool.connect();
+        try {
+          await client.query('begin');
+          await client.query(`set local role ${w.names.legacy}`);
+          await client.query(
+            `insert into investigation.uut (id, created_at) values ('${newEntityId()}', now())`,
+          );
+          await client.query('commit');
+        } finally {
+          client.release();
+        }
+        // and the gate does not activate: a second run still holds
+        assert.equal((await activateOrHold(w.persistence, w.config, input(w))).state, 'WRITE_HOLD');
+      } finally {
+        await w.dispose();
+      }
+    });
+
+    it('target-wide isolation with positive controls: writer denied, legacy denied, and re-activation restores the audited writer', async () => {
+      const w = await makeWorld();
+      try {
+        await w.applyFence();
+        await w.admin(`grant delete on investigation.uut to ${w.names.writer}`);
+        const outcome = await activateOrHold(w.persistence, w.config, input(w));
+        assert.ok(outcome.state === 'WRITE_HOLD');
+        if (outcome.state !== 'WRITE_HOLD') return;
+        assert.deepEqual(
+          [
+            outcome.writerSuspended,
+            outcome.targetWriteIsolated,
+            outcome.enforcement,
+            outcome.openWritePaths.length,
+          ],
+          [true, true, 'target_isolated', 0],
+        );
+        assert.equal(
+          await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()),
+          '28000',
+        );
+        assert.equal(await attempt(w.connect(w.names.legacy, PASSWORD), INSERT_UUT()), '28000');
+        await w.admin(`revoke delete on investigation.uut from ${w.names.writer}`);
+        assert.equal((await activateOrHold(w.persistence, w.config, input(w))).state, 'READY');
+        assert.equal(await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()), 'ok');
+      } finally {
+        await w.dispose();
+      }
+    });
+
+    it('B1: a session that survives termination is detected and the writer is not reported suspended', async () => {
+      const w = await makeWorld();
+      try {
+        await w.applyFence();
+        await w.admin(`grant delete on investigation.uut to ${w.names.writer}`);
+        const live = w.connect(w.names.writer, WRITER_PASSWORD);
+        live.pool.on('error', () => undefined);
+        await live.pool.query('select 1');
+        // injected failure: the termination statement is never executed (every other statement is real)
+        const outcome = await activateOrHold(w.persistence, w.config, input(w), {
+          runStatement: (statement) =>
+            statement.includes('pg_terminate_backend')
+              ? Promise.resolve()
+              : runStatement(w.persistence, statement),
+        });
+        assert.ok(outcome.state === 'WRITE_HOLD');
+        if (outcome.state !== 'WRITE_HOLD') return;
+        assert.equal(outcome.writerSuspended, false);
+        assert.equal(outcome.enforcement, 'incomplete');
+        assert.ok(
+          outcome.enforcementFailures.some((f) => /session/.test(f)),
+          JSON.stringify(outcome.enforcementFailures),
+        );
+        assert.equal((await writerState(w))!.sessions, 1, 'the session really survived');
+        // the real termination, for contrast, ends it and is observed
+        await live.pool.query('select 1').catch(() => undefined);
+        await w.admin(`grant delete on investigation.uut to ${w.names.writer}`);
+        const real = await activateOrHold(w.persistence, w.config, input(w));
+        assert.ok(real.state === 'WRITE_HOLD' && real.writerSuspended === true);
+        assert.equal((await writerState(w))!.sessions, 0);
+        await live.close().catch(() => undefined);
+      } finally {
+        await w.dispose();
+      }
+    });
+
+    describe('B2: an exception once activation has begun takes the hold path', () => {
+      const heldWriter = async (w: World) => {
+        await w.applyFence();
+        await w.admin(`grant delete on investigation.uut to ${w.names.writer}`);
+        assert.equal((await activateOrHold(w.persistence, w.config, input(w))).state, 'WRITE_HOLD');
+        await w.admin(`revoke delete on investigation.uut from ${w.names.writer}`);
+        assert.deepEqual((await writerState(w))!.login, false);
+      };
+
+      it('a real failure while granting leaves a writer that cannot connect (the login is enabled last)', async () => {
+        const w = await makeWorld();
+        try {
+          await heldWriter(w);
+          // a real failure part-way through the grants: the column the last grant names no longer exists
+          await w.admin(
+            'alter table investigation.investigation_case rename column version to version_renamed',
+          );
+          let thrown: unknown;
+          let outcome: Awaited<ReturnType<typeof activateOrHold>> | undefined;
+          try {
+            outcome = await activateOrHold(w.persistence, w.config, input(w));
+          } catch (error) {
+            thrown = error;
+          }
+          // behaviour first: what the database allows after the failed activation, whatever the result says
+          const state = (await writerState(w))!;
+          assert.equal(state.login, false, 'the writer must not be left able to log in');
+          assert.equal(
+            await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()),
+            '28000',
+            'the writer must not be able to connect and write',
+          );
+          assert.equal(thrown, undefined, 'the failure is handled, not thrown past the hold');
+          assert.ok(outcome?.state === 'WRITE_HOLD');
+          if (outcome.state !== 'WRITE_HOLD') return;
+          assert.match(outcome.reason, /activation failed/);
+          assert.equal(outcome.writerSuspended, true);
+          assert.equal((await writerState(w))!.login, false);
+          assert.equal(
+            await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()),
+            '28000',
+          );
+          const privileges = await w.rows(
+            `select has_table_privilege($1, 'investigation.uut', 'INSERT') as i`,
+            [w.names.writer],
+          );
+          assert.equal(privileges[0]!.i, false, 'the partial grants were revoked');
+        } finally {
+          await w.dispose();
+        }
+      });
+
+      it('a failure in the final verification, after the login was enabled, ends in a verified hold', async () => {
+        const w = await makeWorld();
+        try {
+          await heldWriter(w);
+          let calls = 0;
+          let loginAtFailure: unknown;
+          const outcome = await activateOrHold(w.persistence, w.config, input(w), {
+            verifyFence: async () => {
+              calls += 1;
+              if (calls === 2) {
+                loginAtFailure = (await writerState(w))!.login;
+                throw new Error('final verification exploded');
+              }
+              return verifyFence(w.persistence, w.config);
+            },
+          });
+          assert.equal(
+            loginAtFailure,
+            true,
+            'the login really had been enabled when the failure happened',
+          );
+          assert.ok(outcome.state === 'WRITE_HOLD');
+          if (outcome.state !== 'WRITE_HOLD') return;
+          assert.match(outcome.reason, /final verification exploded/);
+          assert.equal(outcome.writerSuspended, true);
+          assert.equal((await writerState(w))!.login, false);
+          assert.equal(
+            await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()),
+            '28000',
+          );
+        } finally {
+          await w.dispose();
+        }
+      });
+
+      it('a failing hold attempt is reported as incomplete, never as isolation, and nothing is thrown', async () => {
+        const w = await makeWorld();
+        try {
+          await heldWriter(w);
+          let calls = 0;
+          const outcome = await activateOrHold(w.persistence, w.config, input(w), {
+            verifyFence: async () => {
+              calls += 1;
+              if (calls === 2) throw new Error('final verification exploded');
+              return verifyFence(w.persistence, w.config);
+            },
+            // the hold's first statement (closing the login) fails; everything else is real
+            runStatement: (statement) =>
+              /nologin/.test(statement)
+                ? Promise.reject(new Error('cannot alter the role'))
+                : runStatement(w.persistence, statement),
+          });
+          assert.ok(outcome.state === 'WRITE_HOLD');
+          if (outcome.state !== 'WRITE_HOLD') return;
+          assert.equal(outcome.writerSuspended, false);
+          assert.equal(outcome.enforcement, 'incomplete');
+          assert.ok(outcome.enforcementFailures.some((f) => /cannot alter the role/.test(f)));
+          assert.ok(outcome.enforcementFailures.some((f) => /still log in/.test(f)));
+          // the state behind the report: the login really is open and the writer really connects
+          assert.equal((await writerState(w))!.login, true);
+          assert.equal(await attempt(w.connect(w.names.writer, WRITER_PASSWORD), 'select 1'), 'ok');
+        } finally {
+          await w.dispose();
+        }
+      });
     });
 
     it('a held writer can be activated again once the findings are removed', async () => {
