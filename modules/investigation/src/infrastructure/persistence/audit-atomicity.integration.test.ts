@@ -123,7 +123,7 @@ describe('WP-05 atomic State-change Audit (real PostgreSQL, separate-connection 
       [1, 2, 1],
     );
     const rows = await sql(
-      `select a.*, 
+      `select a.*,
         (a.occurred_at = coalesce(
           (select created_at from investigation.uut where id = a.subject_id),
           (select registered_at from investigation.test_attempt where id = a.subject_id),
