@@ -56,6 +56,7 @@ describe('Investigation links through the apps/api composition root (real Postgr
   const identityOptions = () => ({
     actorResolver: composed.issuer.resolver,
     securityLog: { record: () => undefined },
+    source: 'test' as const,
   });
   // The reads return a Result since S0-06 Stage 2; these helpers keep the existing assertions on the value.
   const unwrap = <T>(result: Result<T, AccessError>): T => {

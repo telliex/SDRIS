@@ -145,6 +145,8 @@ export function composeInvestigation(
   const module = createInvestigationModule(createPersistenceHandle(connection), {
     actorResolver: issuer.resolver,
     securityLog: { record: (event) => log.emit(() => event) },
+    // The audit source of this composition root: a constant, never derived from a request (specification 4.6).
+    source: 'api',
     ...(clockOption() === undefined ? {} : { now: clock }),
   });
   return { ...module, issuer, securityLogFailures: log.failures };

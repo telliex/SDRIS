@@ -11,6 +11,7 @@ import {
 } from './access-control';
 import { createInvestigationService, type InvestigationService } from './investigation-service';
 import type { InvestigationRepository } from './ports/investigation-repository';
+import type { AuditWriter } from './ports/audit-writer';
 import type { TransactionScope, TransactionToken } from './ports/transaction-scope';
 import { ALL_PERMISSIONS, FakeIdentity, RecordingSecurityLog } from './test-identity.spec';
 import type { InvestigationCaseId } from '../domain/investigation-case';
@@ -37,6 +38,7 @@ const tripwire = (): {
   state: Tripwire;
   repository: InvestigationRepository;
   scope: TransactionScope;
+  audit: AuditWriter;
   repositoryCalls: () => string[];
 } => {
   const state: Tripwire = { repositoryCalls: [], transactions: 0 };
@@ -77,7 +79,12 @@ const tripwire = (): {
       return work({} as TransactionToken);
     },
   };
-  return { state, repository, scope, repositoryCalls: () => state.repositoryCalls };
+  const audit: AuditWriter = {
+    async record() {
+      note('audit.record');
+    },
+  };
+  return { state, repository, scope, audit, repositoryCalls: () => state.repositoryCalls };
 };
 
 const uutRef = (() => {
@@ -119,6 +126,8 @@ describe('access control at the service boundary', () => {
       securityLog,
       repository: wire.repository,
       transactions: wire.scope,
+      audit: wire.audit,
+      source: 'test',
       now: clock,
       newId: newEntityId,
     });
@@ -145,6 +154,8 @@ describe('access control at the service boundary', () => {
       const base = {
         repository: wire.repository,
         transactions: wire.scope,
+        audit: wire.audit,
+        source: 'test' as const,
         now: clock,
         newId: newEntityId,
       };
@@ -246,6 +257,8 @@ describe('access control at the service boundary', () => {
         securityLog: log,
         repository: wire.repository,
         transactions: wire.scope,
+        audit: wire.audit,
+        source: 'test',
         now: clock,
         newId: newEntityId,
       });
