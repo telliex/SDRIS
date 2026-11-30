@@ -165,9 +165,11 @@ async function hold(
     );
   }
   const targetWriteIsolated = writerSuspended && targetVerified && openWritePaths.length === 0;
+  // `writer_suspended_only` is a verified statement that another path is open; if the target-wide check did not complete
+  // nothing is known about other paths, so the enforcement is incomplete.
   const enforcement = targetWriteIsolated
     ? 'target_isolated'
-    : writerSuspended
+    : writerSuspended && targetVerified
       ? 'writer_suspended_only'
       : 'incomplete';
   return {

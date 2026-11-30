@@ -940,6 +940,44 @@ describe('WP-05 effective-privilege negatives (specification 6.5 item 15)', () =
       }
     });
 
+    it('a post-hold verifyFence() exception is incomplete, never writer_suspended_only', async () => {
+      const w = await makeWorld();
+      try {
+        await w.applyFence();
+        await w.admin(`grant delete on investigation.uut to ${w.names.writer}`);
+        let calls = 0;
+        const outcome = await activateOrHold(w.persistence, w.config, input(w), {
+          verifyFence: async () => {
+            calls += 1;
+            if (calls >= 2) throw new Error('post-hold verification exploded'); // the first call finds the grant
+            return verifyFence(w.persistence, w.config);
+          },
+        });
+        assert.ok(outcome.state === 'WRITE_HOLD');
+        if (outcome.state !== 'WRITE_HOLD') return;
+        // the writer really is suspended (observed), but the target-wide check never completed
+        assert.equal(outcome.writerSuspended, true);
+        assert.equal(outcome.enforcement, 'incomplete');
+        assert.equal(outcome.targetWriteIsolated, false);
+        assert.ok(
+          outcome.enforcementFailures.some((f) =>
+            /target-wide write isolation could not be verified: post-hold verification exploded/.test(
+              f,
+            ),
+          ),
+          JSON.stringify(outcome.enforcementFailures),
+        );
+        assert.match(outcome.escalation, /INCOMPLETE/);
+        assert.equal((await writerState(w))!.login, false);
+        assert.equal(
+          await attempt(w.connect(w.names.writer, WRITER_PASSWORD), INSERT_UUT()),
+          '28000',
+        );
+      } finally {
+        await w.dispose();
+      }
+    });
+
     it('B1: a session that survives termination is detected and the writer is not reported suspended', async () => {
       const w = await makeWorld();
       try {
