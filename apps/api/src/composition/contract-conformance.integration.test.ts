@@ -67,25 +67,67 @@ export type LinkResultKeysMatch = Expect<
   Equal<TableKeys<typeof LINK_RESULT_KEYS>, keyof LinkResultDto>
 >;
 
-/** The allowlist as data: one entry per code, each key tied to the contract's details type. */
-const DETAIL_KEYS = {
-  'investigation.unauthenticated': [],
-  'investigation.invalid_request_context': ['field'],
-  'investigation.permission_denied': ['requiredPermission'],
-  'investigation.invalid_link_role': ['actual'],
-  'investigation.invalid_test_stage': ['actual'],
-  'investigation.invalid_expected_version': ['reason', 'minimum', 'maximum', 'actualType'],
-  'investigation.uut_mismatch': ['expected', 'actual'],
-  'investigation.case_not_found': ['actual'],
-  'investigation.uut_not_found': ['actual'],
-  'investigation.attempt_not_found': ['actual'],
-  'investigation.case_already_exists': [],
-  'investigation.uut_already_exists': [],
-  'investigation.attempt_already_exists': [],
-  'investigation.concurrency_conflict': ['expectedVersion', 'actualVersion'],
-  'investigation.version_exhausted': ['actualVersion', 'maximumVersion'],
+/**
+ * The approved allowlist as data (specification 6.2): per code, each key with its value check and whether it is
+ * optional. The key NAMES are tied to the contract's details type (a key added or dropped is a compile error); value
+ * types and optionality are the approved ones and are checked on real samples, while the type-level exactness of the
+ * contract itself is `contract-drift.spec.ts`. Samples can only show what a given run produced, so they are an addition
+ * to, not a replacement for, those type assertions.
+ */
+interface Field {
+  readonly check: (value: unknown) => boolean;
+  readonly optional?: true;
+}
+const text = (value: unknown) => typeof value === 'string';
+const integer = (value: unknown) => Number.isInteger(value);
+const oneOf =
+  (...allowed: readonly unknown[]) =>
+  (value: unknown) =>
+    allowed.includes(value);
+const string: Field = { check: text };
+const DETAIL_SPEC = {
+  'investigation.unauthenticated': {},
+  'investigation.invalid_request_context': { field: { check: oneOf('context', 'correlationId') } },
+  'investigation.permission_denied': { requiredPermission: string },
+  'investigation.invalid_link_role': { actual: string },
+  'investigation.invalid_test_stage': { actual: { check: text, optional: true } },
+  'investigation.invalid_expected_version': {
+    reason: { check: oneOf('not_a_number', 'not_a_safe_integer', 'out_of_range') },
+    minimum: { check: oneOf(1) },
+    maximum: { check: oneOf(MAX) },
+    actualType: {
+      check: oneOf(
+        'number',
+        'string',
+        'bigint',
+        'boolean',
+        'object',
+        'undefined',
+        'symbol',
+        'function',
+        'null',
+      ),
+    },
+  },
+  'investigation.uut_mismatch': { expected: string, actual: string },
+  'investigation.case_not_found': { actual: string },
+  'investigation.uut_not_found': { actual: string },
+  'investigation.attempt_not_found': { actual: string },
+  'investigation.case_already_exists': {},
+  'investigation.uut_already_exists': {},
+  'investigation.attempt_already_exists': {},
+  'investigation.concurrency_conflict': {
+    expectedVersion: { check: integer },
+    actualVersion: { check: integer, optional: true },
+  },
+  'investigation.version_exhausted': {
+    actualVersion: { check: oneOf(MAX) },
+    maximumVersion: { check: oneOf(MAX) },
+  },
 } as const satisfies {
-  [C in InvestigationErrorCode]: readonly KeysOfUnion<NonNullable<ErrorDetailsByCode[C]>>[];
+  [C in InvestigationErrorCode]: {
+    readonly [K in KeysOfUnion<NonNullable<ErrorDetailsByCode[C]>>]: Field;
+  };
 };
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -187,10 +229,21 @@ describe('contract conformance of real results (real PostgreSQL, test-local chec
     for (const key of Object.keys(error)) {
       assert.ok(['code', 'message', 'details', 'correlationId'].includes(key), `error.${key}`);
     }
-    const allowed: readonly string[] = DETAIL_KEYS[expected];
+    const spec: Readonly<Record<string, Field>> = DETAIL_SPEC[expected];
+    const allowed = Object.keys(spec);
     const details = error.details === undefined ? {} : asRecord(error.details, 'details');
     for (const key of Object.keys(details)) {
       assert.ok(allowed.includes(key), `${expected}: details.${key} is outside the allowlist`);
+    }
+    for (const [key, field] of Object.entries(spec)) {
+      if (key in details) {
+        assert.ok(
+          field.check(details[key]),
+          `${expected}: details.${key} has the wrong value or type`,
+        );
+      } else {
+        assert.ok(field.optional === true, `${expected}: required details.${key} is missing`);
+      }
     }
     if (allowed.length === 0)
       assert.equal(error.details, undefined, `${expected} carries no details`);

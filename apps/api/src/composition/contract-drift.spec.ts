@@ -61,6 +61,24 @@ type Expect<T extends true> = T;
 type KeysOfUnion<T> = T extends unknown ? keyof T : never;
 type OptionalKeys<T> = { [K in keyof T]-?: object extends Pick<T, K> ? K : never }[keyof T];
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+/**
+ * Normalizes the branded identifiers and timestamps of the source types (`EntityId`, `Timestamp`: a string intersected
+ * with a private brand) to the approved exchange primitive `string`. Plain strings, string literals (the closed
+ * vocabularies), numbers, booleans and `null` are left exactly as they are, and optionality and `readonly` survive.
+ */
+type Normalize<T> = T extends string
+  ? [Exclude<keyof T, keyof string>] extends [never]
+    ? T
+    : string
+  : T extends number | boolean | bigint | null | undefined
+    ? T
+    : T extends readonly (infer U)[]
+      ? readonly Normalize<U>[]
+      : T extends object
+        ? { [K in keyof T]: Normalize<T[K]> }
+        : T;
+/** Assignable in both directions: a widening or a narrowing on either side fails. */
+type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 
 /** The members of an error union whose `code` type includes `C` (some members carry a union of codes). */
 type ErrorsWithCode<E, C extends string> = E extends { readonly code: infer K }
@@ -128,6 +146,101 @@ type NonProducibleContractKeys = {
 export type NoAllowlistKeyIsOutsideTheSource = Expect<
   Equal<NonProducibleContractKeys[InvestigationErrorCode], never>
 >;
+/**
+ * The approved exchange-contract details, restated here from specification section 6.2 and the register, independently
+ * of `packages/contracts`. Value types and optionality are compared in BOTH directions, so narrowing, widening or
+ * changing the optionality of any key fails typecheck. This table, not the (sometimes looser) source types, is the
+ * approved requirement.
+ */
+interface ApprovedDetails {
+  'investigation.unauthenticated': undefined;
+  'investigation.invalid_request_context': { field: 'context' | 'correlationId' };
+  'investigation.permission_denied': { requiredPermission: string };
+  'investigation.invalid_link_role': { actual: string };
+  'investigation.invalid_test_stage': { actual?: string };
+  'investigation.invalid_expected_version': {
+    reason: 'not_a_number' | 'not_a_safe_integer' | 'out_of_range';
+    minimum: 1;
+    maximum: 2147483647;
+    actualType:
+      | 'number'
+      | 'string'
+      | 'bigint'
+      | 'boolean'
+      | 'object'
+      | 'undefined'
+      | 'symbol'
+      | 'function'
+      | 'null';
+  };
+  'investigation.uut_mismatch': { expected: string; actual: string };
+  'investigation.case_not_found': { actual: string };
+  'investigation.uut_not_found': { actual: string };
+  'investigation.attempt_not_found': { actual: string };
+  'investigation.case_already_exists': undefined;
+  'investigation.uut_already_exists': undefined;
+  'investigation.attempt_already_exists': undefined;
+  'investigation.concurrency_conflict':
+    | { expectedVersion: number; actualVersion: number }
+    | { expectedVersion: number; actualVersion?: never };
+  'investigation.version_exhausted': { actualVersion: 2147483647; maximumVersion: 2147483647 };
+}
+type OptionalKeysOfUnion<T> = T extends unknown ? OptionalKeys<T> : never;
+type DetailsMatchApproval = {
+  [C in InvestigationErrorCode]: [ErrorDetailsByCode[C]] extends [undefined]
+    ? [ApprovedDetails[C]] extends [undefined]
+      ? true
+      : false
+    : [ApprovedDetails[C]] extends [undefined]
+      ? false
+      : Equal<
+            KeysOfUnion<ContractDetails<C>>,
+            KeysOfUnion<NonNullable<ApprovedDetails[C]>>
+          > extends true
+        ? Equal<
+            OptionalKeysOfUnion<ContractDetails<C>>,
+            OptionalKeysOfUnion<NonNullable<ApprovedDetails[C]>>
+          > extends true
+          ? Mutual<ContractDetails<C>, NonNullable<ApprovedDetails[C]>>
+          : false
+        : false;
+};
+export type EveryDetailMatchesTheApprovedAllowlist = Expect<
+  Equal<DetailsMatchApproval[InvestigationErrorCode], true>
+>;
+/**
+ * Where the source type is precise (its details type is exactly the approved shape), the contract must equal the source
+ * in both directions as well. Codes whose source typing is looser than what the code emits (`invalid_link_role`,
+ * `uut_mismatch`, the three `*_already_exists`, `concurrency_conflict`) are a documented source-type limitation and are
+ * held to the approved table above instead; `unauthenticated` has no details.
+ */
+type PreciseSourceCode =
+  | 'investigation.invalid_request_context'
+  | 'investigation.permission_denied'
+  | 'investigation.invalid_test_stage'
+  | 'investigation.invalid_expected_version'
+  | 'investigation.case_not_found'
+  | 'investigation.uut_not_found'
+  | 'investigation.attempt_not_found'
+  | 'investigation.version_exhausted';
+type PreciseSourceMatches = {
+  [C in PreciseSourceCode]: Mutual<ContractDetails<C>, SourceDetails<C>>;
+};
+export type PreciseSourceDetailsMatchExactly = Expect<
+  Equal<PreciseSourceMatches[PreciseSourceCode], true>
+>;
+export type PreciseSourceOptionalityMatches = Expect<
+  Equal<
+    {
+      [C in PreciseSourceCode]: Equal<
+        OptionalKeysOfUnion<ContractDetails<C>>,
+        OptionalKeysOfUnion<SourceDetails<C>>
+      >;
+    }[PreciseSourceCode],
+    true
+  >
+>;
+
 /** Codes with no details in the allowlist must have none in the source either. */
 type CodesWithoutDetails = {
   [C in InvestigationErrorCode]: [ErrorDetailsByCode[C]] extends [undefined] ? C : never;
@@ -152,13 +265,11 @@ export type RepositoryConflictVariantExists = Expect<
   Equal<RepositoryVariant, ConcurrencyConflictRepositoryDetails>
 >;
 
-// ---- 3. Entity shapes: same keys, same optionality, and the source is assignable to the wire shape -----------------
+// ---- 3. Entity shapes: same keys, same optionality, and mutual assignability once the brands are normalized ----
 type SameShape<Source, Dto> =
   Equal<keyof Source, keyof Dto> extends true
     ? Equal<OptionalKeys<Source>, OptionalKeys<Dto>> extends true
-      ? [Source] extends [Dto]
-        ? true
-        : false
+      ? Mutual<Normalize<Source>, Dto>
       : false
     : false;
 export type UutShape = Expect<SameShape<Uut, UutDto>>;
@@ -172,7 +283,7 @@ export type StageVocabulary = Expect<Equal<TestStage, TestStageName>>;
 
 // ---- 4. Requests: the service command, minus identity, is the request -----------------------------------------------
 type CommandOf<M extends keyof InvestigationService> = Parameters<InvestigationService[M]>[1];
-type ShapeOfCommand<Command, Request> = SameShape<Mutable<Command>, Mutable<Request>>;
+type ShapeOfCommand<Command, Request> = SameShape<Mutable<Command>, Mutable<Request>>; // keys, optionality, both directions
 export type RegisterUutRequestShape = Expect<
   ShapeOfCommand<CommandOf<'registerUut'>, RegisterUutRequest>
 >;
@@ -184,13 +295,13 @@ export type LinkAttemptRequestShape = Expect<
   ShapeOfCommand<CommandOf<'linkAttempt'>, LinkAttemptRequest>
 >;
 export type GetUutRequestShape = Expect<
-  [CommandOf<'getUut'>] extends [GetUutRequest['id']] ? true : false
+  Mutual<Normalize<CommandOf<'getUut'>>, GetUutRequest['id']>
 >;
 export type GetTestAttemptRequestShape = Expect<
-  [CommandOf<'getTestAttempt'>] extends [GetTestAttemptRequest['id']] ? true : false
+  Mutual<Normalize<CommandOf<'getTestAttempt'>>, GetTestAttemptRequest['id']>
 >;
 export type GetCaseRequestShape = Expect<
-  [CommandOf<'getCase'>] extends [GetCaseRequest['id']] ? true : false
+  Mutual<Normalize<CommandOf<'getCase'>>, GetCaseRequest['id']>
 >;
 export type RequestsCarryNoIdentity = Expect<
   Equal<
@@ -216,11 +327,12 @@ type ErrorCodeOf<R> = R extends { readonly ok: false; readonly error: infer E }
 /** A read answers `ok(undefined)` in process and `ok(null)` in the exchange contract; nothing else differs. */
 type Absent<V> = V extends undefined ? null : V;
 type HasNull<V> = null extends V ? true : false;
-type Operation<S, W> = [Absent<ValueOf<S>>] extends [ValueOf<W>]
-  ? Equal<HasNull<Absent<ValueOf<S>>>, HasNull<ValueOf<W>>> extends true
-    ? Equal<ErrorCodeOf<S>, ErrorCodeOf<W>>
-    : false
-  : false;
+type Operation<S, W> =
+  Mutual<Normalize<Absent<ValueOf<S>>>, ValueOf<W>> extends true
+    ? Equal<HasNull<Absent<ValueOf<S>>>, HasNull<ValueOf<W>>> extends true
+      ? Equal<ErrorCodeOf<S>, ErrorCodeOf<W>>
+      : false
+    : false;
 export type RegisterUutResponseShape = Expect<
   Operation<ResultOf<'registerUut'>, RegisterUutResponse>
 >;
