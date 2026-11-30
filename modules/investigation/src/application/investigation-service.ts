@@ -2,6 +2,7 @@ import {
   createError,
   err,
   ok,
+  type CorrelationId,
   type EntityId,
   type Result,
   type SdrisError,
@@ -27,10 +28,14 @@ import { createUut, type Uut, type UutId, type UutRef } from '../domain/uut';
 import {
   createAccessGuard,
   type AccessError,
+  type Authorized,
   type RequestContext,
   type SecurityLog,
 } from './access-control';
+import type { InvestigationAuditEntry } from './audit-entry';
+import { assertValidInvestigationAuditEntry } from './audit-entry-validation';
 import type { ActorResolver } from './ports/actor-resolver';
+import type { AuditWriter } from './ports/audit-writer';
 import type { InvestigationRepository, RepositoryError } from './ports/investigation-repository';
 import type { TransactionScope } from './ports/transaction-scope';
 
@@ -192,6 +197,14 @@ export interface InvestigationServiceDependencies {
   readonly securityLog: SecurityLog;
   readonly repository: InvestigationRepository;
   readonly transactions: TransactionScope;
+  /**
+   * Records the authoritative State-change Audit entry in the same transaction as the state change (S0-06 WP-05,
+   * specification 6.1). Required, with no flag and no default: a service cannot be built without it, and a failing
+   * write fails and rolls back the command.
+   */
+  readonly audit: AuditWriter;
+  /** Fixed by the composition root, never by a request (specification 4.6). */
+  readonly source: 'api' | 'test';
   readonly now: () => Timestamp;
   readonly newId: <TType extends string>() => EntityId<TType>;
 }
@@ -250,6 +263,27 @@ function notFound(code: NotFoundErrorCode, what: string, id: string) {
 export function createInvestigationService(
   deps: InvestigationServiceDependencies,
 ): InvestigationService {
+  // Activation point of mandatory audit (specification 6.2): there is no way to build a service without a writer.
+  // The compile-time requirement proves nothing to a JavaScript caller, so it is also checked at runtime.
+  if (typeof deps?.audit?.record !== 'function') {
+    throw new TypeError('createInvestigationService requires deps.audit, an AuditWriter.');
+  }
+  if (deps.source !== 'api' && deps.source !== 'test') {
+    throw new TypeError("createInvestigationService requires deps.source of 'api' or 'test'.");
+  }
+  const source = deps.source;
+  const audit = deps.audit;
+  /** The fields every entry shares, taken from the verified actor and the strictly validated correlation id. */
+  const envelope = (access: Authorized, occurredAt: Timestamp) =>
+    ({
+      auditId: deps.newId<'AuditRecord'>(),
+      occurredAt,
+      correlationId: access.correlationId as CorrelationId,
+      actor: access.actor.actor,
+      actorKind: access.actor.actorKind,
+      source,
+      schemaVersion: 1,
+    }) as const;
   const guard = createAccessGuard({
     actorResolver: deps.actorResolver,
     securityLog: deps.securityLog,
@@ -284,8 +318,19 @@ export function createInvestigationService(
           ...(command.hostname === undefined ? {} : { hostname: command.hostname }),
           createdAt: deps.now(),
         });
+        // The entry is assembled and validated before the first write; `occurred_at` is the persisted timestamp.
+        const entry: InvestigationAuditEntry = {
+          ...envelope(access.value, created.createdAt),
+          action: 'investigation.uut_registered',
+          subject: { entityType: 'UUT', id: created.id },
+          caseId: null,
+          details: null,
+        };
+        assertValidInvestigationAuditEntry(entry);
         const added = await deps.repository.addUut(created, tx);
-        return added.ok ? ok(created) : err(added.error);
+        if (!added.ok) return err(added.error);
+        await audit.record(entry, tx);
+        return ok(created);
       });
     },
 
@@ -313,8 +358,18 @@ export function createInvestigationService(
             : { externalExecutionReference: command.externalExecutionReference }),
           registeredAt: deps.now(),
         });
+        const entry: InvestigationAuditEntry = {
+          ...envelope(access.value, registered.registeredAt),
+          action: 'investigation.test_attempt_registered',
+          subject: { entityType: 'TestAttempt', id: registered.id },
+          caseId: null,
+          details: { uutId: registered.uut.id, stage: registered.stage },
+        };
+        assertValidInvestigationAuditEntry(entry);
         const added = await deps.repository.addTestAttempt(registered, tx);
-        return added.ok ? ok(registered) : err(added.error);
+        if (!added.ok) return err(added.error);
+        await audit.record(entry, tx);
+        return ok(registered);
       });
     },
 
@@ -335,8 +390,18 @@ export function createInvestigationService(
           uut: command.uut,
           openedAt: deps.now(),
         });
+        const entry: InvestigationAuditEntry = {
+          ...envelope(access.value, created.openedAt),
+          action: 'investigation.case_opened',
+          subject: { entityType: 'InvestigationCase', id: created.id },
+          caseId: created.id,
+          details: { uutId: created.uut.id },
+        };
+        assertValidInvestigationAuditEntry(entry);
         const added = await deps.repository.add(created, tx);
-        return added.ok ? ok(created) : err(added.error);
+        if (!added.ok) return err(added.error);
+        await audit.record(entry, tx);
+        return ok(created);
       });
     },
 
@@ -400,10 +465,29 @@ export function createInvestigationService(
             }),
           );
         }
+        // Assembled and validated before the first write: `versionAfter` is the version the compare-and-save will
+        // produce, and `occurred_at` is the `linked_at` of the new link (the only clock reading of the command).
+        const entry: InvestigationAuditEntry = {
+          ...envelope(access.value, outcome.value.link.linkedAt),
+          action: 'investigation.attempt_linked',
+          subject: { entityType: 'InvestigationCase', id: current.id },
+          caseId: current.id,
+          details: {
+            attemptId: outcome.value.link.attemptId,
+            role: outcome.value.link.role,
+            versionBefore: current.version,
+            versionAfter: current.version + 1,
+          },
+        };
+        assertValidInvestigationAuditEntry(entry);
         const saved = await deps.repository.save(outcome.value.investigationCase, tx);
-        return saved.ok
-          ? ok({ version: saved.value.version, link: outcome.value.link, created: true })
-          : err(saved.error);
+        if (!saved.ok) return err(saved.error);
+        // The audited `versionAfter` must be the version actually persisted; otherwise nothing may commit.
+        if (saved.value.version !== current.version + 1) {
+          throw new Error('The saved case version differs from the audited versionAfter.');
+        }
+        await audit.record(entry, tx);
+        return ok({ version: saved.value.version, link: outcome.value.link, created: true });
       });
     },
   };

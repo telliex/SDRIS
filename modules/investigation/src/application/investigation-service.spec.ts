@@ -16,6 +16,8 @@ import type { AccessError, RequestContext } from './access-control';
 import { createInvestigationService, type InvestigationService } from './investigation-service';
 import { FakeIdentity, RecordingSecurityLog } from './test-identity.spec';
 import type { InvestigationRepository, RepositoryError } from './ports/investigation-repository';
+import type { InvestigationAuditEntry } from './audit-entry';
+import type { AuditWriter } from './ports/audit-writer';
 import type { TransactionScope, TransactionToken } from './ports/transaction-scope';
 
 /** In-memory stand-ins for the ports. Real PostgreSQL behaviour is covered by the integration tests. */
@@ -24,9 +26,21 @@ class FakeStore {
   attempts = new Map<string, TestAttempt>();
   cases = new Map<string, InvestigationCase>();
   versions = new Map<string, number>();
+  audits: InvestigationAuditEntry[] = [];
   saves = 0;
   failNextSave: 'conflict' | 'throw' | undefined;
+  failNextAudit: Error | undefined;
 }
+const fakeAudit = (store: FakeStore): AuditWriter => ({
+  async record(entry) {
+    if (store.failNextAudit) {
+      const failure = store.failNextAudit;
+      store.failNextAudit = undefined;
+      throw failure;
+    }
+    store.audits.push(entry);
+  },
+});
 const fakeScope = (store: FakeStore): TransactionScope => ({
   async run(work) {
     const snapshot = {
@@ -34,6 +48,7 @@ const fakeScope = (store: FakeStore): TransactionScope => ({
       attempts: new Map(store.attempts),
       cases: new Map(store.cases),
       versions: new Map(store.versions),
+      audits: [...store.audits],
     };
     try {
       return await work({} as TransactionToken);
@@ -124,6 +139,8 @@ describe('InvestigationService', () => {
       securityLog,
       repository: fakeRepository(store),
       transactions: fakeScope(store),
+      audit: fakeAudit(store),
+      source: 'test',
       now: () => timestamp(new Date(Date.UTC(2026, 10, 15, 10, 0, 0, tick++)).toISOString()),
       newId: newEntityId,
     });
@@ -765,5 +782,338 @@ describe('InvestigationService', () => {
         assert.equal(counter.reads, 0, 'expectedVersion is not read before step 5');
       }
     });
+  });
+});
+
+describe('mandatory State-change Audit at the service (S0-06 WP-05, specification 4.4, 5 and 6.1)', () => {
+  let store: FakeStore;
+  let identity: FakeIdentity;
+  let securityLog: RecordingSecurityLog;
+  let ctx: RequestContext;
+  let service: InvestigationService;
+  let clockReadings: number;
+  let tick: number;
+  const build = (over: { repository?: InvestigationRepository; newId?: unknown } = {}) =>
+    createInvestigationService({
+      actorResolver: identity.resolver,
+      securityLog,
+      repository: over.repository ?? fakeRepository(store),
+      transactions: fakeScope(store),
+      audit: fakeAudit(store),
+      source: 'test',
+      now: () => {
+        clockReadings += 1;
+        return timestamp(new Date(Date.UTC(2026, 10, 15, 10, 0, 0, tick++)).toISOString());
+      },
+      newId: (over.newId ?? newEntityId) as typeof newEntityId,
+    });
+  beforeEach(() => {
+    store = new FakeStore();
+    identity = new FakeIdentity();
+    securityLog = new RecordingSecurityLog();
+    ctx = identity.context();
+    clockReadings = 0;
+    tick = 0;
+    service = build();
+  });
+  const must = <T>(result: Result<T, unknown>): T => {
+    assert.ok(result.ok, JSON.stringify(result));
+    return result.value;
+  };
+  const setup = async () => {
+    const u = must(
+      await service.registerUut(ctx, { serialNumber: 'SN-SECRET', hostname: 'host-secret' }),
+    );
+    const a = must(await service.registerTestAttempt(ctx, { uutId: u.id, stage: 'IST' }));
+    const c = must(await service.openCase(ctx, { uut: refOf(u) }));
+    store.audits.length = 0;
+    return { u, a, c };
+  };
+  const linkRequest = (c: InvestigationCase, a: TestAttempt, expectedVersion = 1) => ({
+    caseId: c.id,
+    attemptId: a.id,
+    role: 'RETEST',
+    expectedVersion,
+  });
+
+  it('each command writes exactly one entry with the vocabulary, provenance and the persisted timestamp', async () => {
+    const u = must(await service.registerUut(ctx, { serialNumber: 'SN-SECRET' }));
+    const a = must(await service.registerTestAttempt(ctx, { uutId: u.id, stage: 'SAT' }));
+    const c = must(await service.openCase(ctx, { uut: refOf(u) }));
+    const link = must(await service.linkAttempt(ctx, linkRequest(c, a)));
+    assert.equal(store.audits.length, 4);
+    const [uutEntry, attemptEntry, caseEntry, linkEntry] = store.audits;
+    const actorId = identity.actorId(ctx.actor);
+    for (const entry of store.audits) {
+      assert.equal(entry.source, 'test');
+      assert.equal(entry.schemaVersion, 1);
+      assert.equal(entry.actorKind, 'HUMAN');
+      assert.deepEqual(entry.actor, { entityType: 'Actor', id: actorId });
+      assert.equal(entry.correlationId, ctx.correlationId);
+    }
+    assert.deepEqual(
+      [
+        uutEntry!.action,
+        uutEntry!.subject,
+        uutEntry!.caseId,
+        uutEntry!.details,
+        uutEntry!.occurredAt,
+      ],
+      ['investigation.uut_registered', { entityType: 'UUT', id: u.id }, null, null, u.createdAt],
+    );
+    assert.deepEqual(
+      [
+        attemptEntry!.action,
+        attemptEntry!.subject,
+        attemptEntry!.caseId,
+        attemptEntry!.details,
+        attemptEntry!.occurredAt,
+      ],
+      [
+        'investigation.test_attempt_registered',
+        { entityType: 'TestAttempt', id: a.id },
+        null,
+        { uutId: u.id, stage: 'SAT' },
+        a.registeredAt,
+      ],
+    );
+    assert.deepEqual(
+      [
+        caseEntry!.action,
+        caseEntry!.subject,
+        caseEntry!.caseId,
+        caseEntry!.details,
+        caseEntry!.occurredAt,
+      ],
+      [
+        'investigation.case_opened',
+        { entityType: 'InvestigationCase', id: c.id },
+        c.id,
+        { uutId: u.id },
+        c.openedAt,
+      ],
+    );
+    assert.deepEqual(
+      [
+        linkEntry!.action,
+        linkEntry!.subject,
+        linkEntry!.caseId,
+        linkEntry!.details,
+        linkEntry!.occurredAt,
+      ],
+      [
+        'investigation.attempt_linked',
+        { entityType: 'InvestigationCase', id: c.id },
+        c.id,
+        { attemptId: a.id, role: 'RETEST', versionBefore: 1, versionAfter: 2 },
+        link.link.linkedAt,
+      ],
+    );
+    assert.equal(new Set(store.audits.map((e) => e.auditId)).size, 4, 'distinct audit ids');
+    assert.ok(!JSON.stringify(store.audits).includes('SN-SECRET'), 'no serial number in any entry');
+  });
+
+  it('takes exactly one clock reading per successful command (occurred_at is the persisted timestamp)', async () => {
+    const u = must(await service.registerUut(ctx, {}));
+    assert.equal(clockReadings, 1);
+    const a = must(await service.registerTestAttempt(ctx, { uutId: u.id, stage: 'IST' }));
+    assert.equal(clockReadings, 2);
+    const c = must(await service.openCase(ctx, { uut: refOf(u) }));
+    assert.equal(clockReadings, 3);
+    must(await service.linkAttempt(ctx, linkRequest(c, a)));
+    assert.equal(clockReadings, 4);
+  });
+
+  describe('rejected and non-mutating operations write no audit entry', () => {
+    it('authentication failure, permission denial and invalid context', async () => {
+      const { u, a, c } = await setup();
+      const denied = identity.context(identity.handle([]));
+      for (const call of [
+        () => service.registerUut(denied, {}),
+        () => service.registerTestAttempt(denied, { uutId: u.id, stage: 'IST' }),
+        () => service.openCase(denied, { uut: refOf(u) }),
+        () => service.linkAttempt(denied, linkRequest(c, a)),
+        () =>
+          service.registerUut({ actor: undefined, correlationId: ctx.correlationId } as never, {}),
+        () => service.registerUut({ actor: ctx.actor, correlationId: 'SN-1' } as never, {}),
+      ]) {
+        const result = await call();
+        assert.ok(!result.ok);
+      }
+      assert.deepEqual(store.audits, []);
+    });
+
+    it('validation failure, missing entities, uut mismatch and a duplicate id', async () => {
+      const { u, a, c } = await setup();
+      const other = must(await service.registerUut(ctx, {}));
+      const foreign = must(
+        await service.registerTestAttempt(ctx, { uutId: other.id, stage: 'IST' }),
+      );
+      store.audits.length = 0;
+      assert.ok(!(await service.registerTestAttempt(ctx, { uutId: u.id, stage: 'FCT' })).ok);
+      assert.ok(
+        !(
+          await service.registerTestAttempt(ctx, {
+            uutId: newEntityId<'UUT'>() as UutId,
+            stage: 'IST',
+          })
+        ).ok,
+      );
+      assert.ok(
+        !(await service.openCase(ctx, { uut: refOf({ ...u, id: newEntityId<'UUT'>() as UutId }) }))
+          .ok,
+      );
+      assert.ok(!(await service.linkAttempt(ctx, { ...linkRequest(c, a), role: 'ROOT' })).ok);
+      assert.ok(!(await service.linkAttempt(ctx, linkRequest(c, foreign))).ok);
+      assert.ok(
+        !(
+          await service.linkAttempt(ctx, {
+            ...linkRequest(c, a),
+            caseId: newEntityId<'InvestigationCase'>() as never,
+          })
+        ).ok,
+      );
+      const fixed = newEntityId<'UUT'>();
+      const dup = build({ newId: <T extends string>() => fixed as never as T });
+      must(await dup.registerUut(ctx, {}));
+      store.audits.length = 0;
+      const second = await dup.registerUut(ctx, {});
+      assert.ok(!second.ok && second.error.code === 'investigation.uut_already_exists');
+      assert.deepEqual(store.audits, []);
+    });
+
+    it('concurrency conflict, invalid expectedVersion and version exhaustion', async () => {
+      const { a, c } = await setup();
+      assert.ok(!(await service.linkAttempt(ctx, linkRequest(c, a, 7))).ok);
+      for (const bad of [0, 1.5, '1', undefined, NaN, 2147483648]) {
+        const result = await service.linkAttempt(ctx, {
+          ...linkRequest(c, a),
+          expectedVersion: bad as never,
+        });
+        assert.ok(!result.ok && result.error.code === 'investigation.invalid_expected_version');
+      }
+      store.versions.set(c.id, 2147483647);
+      const exhausted = await service.linkAttempt(ctx, linkRequest(c, a, 2147483647));
+      assert.ok(!exhausted.ok && exhausted.error.code === 'investigation.version_exhausted');
+      assert.deepEqual(store.audits, []);
+      assert.equal(store.versions.get(c.id), 2147483647);
+    });
+
+    it('a duplicate link is a no-op at version 1 and at the maximum version, and reads write nothing', async () => {
+      const { a, c } = await setup();
+      must(await service.linkAttempt(ctx, linkRequest(c, a)));
+      assert.equal(store.audits.length, 1);
+      const before = store.versions.get(c.id);
+      const dup = must(await service.linkAttempt(ctx, linkRequest(c, a, before)));
+      assert.equal(dup.created, false);
+      store.versions.set(c.id, 2147483647);
+      const atMax = must(await service.linkAttempt(ctx, linkRequest(c, a, 2147483647)));
+      assert.equal(atMax.created, false);
+      must(await service.getCase(ctx, c.id));
+      must(await service.getUut(ctx, c.uut.id as UutId));
+      must(await service.getTestAttempt(ctx, a.id));
+      assert.equal(store.audits.length, 1, 'only the first, created link is audited');
+    });
+  });
+
+  describe('atomicity: a failing audit write fails the command and rolls back its state change', () => {
+    it('registerUut, registerTestAttempt and openCase leave no row when the audit write throws', async () => {
+      const u = must(await service.registerUut(ctx, {}));
+      store.audits.length = 0;
+      const boom = new Error('audit down');
+      for (const [call, rows] of [
+        [() => service.registerUut(ctx, {}), () => store.uuts.size],
+        [
+          () => service.registerTestAttempt(ctx, { uutId: u.id, stage: 'IST' }),
+          () => store.attempts.size,
+        ],
+        [() => service.openCase(ctx, { uut: refOf(u) }), () => store.cases.size],
+      ] as const) {
+        const before = rows();
+        store.failNextAudit = boom;
+        await assert.rejects(call(), (e) => e === boom);
+        assert.equal(rows(), before, 'the state change rolled back');
+        assert.deepEqual(store.audits, []);
+      }
+    });
+
+    it('linkAttempt leaves no link and no version change when the audit write throws', async () => {
+      const { a, c } = await setup();
+      const boom = new Error('audit down');
+      store.failNextAudit = boom;
+      await assert.rejects(service.linkAttempt(ctx, linkRequest(c, a)), (e) => e === boom);
+      assert.equal(store.versions.get(c.id), 1);
+      assert.deepEqual(store.audits, []);
+      assert.deepEqual(store.cases.get(c.id)!.links, []);
+      // the same request then succeeds, once, with one audit entry
+      must(await service.linkAttempt(ctx, linkRequest(c, a)));
+      assert.equal(store.audits.length, 1);
+    });
+
+    it('a saved version that differs from the audited versionAfter commits nothing', async () => {
+      const { a, c } = await setup();
+      const real = fakeRepository(store);
+      const skewed = build({
+        repository: {
+          ...real,
+          save: async (x, tx) => {
+            const saved = await real.save(x, tx);
+            return saved.ok ? ok({ version: saved.value.version + 1 }) : saved;
+          },
+        },
+      });
+      await assert.rejects(skewed.linkAttempt(ctx, linkRequest(c, a)), /saved case version/);
+      assert.equal(store.versions.get(c.id), 1, 'rolled back');
+      assert.deepEqual(store.audits, []);
+    });
+
+    it('an entry that fails pre-write validation throws before the first write', async () => {
+      let n = 0;
+      const writes: string[] = [];
+      const real = fakeRepository(store);
+      const spy = build({
+        repository: {
+          ...real,
+          addUut: async (u, tx) => {
+            writes.push('addUut');
+            return real.addUut(u, tx);
+          },
+        },
+        // the first identifier (the UUT) is valid; the second (the audit id) is not a UUIDv7
+        newId: <T extends string>() => (n++ === 0 ? newEntityId<T>() : ('not-an-id' as never)),
+      });
+      await assert.rejects(spy.registerUut(ctx, {}), /Invalid Investigation audit entry/);
+      assert.deepEqual(writes, [], 'nothing was written');
+      assert.equal(store.uuts.size, 0);
+    });
+  });
+
+  it('a service cannot be constructed without an audit writer, or with a source outside the closed set', () => {
+    const base = {
+      actorResolver: identity.resolver,
+      securityLog,
+      repository: fakeRepository(store),
+      transactions: fakeScope(store),
+      now: () => timestamp(new Date(Date.UTC(2026, 10, 15, 10)).toISOString()),
+      newId: newEntityId,
+    };
+    const audit = fakeAudit(store);
+    for (const bad of [undefined, null, {}, { record: 'yes' }, 7]) {
+      assert.throws(
+        () => createInvestigationService({ ...base, source: 'test', audit: bad } as never),
+        TypeError,
+      );
+    }
+    assert.throws(
+      () => createInvestigationService({ ...base, source: 'test' } as never),
+      TypeError,
+    );
+    for (const bad of [undefined, 'worker', 'API', 'request']) {
+      assert.throws(
+        () => createInvestigationService({ ...base, audit, source: bad } as never),
+        TypeError,
+      );
+    }
+    assert.ok(createInvestigationService({ ...base, audit, source: 'api' }));
   });
 });
