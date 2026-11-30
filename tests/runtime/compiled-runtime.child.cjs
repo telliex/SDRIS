@@ -94,10 +94,17 @@ const causedBy = (error, pattern) => {
       permissions: ['investigation.read'],
     };
     const securityEvents = [];
+    let clockTick = Date.now();
     const composed = composeInvestigation(
       target.connection,
       environmentOf({ SDRIS_ENV: 'test', NODE_ENV: 'test' }),
-      { principals: [principal, limited], securityEvents: (event) => securityEvents.push(event) },
+      {
+        principals: [principal, limited],
+        securityEvents: (event) => securityEvents.push(event),
+        // A strictly increasing clock: a command that read the clock twice would persist two different instants, so the
+        // timestamp-equality check of the audit round trip cannot be satisfied by two readings in the same millisecond.
+        clock: () => kernel.timestampFromDate(new Date(clockTick++)).value,
+      },
     );
     const { service } = composed;
     check('composition returns a service', typeof service.linkAttempt === 'function');
