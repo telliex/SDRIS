@@ -287,3 +287,71 @@ test('the real Investigation public entrypoint names no persistence type at all'
     assert.ok(!exported.includes(name), `${name} must not be public`);
   }
 });
+
+test('the real @sdris/contracts entrypoint is a types-only, clean and pinned public surface (S0-07)', () => {
+  const entry = path.join(repoRoot, 'packages/contracts/src/index.ts');
+  const program = createSurfaceProgram([entry], {
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    paths: workspaceSourcePaths(loadWorkspace(repoRoot)),
+  });
+  const result = analyzeEntrypoint(program, entry, {
+    infrastructureDirs: [path.join(repoRoot, 'modules/investigation/src/infrastructure')],
+    databaseDirs: [path.join(repoRoot, 'infrastructure/database')],
+    databaseSpecifiers: ['@sdris/database'],
+    approvedDatabaseTypes: [],
+    requireExplicitReturnTypes: true,
+  });
+  assert.deepEqual(result.leaks, [], JSON.stringify(result.leaks, null, 2));
+  assert.deepEqual(result.declarationLeaks, []);
+  assert.deepEqual(result.missingReturnTypes, []);
+  // The exact exported names: a type added or dropped is a deliberate, reviewed change of the contract.
+  assert.deepEqual([...result.exports].sort(), [
+    'AccessErrorCode',
+    'CaseTestAttemptLinkDto',
+    'CommandErrorCode',
+    'ConcurrencyConflictRepositoryDetails',
+    'ConcurrencyConflictServiceDetails',
+    'ErrorDetailsByCode',
+    'ExchangeError',
+    'ExchangeFailure',
+    'ExchangeResult',
+    'ExchangeSuccess',
+    'GetCaseRequest',
+    'GetCaseResponse',
+    'GetTestAttemptRequest',
+    'GetTestAttemptResponse',
+    'GetUutRequest',
+    'GetUutResponse',
+    'InvestigationCaseDto',
+    'InvestigationErrorCode',
+    'LinkAttemptRequest',
+    'LinkAttemptResponse',
+    'LinkResultDto',
+    'LinkRoleName',
+    'OpenCaseRequest',
+    'OpenCaseResponse',
+    'ReadErrorCode',
+    'RegisterTestAttemptRequest',
+    'RegisterTestAttemptResponse',
+    'RegisterUutRequest',
+    'RegisterUutResponse',
+    'TestAttemptDto',
+    'TestStageName',
+    'UutDto',
+    'UutRefDto',
+    'ValueTypeTag',
+    'WireId',
+    'WireTimestamp',
+    'WireVersion',
+  ]);
+  // Types only: the generated declaration exports no runtime value, class or enum.
+  assert.ok(result.declarationText.length > 0, 'a real declaration was generated');
+  const code = result.declarationText.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(code, /export\s+(declare\s+)?(const|let|var|function|class|enum)\b/);
+  // No identity capability, module or persistence type is reachable from the contract declarations.
+  assert.doesNotMatch(
+    code,
+    /ActorHandle|ActorResolver|RequestContext|VerifiedActor|SyntheticIssuer|@sdris\/investigation|@sdris\/database|drizzle|infrastructure/,
+  );
+});
