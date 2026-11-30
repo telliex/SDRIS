@@ -3,7 +3,7 @@
 **Status: DRAFT. S0-07 is NOT accepted and NOT closed. Independent review (Codex) is pending. Engineering Owner sign-off is blank (section 11).** Nothing here is production readiness, an HTTP claim, or evidence of runtime validation or wire conformance.
 
 - **Execution baseline:** `41cffaebc6338390bff446364ca8e3ea37dc9190` (PR #17 merge), approved by the Owner on 2026-11-30 (register, section 7).
-- **Tested implementation SHA:** `2d20d2bc45666600cfde0f0c0a4462e75196f49d` (branch `feat/s0-07-api-contracts`). Everything in sections 4 to 6 was run at this SHA. The commit after it changes documentation only (this record and the status lines), checked by diff.
+- **Tested implementation SHA:** `a628de8f855d000e26350e2e932442f37d243ad5` (branch `feat/s0-07-api-contracts`), after the P2 remediation (section 7a). Everything in sections 4 to 7a was run at this SHA; the commit after it changes documentation only (this record), checked by diff. The earlier tested SHA was `2d20d2bc45666600cfde0f0c0a4462e75196f49d` (Codex reviewed head `c200a042…` and found two P2 findings); the remediation changed only two test files.
 - **Roles:** Claude Code (executor), Codex (independent reviewer, pending), Engineering Owner (final acceptance authority).
 - **Specification and decisions:** [S0-07-api-contract-packaging.md](S0-07-api-contract-packaging.md), [S0-07-owner-decision-register.md](S0-07-owner-decision-register.md). Contract document: [../contracts/S0-07-api-contracts.md](../contracts/S0-07-api-contracts.md).
 
@@ -31,8 +31,8 @@ Seven operations, each with `…Request` and `…Response`: `registerUut`, `getU
 
 | #   | Criterion                                                                                                             | Evidence                                                                                         | Result                                                                  |
 | --- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| 1   | Types for all seven operations, exported only through the entrypoint                                                  | contract types; type-surface test pins the 37 exports                                            | PASS                                                                    |
-| 2   | Catalogue equals the 15 codes and the allowlist equals specification 6.2, enforced by drift checks                    | `contract-drift.spec.ts` (type assertions), `contract-conformance.integration.test.ts`           | PASS                                                                    |
+| 1   | Types for all seven operations, exported only through the entrypoint                                                  | contract types; type-surface test pins the 37 exports                                            | PASS (re-marked after P2-1, section 7a)                                 |
+| 2   | Catalogue equals the 15 codes and the allowlist equals specification 6.2, enforced by drift checks                    | `contract-drift.spec.ts` (type assertions), `contract-conformance.integration.test.ts`           | PASS (re-marked after P2-2, section 7a)                                 |
 | 3   | Both `concurrency_conflict` variants                                                                                  | `ServiceConflictVariantExists`, `RepositoryConflictVariantExists`                                | PASS (the repository variant is covered by types only; no race was run) |
 | 4   | No identity capability, credential, handle or permission list reachable from a contract                               | `NoForbiddenFieldAnywhere`, the type-surface regex, the forbidden-key scan, `check:architecture` | PASS                                                                    |
 | 5   | Conventions and versioning policy documented, with the no-runtime-validation statement                                | `docs/contracts/S0-07-api-contracts.md`                                                          | PASS (documentation)                                                    |
@@ -41,7 +41,7 @@ Seven operations, each with `…Request` and `…Response`: `registerUut`, `getU
 | 8   | Full D9 locally and in a fresh clone; mutation checks executed                                                        | sections 4 to 6                                                                                  | PASS                                                                    |
 | 9   | No claim of HTTP, validation, serialization or conformance; obligations unchanged                                     | this record and the contract document                                                            | PASS                                                                    |
 
-## 4. D9 verification at `2d20d2bc45666600cfde0f0c0a4462e75196f49d`
+## 4. D9 verification at `a628de8f855d000e26350e2e932442f37d243ad5` (after the P2 remediation)
 
 | Command                                         | Local checkout                                     | Fresh clone | Notes                                                                                                                    |
 | ----------------------------------------------- | -------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -60,7 +60,7 @@ New tests since the baseline: 1 (type-surface) in the 272, 2 (drift runtime guar
 
 ### Fresh clone (exact SHA, frozen lockfile)
 
-An independent disposable PostgreSQL 16 container (`127.0.0.1:55441`), a clone outside the checkout, `git checkout --detach 2d20d2bc…` (`git status` empty), `pnpm install --frozen-lockfile` (exit 0), then the commands above, each exit 0. Afterwards: 0 leftover test databases, roles and containers; the container and the clone directory removed.
+An independent disposable PostgreSQL 16 container (`127.0.0.1:55441`), a clone outside the checkout, `git checkout --detach a628de8f…` (`git status` empty), `pnpm install --frozen-lockfile` (exit 0), then the commands above, each exit 0. Afterwards: 0 leftover test databases, roles and containers; the container and the clone directory removed.
 
 **Disclosed:** my first fresh-clone attempt failed before testing because of an invalid port in my script (the container did not start; `db:test` therefore failed). That run is not evidence. It was repeated with a valid port and passed.
 
@@ -85,11 +85,12 @@ Each mutation was applied to committed code, the targeted check was run, and the
 | M13 | identity leakage         | `RequestContext` re-exported from the contracts entrypoint | same                                                   | FAILED                             |
 | M14 | dependency direction     | a contracts file imports the Investigation module          | `pnpm check:architecture`                              | FAILED (`dependency/direction`)    |
 
-All 14 were detected. M1 and M2 are first reported by the conformance test's key tables; the drift spec also fails on them. Not mutation-tested: the runtime sample checks inside the conformance test (they run only on PostgreSQL), and the repository `concurrency_conflict` variant beyond its type.
+All 14 were detected (they were re-run after the remediation together with the 17 new ones of section 7a: 31 of 31 detected). M1 and M2 are first reported by the conformance test's key tables; the drift spec also fails on them. Not mutation-tested: the runtime sample checks inside the conformance test (they run only on PostgreSQL), and the repository `concurrency_conflict` variant beyond its type.
 
 ## 6. Limitations (what this evidence does not show)
 
 - **TypeScript types are not runtime validation and not wire-conformance evidence.** The JSON round trip and the `undefined` to `null` step in the conformance test are test-local; no serializer, mapper, validator, controller or HTTP binding exists.
+- Source-type limitation, stated explicitly: the Investigation module types some errors more loosely than they are emitted (`invalid_link_role` and `uut_mismatch` share `{expected?, actual?}`; the repository's `uut_mismatch`, the three `*_already_exists` and `concurrency_conflict` share `{expectedVersion?, actualVersion?}`). For these, the approved exchange contract is held to the explicit table in `contract-drift.spec.ts` (restated from specification 6.2), not to the source type; precisely typed codes are also compared with their source type in both directions. No approved public contract type was changed to make a test pass.
 - The conformance test observed all 15 codes from the real service, but only the service variant of `concurrency_conflict`; the repository variant is covered by types.
 - The details allowlist records existing behavior that a consumer can see (the echo of the caller's string in `invalid_test_stage` and `invalid_link_role`, the named required permission). It does not authorize exposing raw runtime errors over an external transport; sanitization, input-size limits and the permission-disclosure policy are deferred to future separately authorized API work.
 - The contract tests read the module's types; they cannot detect a behavior change that keeps the types.
@@ -97,7 +98,39 @@ All 14 were detected. M1 and M2 are first reported by the conformance test's key
 
 ## 7. Independent review
 
-Codex independent review of the final head: **pending.** Claude Code's own tests do not satisfy G2-07.
+Codex reviewed head `c200a042…` and reported two P2 findings (section 7a). Codex independent re-review of both findings at the remediated head: **pending.** Claude Code's own tests do not satisfy G2-07.
+
+## 7a. Codex review of PR #18 and the P2 remediation
+
+Codex reviewed head `c200a042…` and reported two P2 findings. The Engineering Owner authorized a focused remediation (2026-11-30). Only two test files changed (`contract-drift.spec.ts`, `contract-conformance.integration.test.ts`); no public contract type, production behavior, checker rule, dependency or migration changed.
+
+**P2-1, bidirectional type compatibility.** Finding: widening a DTO property (for example `UutDto.serialNumber` to `string | number`, or `RegisterTestAttemptRequest.stage`) kept keys, optionality and source-to-DTO assignability green, and the response check ran in one direction only. Correction: the branded identifiers and timestamps of the source types are normalized to the exchange primitive `string` (string literals, vocabularies, numbers, optionality and `readonly` are untouched), and entity, request, id-request and response-value shapes must now be **mutually assignable**, with keys and optional keys also compared. The `ok(undefined)` to `ok(null)` rule and the error-code sets are checked as before.
+
+**P2-2, error details value types and optionality.** Finding: contract-to-source assignability and key-set comparisons did not enforce value types or optionality (for example narrowing `invalid_request_context.field`, or requiring `invalid_test_stage.actual`), and the PostgreSQL checker verified allowed keys only. Correction: the approved allowlist of specification 6.2 is restated independently in `contract-drift.spec.ts`, and for each of the 15 codes the contract must equal it in both directions, with keys and optional keys compared (both `concurrency_conflict` variants included). Precisely typed source details (`invalid_request_context`, `permission_denied`, `invalid_test_stage`, `invalid_expected_version`, the three `*_not_found`, `version_exhausted`) must additionally equal the source type in both directions. The real-sample checker now also requires every required key and checks each value's type or enumeration.
+
+**Red-green evidence.** Against the code at `c200a04`, the five Codex-type mutations W1, W2, W3, D1 and D2 left `tsc` green (exit 0, **not detected**). With the remediation each fails typecheck.
+
+| ID  | Mutation (applied to committed code, then restored)                            | Result with the remediation |
+| --- | ------------------------------------------------------------------------------ | --------------------------- |
+| W1  | `UutDto.serialNumber` widened to `string \| number`                            | FAILED (compile error)      |
+| W2  | `RegisterTestAttemptRequest.stage` widened to `string \| number`               | FAILED                      |
+| W3  | `LinkAttemptRequest.expectedVersion` widened with `string`                     | FAILED                      |
+| W4  | `TestAttemptDto.externalExecutionReference` widened to `string \| number`      | FAILED                      |
+| W5  | the `WireId` primitive widened to `string \| number`                           | FAILED                      |
+| W6  | the `getCase` response value widened with `number`                             | FAILED                      |
+| W7  | `CaseTestAttemptLinkDto.role` widened from the vocabulary to `string`          | FAILED                      |
+| W8  | `GetUutRequest.id` widened to `WireId \| number`                               | FAILED                      |
+| D1  | `invalid_request_context.field` narrowed to `'context'`                        | FAILED                      |
+| D2  | `invalid_test_stage.actual` made required                                      | FAILED                      |
+| D3  | `permission_denied.requiredPermission` widened to `string \| number`           | FAILED                      |
+| D4  | `uut_mismatch.expected` made optional                                          | FAILED                      |
+| D5  | `invalid_expected_version.reason` loses `'out_of_range'`                       | FAILED                      |
+| D6  | `version_exhausted.maximumVersion` widened to `number`                         | FAILED                      |
+| D7  | `case_not_found.actual` made optional                                          | FAILED                      |
+| D8  | the service variant of `concurrency_conflict` gets an optional `actualVersion` | FAILED                      |
+| D9  | `invalid_link_role.actual` made optional                                       | FAILED                      |
+
+All 17, plus M1 to M14 re-run, were detected (31 of 31), and the tree was clean after every restore. The full D9 verification and the frozen-lockfile fresh clone were repeated at `a628de8` (section 4): every command exit 0, counts unchanged (272, 60, 32, 235, 131; 53, 91, 80, 5), 0 failed, 0 skipped. The S0-05 and S0-06 tests were not modified and still pass; architecture, migrations, the dependency matrix and all module code are unchanged.
 
 ## 8. For the Engineering Owner
 
