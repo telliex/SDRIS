@@ -94,10 +94,17 @@ const causedBy = (error, pattern) => {
       permissions: ['investigation.read'],
     };
     const securityEvents = [];
+    let clockTick = Date.now();
     const composed = composeInvestigation(
       target.connection,
       environmentOf({ SDRIS_ENV: 'test', NODE_ENV: 'test' }),
-      { principals: [principal, limited], securityEvents: (event) => securityEvents.push(event) },
+      {
+        principals: [principal, limited],
+        securityEvents: (event) => securityEvents.push(event),
+        // A strictly increasing clock: a command that read the clock twice would persist two different instants, so the
+        // timestamp-equality check of the audit round trip cannot be satisfied by two readings in the same millisecond.
+        clock: () => kernel.timestampFromDate(new Date(clockTick++)).value,
+      },
     );
     const { service } = composed;
     check('composition returns a service', typeof service.linkAttempt === 'function');
@@ -388,6 +395,225 @@ const causedBy = (error, pattern) => {
       JSON.stringify(ordered) ===
         JSON.stringify(['INITIAL_FAILURE', 'INITIAL_FAILURE', 'RETEST', 'CONTEXT']),
     );
+
+    // ---- S0-06 WP-06: the compiled audit round trip (specification 4.3, 4.4, 6.1; AC-3, AC-4, AC-9). State is read
+    // through a SEPARATE connection, never the one the service used. Only the compiled composition is exercised:
+    // apps/api main.ts does not wire it, so nothing here claims HTTP server startup.
+    const observer = database.createDatabase(target.url, { max: 1 });
+    const auditRows = async (correlationId) =>
+      (
+        await observer.pool.query(
+          `select a.*,
+                  (a.occurred_at = coalesce(
+                    (select created_at from investigation.uut where id = a.subject_id),
+                    (select registered_at from investigation.test_attempt where id = a.subject_id),
+                    (select opened_at from investigation.investigation_case
+                       where id = a.subject_id and a.action = 'investigation.case_opened'),
+                    (select linked_at from investigation.case_test_attempt_link
+                       where case_id = a.subject_id and attempt_id = (a.details->>'attemptId')::uuid)
+                  )) as timestamp_equal
+           from investigation.audit_record a where a.correlation_id = $1 order by a.occurred_at, a.audit_id`,
+          [correlationId],
+        )
+      ).rows;
+    // jsonb does not keep key order, so details are compared as values
+    const sameDetails = (actual, expected) => {
+      try {
+        assert.deepEqual(actual, expected);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const auditTotal = async () =>
+      (await observer.pool.query('select count(*)::int as n from investigation.audit_record'))
+        .rows[0].n;
+    try {
+      await composed.assertStartupReady();
+      check('compiled startup boundary accepts the migrated database', true);
+      const rt = { actor: ctx.actor, correlationId: crypto.randomUUID() };
+      const rtUut = unwrap(await service.registerUut(rt, { serialNumber: 'SN-ROUND-TRIP' }));
+      const rtAttempt = unwrap(
+        await service.registerTestAttempt(rt, { uutId: rtUut.id, stage: 'SAT' }),
+      );
+      const rtCase = unwrap(await service.openCase(rt, { uut: refOf(rtUut) }));
+      const rtLink = unwrap(
+        await service.linkAttempt(rt, {
+          caseId: rtCase.id,
+          attemptId: rtAttempt.id,
+          role: 'SUPPORTING',
+          expectedVersion: 1,
+        }),
+      );
+      const rows = await auditRows(rt.correlationId);
+      check(
+        'one authoritative audit record per committed state mutation, in order',
+        rows.map((r) => r.action).join(',') ===
+          [
+            'investigation.uut_registered',
+            'investigation.test_attempt_registered',
+            'investigation.case_opened',
+            'investigation.attempt_linked',
+          ].join(','),
+      );
+      check(
+        'audit subjects and case ids match the committed entities',
+        rows[0].subject_type === 'UUT' &&
+          rows[0].subject_id === rtUut.id &&
+          rows[0].case_id === null &&
+          rows[1].subject_type === 'TestAttempt' &&
+          rows[1].subject_id === rtAttempt.id &&
+          rows[1].case_id === null &&
+          rows[2].subject_type === 'InvestigationCase' &&
+          rows[2].subject_id === rtCase.id &&
+          rows[2].case_id === rtCase.id &&
+          rows[3].subject_type === 'InvestigationCase' &&
+          rows[3].subject_id === rtCase.id &&
+          rows[3].case_id === rtCase.id,
+      );
+      check(
+        'audit actor, kind, source, schema version and correlation id come from the trusted composition',
+        rows.every(
+          (r) =>
+            r.actor_type === 'Actor' &&
+            r.actor_id === principal.actor.id &&
+            r.actor_kind === 'SYSTEM' &&
+            r.source === 'api' &&
+            r.schema_version === 1 &&
+            r.causation_id === null &&
+            r.correlation_id === rt.correlationId,
+        ),
+      );
+      check(
+        'audit details carry only the allowlisted keys and values',
+        rows[0].details === null &&
+          sameDetails(rows[1].details, { uutId: rtUut.id, stage: 'SAT' }) &&
+          sameDetails(rows[2].details, { uutId: rtUut.id }) &&
+          rows[3].details.attemptId === rtAttempt.id &&
+          rows[3].details.role === 'SUPPORTING' &&
+          rows[3].details.versionBefore === 1 &&
+          rows[3].details.versionAfter === rtLink.version,
+      );
+      check(
+        'audit occurred_at equals the persisted domain timestamp for every action',
+        rows.every((r) => r.timestamp_equal === true),
+      );
+      check(
+        'no serial number or hostname is stored in the audit',
+        !JSON.stringify(rows).includes('SN-ROUND-TRIP'),
+      );
+
+      // exclusions: duplicate, validation, authorization and read operations add no authoritative audit record
+      const before = await auditTotal();
+      const dup = await service.linkAttempt(rt, {
+        caseId: rtCase.id,
+        attemptId: rtAttempt.id,
+        role: 'SUPPORTING',
+        expectedVersion: rtLink.version,
+      });
+      const staleLink = await service.linkAttempt(rt, {
+        caseId: rtCase.id,
+        attemptId: rtAttempt.id,
+        role: 'CONTEXT',
+        expectedVersion: 1,
+      });
+      const invalidStage = await service.registerTestAttempt(rt, { uutId: rtUut.id, stage: 'FCT' });
+      const denied = await service.registerUut(reader, {});
+      await service.getUut(rt, rtUut.id);
+      await service.getTestAttempt(rt, rtAttempt.id);
+      await service.getCase(rt, rtCase.id);
+      check(
+        'duplicate, conflict, invalid, denied and read operations produced their expected outcomes',
+        dup.ok && dup.value.created === false && !staleLink.ok && !invalidStage.ok && !denied.ok,
+      );
+      check('and none of them wrote an audit record', (await auditTotal()) === before);
+      check(
+        'the audit rows of the round trip are unchanged',
+        (await auditRows(rt.correlationId)).length === 4,
+      );
+
+      // across the whole run: audit rows equal committed state changes (rolled-back and refused work left none)
+      const committed = (
+        await observer.pool.query(
+          `select (select count(*)::int from investigation.uut) + (select count(*)::int from investigation.test_attempt)
+                  + (select count(*)::int from investigation.investigation_case)
+                  + (select count(*)::int from investigation.case_test_attempt_link) as n`,
+        )
+      ).rows[0].n;
+      check(
+        'audit row count equals the committed state changes of the whole compiled run',
+        (await auditTotal()) === committed,
+      );
+    } finally {
+      await observer.close();
+    }
+
+    // ---- S0-06 WP-06: the compiled startup boundary refuses a database without a valid audit shape
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const scriptsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdris-wp06-bare-'));
+    const bare = await testing.createIsolatedDatabase();
+    const broken = await testing.createIsolatedDatabase();
+    try {
+      const all = fs
+        .readdirSync(path.join(repo, 'infrastructure', 'database', 'migrations'))
+        .filter((f) => f.endsWith('.sql'))
+        .sort();
+      for (const file of all.slice(0, 2)) {
+        fs.copyFileSync(
+          path.join(repo, 'infrastructure', 'database', 'migrations', file),
+          path.join(scriptsDir, file),
+        );
+      }
+      await database.applyScripts(bare.connection.pool, 'migration', scriptsDir);
+      await database.applyScripts(
+        broken.connection.pool,
+        'migration',
+        path.join(repo, 'infrastructure', 'database', 'migrations'),
+      );
+      await broken.connection.pool.query(
+        'alter table investigation.audit_record disable trigger user',
+      );
+      for (const [label, db] of [
+        ['the audit table is missing', bare],
+        ['an audit trigger is disabled', broken],
+      ]) {
+        const c = composeInvestigation(
+          db.connection,
+          environmentOf({ SDRIS_ENV: 'test', NODE_ENV: 'test' }),
+          {
+            principals: [principal],
+            securityEvents: () => undefined,
+          },
+        );
+        let startup;
+        let mutation;
+        try {
+          await c.assertStartupReady();
+        } catch (error) {
+          startup = error;
+        }
+        try {
+          await c.service.registerUut(
+            { actor: c.issuer.issue(principal.key).handle, correlationId: crypto.randomUUID() },
+            {},
+          );
+        } catch (error) {
+          mutation = error;
+        }
+        check(
+          `compiled startup refuses when ${label}, and a mutation is refused and writes nothing`,
+          /audit schema is not ready/.test(String(startup?.message)) &&
+            /audit schema is not ready/.test(String(mutation?.message)) &&
+            (await db.connection.pool.query('select count(*)::int as n from investigation.uut'))
+              .rows[0].n === 0,
+        );
+      }
+    } finally {
+      fs.rmSync(scriptsDir, { recursive: true, force: true });
+      await bare.drop();
+      await broken.drop();
+    }
 
     // ---- 2. Nothing but compiled JavaScript was loaded from this repository
     const fromRepo = Object.keys(require.cache).filter(
