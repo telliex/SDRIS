@@ -1,8 +1,8 @@
-# S0-06 — Acceptance Record (DRAFT for Engineering Owner review)
+# S0-06 — Acceptance Record
 
-**Status: DRAFT. S0-06 is NOT accepted, NOT closed and NOT production-ready. Engineering Owner sign-off is pending (section 14).**
+**Status: ACCEPTED by the Engineering Owner for the S0-06 Implementation and Integration scope (2026-11-29, section 14). S0-06 Implementation and Integration is CLOSED effective on the successful merge of PR #16 and the verification of that merge; this record is part of the merged change. This is NOT production readiness, NOT production audit activation and NOT deployment; the obligations of section 12 stay open.**
 
-- **Prepared by:** Claude Code (WP-06 executor). **Independent technical review:** Codex, **pending** for WP-06 (section 9).
+- **Prepared by:** Claude Code (WP-06 executor). **Independent technical review:** Codex (section 9).
 - **Tested implementation SHA:** `a077c4df9ba20971d9e73bc95f9b14eea3c6e444` (branch `feat/s0-06-wp-06-clean-verification`). Every result below was produced at this SHA, locally and in a fresh clone (section 8). The commit after it changes documentation only (this record), verified by diff. Its git tree is **identical** to that of the originally tested `fd4b4312b32257aec1fa1ac78d153a623bb241a1` (section 2).
 - **Clean reconstruction:** the Engineering Owner decided not to merge PR #15 because its history contains an accidentally committed Codex reference report, and authorized this branch, rebuilt from the baseline. PR #15 (head `5049f281e6669bb0a1e3791c994f0831bad2bfd9`) is retained unchanged as a **historical reference and is excluded from merge**.
 - **Integration baseline of WP-06:** `29fa543a08f81001e308a91b7a8f78ec0e0be4d5` (PR #14 merge), approved by the Owner on 2026-11-29 (register, "WP-06 Execution Baseline Approval and Implementation Authorization").
@@ -13,15 +13,15 @@
 
 S0-06 adds the synthetic identity foundation, authentication and authorization at the service boundary, the append-only Investigation audit record, atomic State-change Audit with its activation, write fence and recovery controls, and the integrated verification below.
 
-| Package | Content                                                          | Executor / independent reviewer                    | PR and merge commit                                                       | Owner acceptance (register)            |
-| ------- | ---------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------- |
-| docs    | Contract design, specification, decisions D1 to D9, C1 to C16    | n/a / Codex (focused reviews)                      | PR #9, `08519a7`                                                          | Approvals of 2026-11-24                |
-| WP-01   | FU-3: `expectedVersion` validation, version exhaustion           | Claude Code / Codex                                | PR #10, `9d70722`                                                         | Accepted at `0c1962f`; FU-3 CLOSED     |
-| WP-02   | Synthetic identity, issuer, trusted environment, security events | Claude Code / Codex                                | PR #11, `6b3039e`                                                         | Accepted at `64fc683`                  |
-| WP-03   | Authentication, authorization, authenticated reads (C11)         | Claude Code / Codex                                | PR #12, `f7d400e`                                                         | Accepted at `2b7db94`                  |
-| WP-04   | Append-only audit table, port, adapter, readiness check          | Codex / Claude Code (historically ratified, G2-10) | PR #13, `b00ad1d`                                                         | Accepted at `fdf5059`, with conditions |
-| WP-05   | Atomic audit, activation, fence F1, restore isolation, UNKNOWN   | Claude Code / Codex                                | PR #14, `29fa543`                                                         | Accepted at `90f8364`                  |
-| WP-06   | Integrated verification and this record                          | Claude Code / Codex (pending)                      | replacement PR (not merged); PR #15 is historical and excluded from merge | pending                                |
+| Package | Content                                                          | Executor / independent reviewer                    | PR and merge commit                                                                  | Owner acceptance (register)                                |
+| ------- | ---------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| docs    | Contract design, specification, decisions D1 to D9, C1 to C16    | n/a / Codex (focused reviews)                      | PR #9, `08519a7`                                                                     | Approvals of 2026-11-24                                    |
+| WP-01   | FU-3: `expectedVersion` validation, version exhaustion           | Claude Code / Codex                                | PR #10, `9d70722`                                                                    | Accepted at `0c1962f`; FU-3 CLOSED                         |
+| WP-02   | Synthetic identity, issuer, trusted environment, security events | Claude Code / Codex                                | PR #11, `6b3039e`                                                                    | Accepted at `64fc683`                                      |
+| WP-03   | Authentication, authorization, authenticated reads (C11)         | Claude Code / Codex                                | PR #12, `f7d400e`                                                                    | Accepted at `2b7db94`                                      |
+| WP-04   | Append-only audit table, port, adapter, readiness check          | Codex / Claude Code (historically ratified, G2-10) | PR #13, `b00ad1d`                                                                    | Accepted at `fdf5059`, with conditions                     |
+| WP-05   | Atomic audit, activation, fence F1, restore isolation, UNKNOWN   | Claude Code / Codex                                | PR #14, `29fa543`                                                                    | Accepted at `90f8364`                                      |
+| WP-06   | Integrated verification and this record                          | Claude Code / Codex                                | PR #16 (merge authorized by the Owner); PR #15 is historical and excluded from merge | Accepted 2026-11-29 at `a077c4d` (evidence head `b3d1323`) |
 
 ## 2. WP-06 changes (all test and documentation) and the clean reconstruction
 
@@ -172,11 +172,11 @@ The same suites also passed at the tree-identical `fd4b431` of PR #15 (local and
 
 ## 9. Independent review
 
-| Package               | Reviewer attribution                                                              |
-| --------------------- | --------------------------------------------------------------------------------- |
-| WP-01 to WP-03, WP-05 | Codex (REVISE findings corrected; Owner accepted the final re-reviews)            |
-| WP-04                 | Claude Code (session-level independence attestation accepted by the Owner, G2-10) |
-| WP-06                 | **Codex review PENDING.** Claude Code's own tests do not satisfy G2-07            |
+| Package               | Reviewer attribution                                                                                                                                                                                                                                                                                                                                  |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| WP-01 to WP-03, WP-05 | Codex (REVISE findings corrected; Owner accepted the final re-reviews)                                                                                                                                                                                                                                                                                |
+| WP-04                 | Claude Code (session-level independence attestation accepted by the Owner, G2-10)                                                                                                                                                                                                                                                                     |
+| WP-06                 | Codex reviewed PR #16 at `114a117` (comment receipt: "Didn't find any major issues", no finding, [PR comment](https://github.com/telliex/SDRIS/pull/16#issuecomment-7270896048)). The two later commits (`d383a15`, `b3d1323`) are documentation only and were accepted by the Engineering Owner. Claude Code's own tests do not substitute for G2-07 |
 
 ## 10. Known limitations
 
@@ -199,10 +199,14 @@ OBL-AUD-1 (production privilege separation, DDL restriction, tamper-evidence dec
 
 Nothing in S0-06 activates audit in a shared or production environment, revokes a credential, changes a privilege there, or deploys. The activation procedure of the runbook has been exercised on disposable databases only. **Production readiness is not claimed.**
 
-## 14. Conditional acceptance and sign-off
+## 14. Acceptance and sign-off
 
-Suggested conditions if the Owner accepts: Codex independent review of WP-06 with no open finding; the open obligations of section 12 stay open and are required before the applicable production use; PR #15 stays unmerged (decided); the AC-11 historical exception is recorded (section 5).
+**Engineering Owner decision (2026-11-29, WP-06 Formal Acceptance and Conditional Merge Authorization):** the Owner accepted the WP-06 implementation and verification results: approved baseline `29fa543a08f81001e308a91b7a8f78ec0e0be4d5`, reviewed implementation `a077c4df9ba20971d9e73bc95f9b14eea3c6e444`, acceptance-evidence head `b3d1323a908800bf09fb933a9f888d0343115c96` (PR #16); the D9 verification, the AC-1 to AC-13 evidence, the PostgreSQL tests, the mutation checks and the fresh-clone verification; and the AC-11 historical exception and the docs-only correction commit `b3d1323`. The acceptance covers the verified S0-06 **Implementation and Integration** scope only. It is **not** production deployment, production audit activation or production security readiness.
 
-Closure decision: ☐ ACCEPTED ☐ ACCEPTED WITH CONDITIONS ☐ NOT ACCEPTED
+Conditions, all of which remain in force: the open obligations of section 12; the untested operational procedures (section 11); the F1 credential limitation; no process or HTTP startup claim (`main.ts` is not wired); no CI; the AC-11 exception is one-time and does not relax AC-11 for future work. PR #15 stays unmerged as a historical reference and is neither modified nor closed by this decision.
 
-Engineering Owner: ______________________ Date: ____________ (pending; not signed)
+Closure decision: ☐ ACCEPTED ☑ ACCEPTED WITH CONDITIONS (implementation and integration scope) ☐ NOT ACCEPTED
+
+S0-06 Implementation and Integration: **CLOSED effective on the successful merge of PR #16 and its verification** (the merge verification is reported separately and is not edited into this record).
+
+Engineering Owner: by explicit instruction in the project conversation. Date: 2026-11-29. Recorded in: this sign-off and the Owner Decision Register ("WP-06 acceptance and integration closure record").
