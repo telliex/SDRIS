@@ -113,3 +113,17 @@ OBL-AUD-1, OBL-SEC-1, Production Security Log retention, FU-1, FU-2, FU-4, F2 an
 **Re-verification** (actual results, recorded in the pull request for the remediated HEAD): the 23 mutation checks of section 4 were run again and all 23 were detected, with the source restored byte for byte. The D9 sequence, the fresh clone with a frozen lockfile and the production-output inspection were run again on the remediated HEAD; counts are in the pull request report.
 
 **Status:** corrected pending independent re-review. It is not independently resolved.
+
+**Later record (added with section 9):** the Codex re-review of the remediated commit `3ed73cac7f0cdf0d4e0fdfef9c3c6e37f2bc48be` reported no major issues. The wording above is kept as written at the time of that commit.
+
+## 9. Registry runtime immutability hardening (separate authorization; independent re-review pending)
+
+**Observation.** The read-only audit of section 8 found that `ENTITY_IDS`, `ENTITY_REFS` and `MISSING_ENTITY_REFS` in `packages/testing/src/entities.ts` were read-only by TypeScript type only, so a consumer that cast them could mutate them for every importer.
+
+**Change.** The three exports are wrapped in `Object.freeze()` (shallow; they hold strings only, so no deep-freeze utility was added). Names, values, types, counts and ordering are unchanged and no export was added. Reviewed commits: original `9c88f025c54927b99b063d59236b1fe83fc0b477`; outcome-isolation remediation `3ed73cac7f0cdf0d4e0fdfef9c3c6e37f2bc48be` (clean Codex re-review); this hardening is a later commit on the same branch and is not covered by the review of `3ed73ca`.
+
+**New tests** (suite `S0-08 registry runtime immutability` in `fixtures-structure.spec.ts`, six tests; no existing test was edited): the three registries are frozen; assignment, addition, deletion, redefinition, `push`, `pop`, `reverse`, `splice` and `length` changes on them do not change their contents; names, counts, order and values are preserved; `entityId`, `isEntityRef` and `isFixtureEntityRef` behave as before after the attempts; later `buildEntityFixtures()` and `buildScenarios()` calls are unchanged and still pass the integrity, scenario-structure and intended-reference checks (46 scenarios, 11 entity fixtures); no registry object is reachable from any built value. Each attempt runs in a guard that restores the registry contents if it was ever mutable, so a failing assertion cannot corrupt later tests. With only the freeze reverted, 3 of the 6 tests fail (frozen, mutation, predicates) and the later-build test still passes because of that guard.
+
+**Re-verification:** the counts from the pull request report for the new head replace those of section 3 for the current head; the 23 mutation checks of section 4 were run again.
+
+**Status:** hardened pending independent re-review. No production behavior, public contract or F1 to F12 decision changed.

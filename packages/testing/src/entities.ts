@@ -28,7 +28,7 @@ export interface EntityFixtures {
 }
 
 /** The id each identified symbolic reference stands for (a `missing.*` id names an entity that does not exist). */
-export const ENTITY_IDS: Readonly<Record<IdentifiedEntityRef, string>> = {
+export const ENTITY_IDS: Readonly<Record<IdentifiedEntityRef, string>> = Object.freeze({
   'uut.A': syntheticId('UUT', 1),
   'uut.B': syntheticId('UUT', 2),
   'uut.C': syntheticId('UUT', 3),
@@ -41,16 +41,16 @@ export const ENTITY_IDS: Readonly<Record<IdentifiedEntityRef, string>> = {
   'missing.uut': syntheticId('UUT', MISSING_ORDINAL),
   'missing.attempt': syntheticId('TestAttempt', MISSING_ORDINAL),
   'missing.case': syntheticId('InvestigationCase', MISSING_ORDINAL),
-};
+});
 
-export const MISSING_ENTITY_REFS: readonly MissingEntityRef[] = [
+export const MISSING_ENTITY_REFS: readonly MissingEntityRef[] = Object.freeze([
   'missing.uut',
   'missing.attempt',
   'missing.case',
-];
+] as const);
 
 /** Every symbolic reference of the registry, in a fixed order. */
-export const ENTITY_REFS: readonly EntityRef[] = [
+export const ENTITY_REFS: readonly EntityRef[] = Object.freeze([
   'uut.A',
   'uut.B',
   'uut.C',
@@ -63,7 +63,7 @@ export const ENTITY_REFS: readonly EntityRef[] = [
   'link.A1',
   'link.A2',
   ...MISSING_ENTITY_REFS,
-];
+]);
 
 export function isEntityRef(value: unknown): value is EntityRef {
   return typeof value === 'string' && (ENTITY_REFS as readonly string[]).includes(value);

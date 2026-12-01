@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import { isEntityId } from '@sdris/shared-kernel';
 import {
   ENTITY_IDS,
@@ -11,7 +11,9 @@ import {
   buildScenarios,
   createSequentialIdSource,
   createSyntheticClock,
+  entityId,
   isEntityRef,
+  isFixtureEntityRef,
   syntheticId,
   syntheticTimestamp,
   type EntityFixtures,
@@ -800,6 +802,128 @@ describe('S0-08 mutation isolation (no shared mutable references)', () => {
     assert.equal(expected['LA-11'], 'investigation.version_exhausted');
     assert.equal(expected['RU-07'], 'investigation.uut_already_exists');
     assert.equal(expected['LA-10'], 'investigation.uut_mismatch');
+  });
+});
+
+describe('S0-08 registry runtime immutability', () => {
+  const idsBefore = JSON.stringify(ENTITY_IDS);
+  const refsBefore = JSON.stringify(ENTITY_REFS);
+  const missingBefore = JSON.stringify(MISSING_ENTITY_REFS);
+  const entitiesBefore = JSON.stringify(buildEntityFixtures());
+  const scenariosBefore = JSON.stringify(buildScenarios());
+
+  /** Runs an attempted mutation. A TypeError (strict mode, frozen target) is expected and swallowed. */
+  const attempt = (change: () => unknown): void => {
+    try {
+      change();
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  };
+  /**
+   * If a registry were not frozen, the attempts below would corrupt shared module state for every later test.
+   * This restores the original contents (a no-op for frozen registries), so a failing assertion cannot leak.
+   */
+  const restoreIfCorrupted = (): void => {
+    const ids = ENTITY_IDS as unknown as Record<string, string>;
+    const original = JSON.parse(idsBefore) as Record<string, string>;
+    for (const key of Object.keys(ids)) if (!(key in original)) Reflect.deleteProperty(ids, key);
+    for (const [key, value] of Object.entries(original))
+      if (ids[key] !== value) Reflect.set(ids, key, value);
+    for (const [list, before] of [
+      [ENTITY_REFS, refsBefore],
+      [MISSING_ENTITY_REFS, missingBefore],
+    ] as const) {
+      if (JSON.stringify(list) !== before && !Object.isFrozen(list)) {
+        (list as unknown as string[]).splice(0, list.length, ...(JSON.parse(before) as string[]));
+      }
+    }
+  };
+  after(restoreIfCorrupted);
+
+  it('the three registries are frozen at runtime', () => {
+    assert.equal(Object.isFrozen(ENTITY_IDS), true);
+    assert.equal(Object.isFrozen(ENTITY_REFS), true);
+    assert.equal(Object.isFrozen(MISSING_ENTITY_REFS), true);
+  });
+
+  it('attempted mutation cannot change the registries', () => {
+    try {
+      const ids = ENTITY_IDS as unknown as Record<string, string>;
+      const refs = ENTITY_REFS as unknown as string[];
+      const missing = MISSING_ENTITY_REFS as unknown as string[];
+      attempt(() => (ids['uut.A'] = 'changed'));
+      attempt(() => (ids['uut.Z'] = 'added'));
+      attempt(() => delete ids['uut.B']);
+      attempt(() => Object.defineProperty(ids, 'uut.C', { value: 'redefined' }));
+      attempt(() => refs.push('uut.Z'));
+      attempt(() => (refs[0] = 'changed'));
+      attempt(() => refs.pop());
+      attempt(() => refs.reverse());
+      attempt(() => (refs.length = 0));
+      attempt(() => missing.push('missing.extra'));
+      attempt(() => missing.splice(0, 1));
+      attempt(() => (missing[1] = 'changed'));
+      assert.equal(JSON.stringify(ENTITY_IDS), idsBefore);
+      assert.equal(JSON.stringify(ENTITY_REFS), refsBefore);
+      assert.equal(JSON.stringify(MISSING_ENTITY_REFS), missingBefore);
+      assert.equal(Reflect.set(ids, 'uut.A', 'changed'), false);
+      assert.equal(Reflect.deleteProperty(ids, 'uut.B'), false);
+    } finally {
+      restoreIfCorrupted();
+    }
+  });
+
+  it('names, values, counts and ordering are preserved', () => {
+    assert.equal(Object.keys(ENTITY_IDS).length, 12);
+    assert.equal(ENTITY_REFS.length, 14);
+    assert.deepEqual([...MISSING_ENTITY_REFS], ['missing.uut', 'missing.attempt', 'missing.case']);
+    assert.deepEqual(ENTITY_REFS.slice(0, 3), ['uut.A', 'uut.B', 'uut.C']);
+    assert.deepEqual(ENTITY_REFS.slice(-3), ['missing.uut', 'missing.attempt', 'missing.case']);
+    assert.equal(ENTITY_IDS['uut.A'], syntheticId('UUT', 1));
+    assert.equal(ENTITY_IDS['missing.case'], syntheticId('InvestigationCase', 0x900));
+  });
+
+  it('entityId and the reference predicates behave as before after attempted mutation', () => {
+    try {
+      attempt(() => ((ENTITY_IDS as unknown as Record<string, string>)['uut.A'] = 'changed'));
+      attempt(() => (ENTITY_REFS as unknown as string[]).push('uut.Z'));
+      assert.equal(entityId('uut.A'), syntheticId('UUT', 1));
+      assert.equal(entityId('uut.A'), entityId('uut.A'));
+      assert.equal(isEntityRef('uut.A'), true);
+      assert.equal(isEntityRef('link.A2'), true);
+      assert.equal(isEntityRef('missing.case'), true);
+      assert.equal(isEntityRef('uut.Z'), false);
+      assert.equal(isEntityRef(undefined), false);
+      assert.equal(isFixtureEntityRef('uut.A'), true);
+      assert.equal(isFixtureEntityRef('missing.uut'), false);
+      assert.equal(isFixtureEntityRef('uut.Z'), false);
+    } finally {
+      restoreIfCorrupted();
+    }
+  });
+
+  it('later builds are unchanged, structurally valid and still reference-intact', () => {
+    try {
+      attempt(() => ((ENTITY_IDS as unknown as Record<string, string>)['case.A'] = 'changed'));
+      attempt(() => ((ENTITY_REFS as unknown as string[]).length = 0));
+    } finally {
+      restoreIfCorrupted();
+    }
+    assert.equal(JSON.stringify(buildEntityFixtures()), entitiesBefore);
+    assert.equal(JSON.stringify(buildScenarios()), scenariosBefore);
+    assert.deepEqual(checkEntityIntegrity(buildEntityFixtures()), []);
+    assert.deepEqual(checkScenarios(buildScenarios()), []);
+    assert.deepEqual(checkIntendedReferences(buildScenarios()), []);
+    assert.equal(buildScenarios().length, 46);
+    assert.deepEqual(Object.keys(buildEntityFixtures()).length, 11);
+  });
+
+  it('the registries are not part of any build: no registry object is reachable from a built fixture or scenario', () => {
+    const registries = new Set<object>([ENTITY_IDS, ENTITY_REFS, MISSING_ENTITY_REFS]);
+    for (const built of [buildEntityFixtures(), buildScenarios()]) {
+      for (const ref of references(built)) assert.equal(registries.has(ref), false);
+    }
   });
 });
 
