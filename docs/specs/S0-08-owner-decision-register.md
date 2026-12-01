@@ -376,3 +376,64 @@ This section is appended and does not overwrite any approved decision (F1 to F12
 | Status                                                          | **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING.** The earlier findings keep their status; no finding is marked resolved by the author                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 The 46-scenario catalogue (ids, operations, principals, outcomes, audit categories and prerequisites), F1 to F12 and the file scope are unchanged; only the explicitness of the request and given columns and the registry state were added.
+
+## 9. Nested entity reference classification remediation (recorded 2026-11-30)
+
+This section is appended and does not overwrite any approved decision (F1 to F12) or the findings history of sections 6 to 8.
+
+**Owner decision (Engineering Owner, quoted verbatim): "SDRIS S0-08 — Engineering Owner Authorization for Nested Entity Reference Classification Remediation"**
+
+> I, as SDRIS Engineering Owner, authorize a narrowly scoped, documentation-only remediation of Codex P2 finding **4749282044** on PR #19.
+>
+> This authorization supersedes the previous remediation instruction targeting `38b6a8d`. That previous work is complete and must not be repeated.
+>
+> ## 2. Required Correction — Nested UUT References
+>
+> Correct Section 9.1 of `S0-08-synthetic-fixtures.md` so the field-aware safety policy explicitly classifies nested UUT references within the required entity fixtures.
+>
+> Include: TestAttempt entity: `uut.entityType` and `uut.id`. InvestigationCase entity: `uut.entityType` and `uut.id`. CaseTestAttemptLink entity: `uut.entityType` and `uut.id`. Nested links within InvestigationCase: `links[*].uut.entityType` and `links[*].uut.id`. All other existing nested entity reference fields required by the four approved S0-07 DTO shapes.
+>
+> Treat nested `uut.id` as a valid UUIDv7 identifier/reference field. Treat nested `uut.entityType` as the approved structural literal `'UUT'`.
+>
+> Do not introduce a blanket exception for arbitrary nested objects or arbitrary strings.
+>
+> Unknown or unclassified field paths must still fail the safety scan.
+>
+> ## 3. Extend the Exhaustive Classification Matrix
+>
+> Section 9.2 must cover both: 1. All 46 approved Scenario Definitions and their request/metadata fields. 2. All four required Entity Fixture Types, including every nested object and array element.
+>
+> Walk every leaf path in the entity fixtures, including nested UUT references inside case links. Verify: no unclassified leaf fields remain; every reference points to the intended synthetic entity; UUIDv7 and timestamp formats remain valid; the documented empty serial remains permitted; existing negative-input restrictions are unchanged; structural literals remain checked against their approved values; identity capabilities and prohibited real-world data remain excluded.
+>
+> Distinguish clearly between the number of scenarios checked, entity fixtures checked, and total classified field occurrences.
+>
+> Do not claim actual test execution. This is a specification-level classification assessment only.
+>
+> If any entity shape cannot satisfy the policy, report the exact field path and reason instead of silently broadening the policy.
+>
+> ## 4. Proposed Negative and Mutation Tests
+>
+> Document future mutation checks for: removing the classification for entity-side `uut.id`; replacing a nested UUIDv7 identifier with an invalid value; replacing `uut.entityType: 'UUT'` with an unsupported literal; adding an unclassified nested field; breaking a nested reference inside an InvestigationCase link. These are proposed future test checks only. No code or tests may be implemented.
+>
+> ## 5. Strict File Scope
+>
+> Only these two files may be modified: `docs/specs/S0-08-synthetic-fixtures.md`, `docs/specs/S0-08-owner-decision-register.md`. Record this authorization verbatim in the Owner Decision Register, along with the new P2 finding and its remediation status.
+>
+> ## 6. Verification and Independent Re-review
+>
+> [...] Request Codex Independent Re-review against the final pushed HEAD, specifically covering finding 4749282044 and any new classification contradiction. Do not mark the finding independently resolved before the review result is available.
+>
+> ## 7. Exclusions and Preserved Obligations
+>
+> This authorization does not permit: implementation of fixtures or tests; changes to public contracts; changes to existing Investigation or Identity behavior; SQL business-row seeds; PR merge; deployment; S0-08 Final Acceptance or Closure; starting S0-09. Preserve PR #15 and the untracked Codex reference report. All existing obligations remain open.
+
+**Finding and review history**
+
+| Event                                                           | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex review of head `28e6f10484a780c0d9a2bddb35444976bc8f6125` | one new inline **P2** (comment 4749282044): section 9.1 did not classify the entity-side nested `uut.id` of the TestAttempt, InvestigationCase and CaseTestAttemptLink fixtures (nor `links[*].uut.id`), so the scan could not pass the required entity fixtures and the 9.2 report of zero unclassified fields was wrong for them. The earlier findings were not raised again on that head; recorded as an observation, not as a resolution                                                             |
+| Correction (this change)                                        | 9.1 classifies entity-side `uut.id` and `links[*].uut.id` as identifier/reference fields (intended entity required) and `uut.entityType` and `links[*].uut.entityType` as the structural literal `UUT`; it declares the permitted containers and states that there is no blanket exception for other nested objects or strings; 9.2 now walks the four entity fixture types and reports scenarios, entity fixtures and total occurrences separately, the proposed entity mutation checks and criterion 5 |
+| Result reported, not hidden                                     | with the rules of `28e6f10`, 11 of 70 entity leaf occurrences were unclassified (all `uut.id`); with the correction 0 of 70, and 0 of 452 scenario occurrences: **46 scenarios, 11 top-level entity fixtures plus 3 nested link elements, 522 classified field occurrences in total**. No entity shape needed a broadened policy. This is a specification-level assessment by a scratch script outside the repository; no repository test exists or was executed                                         |
+| Status                                                          | **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING.** No finding is marked resolved by the author                                                                                                                                                                                                                                                                                                                                                                                                        |
+
+The 46-scenario catalogue, F1 to F12 and the file scope are unchanged.
