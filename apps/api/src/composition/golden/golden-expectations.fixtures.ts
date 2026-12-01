@@ -1,3 +1,4 @@
+import type { InvestigationErrorCode } from '@sdris/contracts';
 import type { AuditRow, GoldenExpectation } from './golden-expectation-types.fixtures';
 
 /**
@@ -229,3 +230,304 @@ export const WPC1_EXPECTATIONS: readonly GoldenExpectation[] = [
     },
   },
 ];
+
+// ---- WP-C2a: registration, reads and the access and validation failures --------------------------------------------------
+//
+// Fifteen more Tier-D scenarios, authored the same way: by hand from the accepted specifications, the S0-08
+// declarations and the source of the error constructors (the error `details` shapes are read from the `createError`
+// calls and are confirmed or refuted by the run; none is copied from a run).
+
+export const WPC2A_SCENARIO_IDS = [
+  'RU-02',
+  'RU-03',
+  'RU-05',
+  'RU-06',
+  'GU-03',
+  'GU-04',
+  'GA-01',
+  'GA-02',
+  'RA-01',
+  'RA-02',
+  'RA-03',
+  'RA-04',
+  'RA-05',
+  'RA-06',
+  'RA-07',
+] as const;
+
+export const WPC2A_CORRELATION: Readonly<Record<(typeof WPC2A_SCENARIO_IDS)[number], string>> = {
+  'RU-02': '0190a5b2-0000-4000-8000-000000000007',
+  'RU-03': '0190a5b2-0000-4000-8000-000000000008',
+  'RU-05': '0190a5b2-0000-4000-8000-000000000009',
+  'RU-06': '0190a5b2-0000-4000-8000-00000000000a',
+  'GU-03': '0190a5b2-0000-4000-8000-00000000000b',
+  'GU-04': '0190a5b2-0000-4000-8000-00000000000c',
+  'GA-01': '0190a5b2-0000-4000-8000-00000000000d',
+  'GA-02': '0190a5b2-0000-4000-8000-00000000000e',
+  'RA-01': '0190a5b2-0000-4000-8000-00000000000f',
+  'RA-02': '0190a5b2-0000-4000-8000-000000000010',
+  'RA-03': '0190a5b2-0000-4000-8000-000000000011',
+  'RA-04': '0190a5b2-0000-4000-8000-000000000012',
+  'RA-05': '0190a5b2-0000-4000-8000-000000000013',
+  'RA-06': '0190a5b2-0000-4000-8000-000000000014',
+  'RA-07': '0190a5b2-0000-4000-8000-000000000015',
+};
+
+/** `fixture-automation` (a system principal). */
+const AUTOMATION = '0190a5b0-0000-7000-8000-00000000f002';
+const T10 = '2026-01-01T00:00:10.000Z';
+const NEW_ATTEMPT = '0190a5b1-0000-7000-8000-200000000100';
+const MISSING_UUT = '0190a5b1-0000-7000-8000-100000000900';
+
+const uutRegisteredRow = (correlationId: string, subjectId: string): AuditRow => ({
+  auditId: AUDIT_1,
+  action: 'investigation.uut_registered',
+  actor: { entityType: 'Actor', id: ENGINEER },
+  actorKind: 'HUMAN',
+  subject: { entityType: 'UUT', id: subjectId },
+  caseId: null,
+  occurredAt: T100,
+  correlationId,
+  causationId: null,
+  source: 'test',
+  schemaVersion: 1,
+  details: null,
+});
+
+const attemptRegisteredRow = (
+  correlationId: string,
+  stage: string,
+  actor: { id: string; kind: string },
+): AuditRow => ({
+  auditId: AUDIT_1,
+  action: 'investigation.test_attempt_registered',
+  actor: { entityType: 'Actor', id: actor.id },
+  actorKind: actor.kind,
+  subject: { entityType: 'TestAttempt', id: NEW_ATTEMPT },
+  caseId: null,
+  occurredAt: T100,
+  correlationId,
+  causationId: null,
+  source: 'test',
+  schemaVersion: 1,
+  details: { uutId: UUT_A, stage },
+});
+
+const registeredAttempt = (stage: string, externalExecutionReference?: string) => ({
+  id: NEW_ATTEMPT,
+  uut: { entityType: 'UUT', id: UUT_A },
+  stage,
+  ...(externalExecutionReference === undefined ? {} : { externalExecutionReference }),
+  registeredAt: T100,
+});
+
+const UUT_A_DTO = {
+  id: UUT_A,
+  serialNumber: 'SYNTH-SN-0001',
+  hostname: 'synth-host-01',
+  createdAt: T1,
+} as const;
+
+/** A refusal before any business processing: no id, one clock reading (the security-event stamp), nothing written. */
+const refused = (
+  id: GoldenExpectation['id'],
+  setup: readonly string[],
+  outcome: InvestigationErrorCode,
+  payload: GoldenExpectation['steps'][number]['payload'],
+  persisted: GoldenExpectation['persisted'],
+): GoldenExpectation => ({
+  id,
+  setup,
+  script: { ids: [], clock: [T100] },
+  steps: [
+    {
+      outcome: { error: outcome },
+      ...(payload === undefined ? {} : { payload }),
+      audit: [],
+      securityEvents: 1,
+    },
+  ],
+  persisted,
+});
+
+/** A failure before the transaction or inside it, before any id or clock reading: nothing is written. */
+const rejected = (
+  id: GoldenExpectation['id'],
+  setup: readonly string[],
+  outcome: InvestigationErrorCode,
+  payload: GoldenExpectation['steps'][number]['payload'],
+  persisted: GoldenExpectation['persisted'],
+): GoldenExpectation => ({
+  id,
+  setup,
+  script: { ids: [], clock: [] },
+  steps: [
+    {
+      outcome: { error: outcome },
+      ...(payload === undefined ? {} : { payload }),
+      audit: [],
+      securityEvents: 0,
+    },
+  ],
+  persisted,
+});
+
+const UUT_ONLY = { ...NO_STATE, uutCount: 1 };
+
+export const WPC2A_EXPECTATIONS: readonly GoldenExpectation[] = [
+  {
+    // Register a UUT without the optional fields: the absent properties stay absent, not null.
+    id: 'RU-02',
+    setup: [],
+    script: { ids: [NEW_UUT, AUDIT_1], clock: [T100] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: { id: NEW_UUT, createdAt: T100 },
+        audit: [uutRegisteredRow(WPC2A_CORRELATION['RU-02'], NEW_UUT)],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...NO_STATE, uutCount: 1, auditTotal: 1 },
+  },
+  {
+    // The documented empty serial number differs from an absent one.
+    id: 'RU-03',
+    setup: [],
+    script: { ids: [NEW_UUT, AUDIT_1], clock: [T100] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: { id: NEW_UUT, serialNumber: '', createdAt: T100 },
+        audit: [uutRegisteredRow(WPC2A_CORRELATION['RU-03'], NEW_UUT)],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...NO_STATE, uutCount: 1, auditTotal: 1 },
+  },
+  // No handle: `unauthenticated` carries no details, and says nothing about which part failed.
+  refused('RU-05', [], 'investigation.unauthenticated', undefined, { ...NO_STATE }),
+  // A free-text correlation label is refused as an invalid request context, naming only the field.
+  refused(
+    'RU-06',
+    [],
+    'investigation.invalid_request_context',
+    { field: 'correlationId' },
+    { ...NO_STATE },
+  ),
+  {
+    // A reader may read a UUT: the same `uut.A` fixture.
+    id: 'GU-03',
+    setup: ['uut.A'],
+    script: { ids: [], clock: [] },
+    steps: [{ outcome: 'success', payload: UUT_A_DTO, audit: [], securityEvents: 0 }],
+    persisted: UUT_ONLY,
+  },
+  refused('GU-04', [], 'investigation.unauthenticated', undefined, { ...NO_STATE }),
+  {
+    // Read an existing attempt: the S0-08 `attempt.A1` fixture (its UUT is seeded as its parent).
+    id: 'GA-01',
+    setup: ['attempt.A1'],
+    script: { ids: [], clock: [] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: {
+          id: ATTEMPT_A1,
+          uut: { entityType: 'UUT', id: UUT_A },
+          stage: 'IST',
+          registeredAt: T10,
+        },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...NO_STATE, uutCount: 1, attemptCount: 1 },
+  },
+  {
+    id: 'GA-02',
+    setup: [],
+    script: { ids: [], clock: [] },
+    steps: [{ outcome: 'success', payload: { absent: true }, audit: [], securityEvents: 0 }],
+    persisted: { ...NO_STATE },
+  },
+  {
+    // Register an attempt (IST): two ids (attempt, audit), one clock reading; the audit details carry UUT and stage.
+    id: 'RA-01',
+    setup: ['uut.A'],
+    script: { ids: [NEW_ATTEMPT, AUDIT_1], clock: [T100] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: registeredAttempt('IST'),
+        audit: [
+          attemptRegisteredRow(WPC2A_CORRELATION['RA-01'], 'IST', { id: ENGINEER, kind: 'HUMAN' }),
+        ],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...UUT_ONLY, attemptCount: 1, auditTotal: 1 },
+  },
+  {
+    // SAT with an external execution reference: the reference is in the result, not in the audit details.
+    id: 'RA-02',
+    setup: ['uut.A'],
+    script: { ids: [NEW_ATTEMPT, AUDIT_1], clock: [T100] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: registeredAttempt('SAT', 'SYNTH-RUN-0002'),
+        audit: [
+          attemptRegisteredRow(WPC2A_CORRELATION['RA-02'], 'SAT', { id: ENGINEER, kind: 'HUMAN' }),
+        ],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...UUT_ONLY, attemptCount: 1, auditTotal: 1 },
+  },
+  {
+    // The automation principal may register an attempt: the audit row names the system actor.
+    id: 'RA-03',
+    setup: ['uut.A'],
+    script: { ids: [NEW_ATTEMPT, AUDIT_1], clock: [T100] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: registeredAttempt('IST'),
+        audit: [
+          attemptRegisteredRow(WPC2A_CORRELATION['RA-03'], 'IST', {
+            id: AUTOMATION,
+            kind: 'SYSTEM',
+          }),
+        ],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...UUT_ONLY, attemptCount: 1, auditTotal: 1 },
+  },
+  // `FCT` and `ist` are not in the vocabulary (exact match, no case folding): refused before the transaction.
+  rejected('RA-04', ['uut.A'], 'investigation.invalid_test_stage', { actual: 'FCT' }, UUT_ONLY),
+  rejected('RA-05', ['uut.A'], 'investigation.invalid_test_stage', { actual: 'ist' }, UUT_ONLY),
+  // The UUT does not exist: found inside the transaction, before any id or clock reading.
+  rejected('RA-06', [], 'investigation.uut_not_found', { actual: MISSING_UUT }, { ...NO_STATE }),
+  refused(
+    'RA-07',
+    ['uut.A'],
+    'investigation.permission_denied',
+    { requiredPermission: 'investigation.attempt.register' },
+    UUT_ONLY,
+  ),
+];
+
+// ---- everything authored so far ---------------------------------------------------------------------------------------
+
+export const GOLDEN_EXPECTATIONS: readonly GoldenExpectation[] = [
+  ...WPC1_EXPECTATIONS,
+  ...WPC2A_EXPECTATIONS,
+];
+
+/** The correlation id each scenario's request carries, and that the audit row must echo. */
+export const GOLDEN_CORRELATION: Readonly<Record<string, string>> = {
+  ...WPC1_CORRELATION,
+  ...WPC2A_CORRELATION,
+};

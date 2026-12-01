@@ -53,9 +53,10 @@ import {
   projectOutcome,
 } from './golden-projection.fixtures';
 import {
-  WPC1_CORRELATION,
-  WPC1_EXPECTATIONS,
+  GOLDEN_CORRELATION,
+  GOLDEN_EXPECTATIONS,
   WPC1_SCENARIO_IDS,
+  WPC2A_SCENARIO_IDS,
 } from './golden-expectations.fixtures';
 import type { SeedFixtures } from './golden-seed.fixtures';
 
@@ -1374,32 +1375,39 @@ describe('S0-09 WP-C1 setup drift control', () => {
   });
 });
 
-describe('S0-09 WP-C1 authored expectations (database-free checks)', () => {
+describe('S0-09 WP-C1 and WP-C2a authored expectations (database-free checks)', () => {
   const scenarios = buildScenarios();
-  const others = scenarios
-    .map((s) => s.id)
-    .filter((id) => !(WPC1_SCENARIO_IDS as readonly string[]).includes(id));
+  const selected = [...WPC1_SCENARIO_IDS, ...WPC2A_SCENARIO_IDS] as readonly string[];
+  const others = scenarios.map((s) => s.id).filter((id) => !selected.includes(id));
+  const byId = (id: string) => GOLDEN_EXPECTATIONS.find((e) => e.id === id)!;
 
-  it('are exactly the six selected scenarios, with no setup drift', () => {
+  it('are exactly the 21 selected scenarios, none duplicated and none a Tier C, V or race scenario', () => {
     assert.deepEqual(
-      WPC1_EXPECTATIONS.map((e) => e.id),
-      [...WPC1_SCENARIO_IDS],
+      GOLDEN_EXPECTATIONS.map((e) => e.id),
+      [...selected],
     );
-    assert.deepEqual(setupDrift(WPC1_EXPECTATIONS, scenarios), []);
+    assert.equal(new Set(selected).size, 21);
+    for (const id of selected)
+      assert.equal(scenarios.find((s) => s.id === id)!.requires, undefined, id);
+    assert.deepEqual(setupDrift(GOLDEN_EXPECTATIONS, scenarios), []);
   });
 
-  it('agree with the S0-08 declarations: the only catalogue drift is the 40 scenarios not selected yet', () => {
-    assert.equal(others.length, 40);
+  it('agree with the S0-08 declarations: the only catalogue drift is the 25 scenarios not selected yet', () => {
+    assert.equal(others.length, 25);
     assert.deepEqual(
-      catalogueDrift(WPC1_EXPECTATIONS, scenarios).sort(),
+      catalogueDrift(GOLDEN_EXPECTATIONS, scenarios).sort(),
       others.map((id) => `${id}: no expectation`).sort(),
     );
   });
 
   it('are authored in the order rules, with every audit column and the scripted ids and clock', () => {
-    for (const e of WPC1_EXPECTATIONS) {
-      const correlation = WPC1_CORRELATION[e.id as keyof typeof WPC1_CORRELATION];
-      assert.match(correlation, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    for (const e of GOLDEN_EXPECTATIONS) {
+      const correlation = GOLDEN_CORRELATION[e.id]!;
+      assert.match(
+        correlation,
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+        e.id,
+      );
       assert.deepEqual(linkOrderViolations(e.persisted.links), [], e.id);
       assert.equal(e.persisted.linkCount, e.persisted.links.length, e.id);
       for (const step of e.steps) {
@@ -1410,7 +1418,6 @@ describe('S0-09 WP-C1 authored expectations (database-free checks)', () => {
           assert.equal(row.causationId, null, e.id);
           assert.equal(row.source, 'test', e.id);
           assert.equal(row.schemaVersion, 1, e.id);
-          // the scripted audit id is one of the scripted ids, and the audit time is a scripted clock reading
           assert.ok(e.script.ids.includes(row.auditId), `${e.id}: audit id is scripted`);
           assert.ok(e.script.clock.includes(row.occurredAt), `${e.id}: occurredAt is scripted`);
         }
@@ -1423,11 +1430,30 @@ describe('S0-09 WP-C1 authored expectations (database-free checks)', () => {
     }
   });
 
-  it('read expectations equal the S0-08 entity DTO fixtures they name', () => {
+  it('every correlation id is unique, so an audit row cannot be matched to the wrong scenario', () => {
+    const values = GOLDEN_EXPECTATIONS.map((e) => GOLDEN_CORRELATION[e.id]);
+    assert.equal(new Set(values).size, values.length);
+  });
+
+  it('the refusals consume a clock reading and no id, the rejections neither, and a success two ids or one', () => {
+    for (const id of ['RU-04', 'RU-05', 'RU-06', 'GU-04', 'RA-07']) {
+      assert.deepEqual([byId(id).script.ids.length, byId(id).script.clock.length], [0, 1], id);
+      assert.equal(byId(id).steps[0]!.securityEvents, 1, id);
+    }
+    for (const id of ['RA-04', 'RA-05', 'RA-06', 'GU-01', 'GU-02', 'GU-03', 'GA-01', 'GA-02']) {
+      assert.deepEqual([byId(id).script.ids.length, byId(id).script.clock.length], [0, 0], id);
+    }
+    for (const id of ['RU-01', 'RU-02', 'RU-03', 'RA-01', 'RA-02', 'RA-03', 'OC-01']) {
+      assert.deepEqual([byId(id).script.ids.length, byId(id).script.clock.length], [2, 1], id);
+    }
+  });
+
+  it('read and registration expectations equal the S0-08 entity DTO fixtures they name', () => {
     const fixtures = buildEntityFixtures();
-    const gu01 = WPC1_EXPECTATIONS.find((e) => e.id === 'GU-01')!;
-    assert.deepEqual(gu01.steps[0]!.payload, fixtures['uut.A']);
-    const la01 = WPC1_EXPECTATIONS.find((e) => e.id === 'LA-01')!;
+    assert.deepEqual(byId('GU-01').steps[0]!.payload, fixtures['uut.A']);
+    assert.deepEqual(byId('GU-03').steps[0]!.payload, fixtures['uut.A']);
+    assert.deepEqual(byId('GA-01').steps[0]!.payload, fixtures['attempt.A1']);
+    const la01 = byId('LA-01');
     const link = fixtures['case.A.after_A1'].links[0]!;
     assert.deepEqual((la01.steps[0]!.payload as { link: unknown }).link, link);
     assert.deepEqual(la01.persisted.links, [
@@ -1444,16 +1470,50 @@ describe('S0-09 WP-C1 authored expectations (database-free checks)', () => {
     });
   });
 
+  it('the absent optional properties of a registration are absent in the expectation, not null', () => {
+    const ru02 = byId('RU-02').steps[0]!.payload as Record<string, unknown>;
+    assert.deepEqual(Object.keys(ru02).sort(), ['createdAt', 'id']);
+    const ru03 = byId('RU-03').steps[0]!.payload as Record<string, unknown>;
+    assert.equal(ru03['serialNumber'], '', 'the empty serial number is not absent');
+    assert.ok(!('hostname' in ru03));
+    const ra01 = byId('RA-01').steps[0]!.payload as Record<string, unknown>;
+    assert.ok(!('externalExecutionReference' in ra01));
+    assert.equal(
+      (byId('RA-02').steps[0]!.payload as Record<string, unknown>)['externalExecutionReference'],
+      'SYNTH-RUN-0002',
+    );
+  });
+
+  it('the S0-08 requests match what the expectations were authored against', () => {
+    const request = (id: string) => scenarios.find((s) => s.id === id)!;
+    assert.deepEqual(request('RU-02').request, {});
+    assert.deepEqual(request('RU-03').request, { serialNumber: '' });
+    assert.equal(request('RU-05').principal, 'none');
+    assert.equal(request('RU-06').correlation, 'invalid');
+    assert.equal(request('GU-03').principal, 'fixture-reader');
+    assert.equal(request('RA-03').principal, 'fixture-automation');
+    assert.deepEqual((request('RA-04').request as { stage: string }).stage, 'FCT');
+    assert.deepEqual((request('RA-05').request as { stage: string }).stage, 'ist');
+    assert.deepEqual(
+      (request('RA-02').request as { externalExecutionReference: string })
+        .externalExecutionReference,
+      'SYNTH-RUN-0002',
+    );
+  });
+
   it('a perturbed expectation no longer agrees with S0-08 (the drift controls reach the real catalogue)', () => {
-    const drifted = WPC1_EXPECTATIONS.map((e) =>
+    const drifted = GOLDEN_EXPECTATIONS.map((e) =>
       e.id === 'LA-01'
         ? { ...e, setup: ['case.A'] }
         : e.id === 'OC-01'
           ? { ...e, setup: [...e.setup, 'uut.B'] }
-          : e,
+          : e.id === 'RA-04'
+            ? { ...e, setup: [] }
+            : e,
     );
     const found = setupDrift(drifted, scenarios);
     assert.ok(found.some((x) => /LA-01: missing setup reference attempt.A1/.test(x)));
     assert.ok(found.some((x) => /OC-01: setup reference uut.B is not/.test(x)));
+    assert.ok(found.some((x) => /RA-04: missing setup reference uut.A/.test(x)));
   });
 });
