@@ -1,0 +1,986 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  ENTITY_IDS,
+  buildEntityFixtures,
+  buildScenarios,
+  syntheticId,
+  syntheticTimestamp,
+  type EntityFixtures,
+  type InvalidByTypeLinkRequest as S08InvalidByTypeLinkRequest,
+  type Operation as S08Operation,
+  type PrincipalKey as S08PrincipalKey,
+  type RequestOf as S08RequestOf,
+} from '@sdris/testing';
+import {
+  correlationIdFor,
+  type InvalidByTypeLinkRequest,
+  type Operation,
+  type PrincipalKey,
+  type RequestOf,
+} from './golden-adapter.fixtures';
+import {
+  catalogueDrift,
+  compareRace,
+  compareScenario,
+  compareL3,
+  compareScript,
+  diffValues,
+  identifyWinner,
+} from './golden-compare.fixtures';
+import type {
+  AuditRow,
+  ExpectedStep,
+  GoldenExpectation,
+  LinkRaceExpectation,
+  LinkRow,
+  Mismatch,
+  ObservedRace,
+  ObservedScenario,
+  PersistedState,
+} from './golden-expectation-types.fixtures';
+import {
+  AUDIT_COLUMNS,
+  AUDIT_COLUMN_PROPERTY,
+  AUDIT_SELECT_SQL,
+  auditOrderViolations,
+  linkOrderViolations,
+  normalizeValue,
+  projectAuditRow,
+  projectAuditRows,
+  projectOutcome,
+} from './golden-projection.fixtures';
+import type { SeedFixtures } from './golden-seed.fixtures';
+
+/**
+ * S0-09 WP-B: database-free tests of the Golden Comparison Core. No PostgreSQL, no service and no scenario is
+ * executed. Every "observed" value below is a hand-written literal that is compared with a separately written
+ * "expected" literal; nothing is derived from a run. This spec file is a recognised test file, so it may import the
+ * authoritative S0-08 definitions that the `*.fixtures.ts` helpers may not.
+ */
+
+// ---- drift controls against the authoritative S0-08 types ---------------------------------------------------------------
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const assertTypes = <T extends true>(): T | undefined => undefined;
+// The helpers mirror these S0-08 types locally (a helper cannot import `@sdris/testing`). The compiler fails this
+// file as soon as a mirror and its source differ.
+assertTypes<Equal<Operation, S08Operation>>();
+assertTypes<Equal<PrincipalKey, S08PrincipalKey>>();
+assertTypes<Equal<InvalidByTypeLinkRequest, S08InvalidByTypeLinkRequest>>();
+assertTypes<Equal<SeedFixtures, EntityFixtures>>();
+assertTypes<Equal<RequestOf<'registerUut'>, S08RequestOf<'registerUut'>>>();
+assertTypes<Equal<RequestOf<'getUut'>, S08RequestOf<'getUut'>>>();
+assertTypes<Equal<RequestOf<'registerTestAttempt'>, S08RequestOf<'registerTestAttempt'>>>();
+assertTypes<Equal<RequestOf<'getTestAttempt'>, S08RequestOf<'getTestAttempt'>>>();
+assertTypes<Equal<RequestOf<'openCase'>, S08RequestOf<'openCase'>>>();
+assertTypes<Equal<RequestOf<'getCase'>, S08RequestOf<'getCase'>>>();
+assertTypes<Equal<RequestOf<'linkAttempt'>, S08RequestOf<'linkAttempt'>>>();
+
+// ---- helpers for hand-written literals -------------------------------------------------------------------------------------
+
+const ENGINEER = '0190a5b0-0000-7000-8000-00000000f001';
+const CASE = ENTITY_IDS['case.A'];
+const UUT = ENTITY_IDS['uut.A'];
+const A1 = ENTITY_IDS['attempt.A1'];
+const A2 = ENTITY_IDS['attempt.A2'];
+const CORRELATION = correlationIdFor(1);
+const idAt = (n: number): string => syntheticId('UUT', 0x100 + n);
+
+/** A deep copy with one value replaced (or removed when `replacement` is the `REMOVE` marker). */
+const REMOVE = Symbol('remove');
+function changed<T>(value: T, path: readonly (string | number)[], replacement: unknown): T {
+  const copy = structuredClone(value) as unknown;
+  let cursor = copy as Record<string | number, unknown>;
+  for (const key of path.slice(0, -1)) cursor = cursor[key] as Record<string | number, unknown>;
+  const last = path[path.length - 1]!;
+  if (replacement === REMOVE) delete cursor[last];
+  else cursor[last] = replacement;
+  return copy as T;
+}
+
+const linkedAudit = (
+  auditId: string,
+  attemptId: string,
+  role: string,
+  clock: string,
+  versionBefore = 1,
+): AuditRow => ({
+  auditId,
+  action: 'investigation.attempt_linked',
+  actor: { entityType: 'Actor', id: ENGINEER },
+  actorKind: 'HUMAN',
+  subject: { entityType: 'InvestigationCase', id: CASE },
+  caseId: CASE,
+  occurredAt: clock,
+  correlationId: CORRELATION,
+  causationId: null,
+  source: 'test',
+  schemaVersion: 1,
+  details: { attemptId, role, versionBefore, versionAfter: versionBefore + 1 },
+});
+
+const registeredAudit: AuditRow = {
+  auditId: idAt(1),
+  action: 'investigation.uut_registered',
+  actor: { entityType: 'Actor', id: ENGINEER },
+  actorKind: 'HUMAN',
+  subject: { entityType: 'UUT', id: idAt(0) },
+  caseId: null,
+  occurredAt: syntheticTimestamp(100),
+  correlationId: CORRELATION,
+  causationId: null,
+  source: 'test',
+  schemaVersion: 1,
+  details: null,
+};
+
+const link = (attemptId: string, role: string, linkedAt: string): LinkRow => ({
+  caseId: CASE,
+  attemptId,
+  uutId: UUT,
+  role,
+  linkedAt,
+});
+
+const emptyState: PersistedState = {
+  uutCount: 1,
+  attemptCount: 2,
+  caseCount: 1,
+  linkCount: 0,
+  caseVersions: { [CASE]: 1 },
+  links: [],
+  auditTotal: 0,
+};
+
+const paths = (mismatches: readonly Mismatch[]): string[] => mismatches.map((m) => m.path);
+const detects = (mismatches: readonly Mismatch[], fragment: string): boolean =>
+  mismatches.some((m) => m.path.includes(fragment));
+
+// ---- normalization and projection ----------------------------------------------------------------------------------------
+
+describe('S0-09 WP-B normalization and projection', () => {
+  it('normalizes plain data without losing a meaningful difference', () => {
+    assert.deepEqual(
+      normalizeValue({
+        b: 1,
+        a: [new Date('2026-01-01T00:00:01.000Z'), null, 'x'],
+        gone: undefined,
+        nothing: null,
+      }),
+      { a: ['2026-01-01T00:00:01.000Z', null, 'x'], b: 1, nothing: null },
+    );
+    // `null` stays `null` and an undefined property is absent: they stay different.
+    assert.notDeepEqual(normalizeValue({ a: null }), normalizeValue({}));
+    // order is kept
+    assert.deepEqual(normalizeValue([2, 1]), [2, 1]);
+  });
+
+  it('refuses data it cannot normalize without loss', () => {
+    assert.throws(() => normalizeValue(1n), /bigint/);
+    assert.throws(() => normalizeValue(Number.NaN), /non-finite/);
+    assert.throws(() => normalizeValue(Infinity), /non-finite/);
+    assert.throws(() => normalizeValue(() => 1), /function/);
+    assert.throws(() => normalizeValue(Symbol('s')), /symbol/);
+    assert.throws(() => normalizeValue(new Map()), /plain data/);
+    assert.throws(() => normalizeValue(new Date(Number.NaN)), /invalid date/);
+    assert.throws(() => normalizeValue(undefined), /undefined/);
+  });
+
+  it('projects a service Result into an outcome class, a payload and error details', () => {
+    assert.deepEqual(projectOutcome({ ok: true, value: { id: 'x', stage: 'IST' } }), {
+      outcome: 'success',
+      payload: { id: 'x', stage: 'IST' },
+    });
+    assert.deepEqual(projectOutcome({ ok: true, value: undefined }), {
+      outcome: 'success',
+      payload: { absent: true },
+    });
+    assert.deepEqual(
+      projectOutcome({
+        ok: false,
+        error: {
+          code: 'investigation.concurrency_conflict',
+          message: 'text that is not compared',
+          details: { expectedVersion: 7, actualVersion: 1 },
+        },
+      }),
+      {
+        outcome: { error: 'investigation.concurrency_conflict' },
+        payload: { actualVersion: 1, expectedVersion: 7 },
+      },
+    );
+    assert.deepEqual(
+      projectOutcome({ ok: false, error: { code: 'investigation.uut_not_found' } }),
+      { outcome: { error: 'investigation.uut_not_found' } },
+    );
+    assert.throws(() => projectOutcome(undefined), /not a Result/);
+    assert.throws(() => projectOutcome({ value: 1 }), /not a Result/);
+    assert.throws(() => projectOutcome({ ok: false, error: {} }), /without a code/);
+  });
+});
+
+describe('S0-09 WP-B audit row projection (14 columns)', () => {
+  const raw = (): Record<string, unknown> => ({
+    audit_id: idAt(5),
+    action: 'investigation.attempt_linked',
+    actor_type: 'Actor',
+    actor_id: ENGINEER,
+    actor_kind: 'HUMAN',
+    subject_type: 'InvestigationCase',
+    subject_id: CASE,
+    case_id: CASE,
+    occurred_at: new Date(syntheticTimestamp(30)),
+    correlation_id: CORRELATION,
+    causation_id: null,
+    source: 'test',
+    schema_version: 1,
+    details: { versionAfter: 2, attemptId: A1, role: 'INITIAL_FAILURE', versionBefore: 1 },
+  });
+
+  it('names exactly 14 distinct columns, each with one property, and selects them explicitly', () => {
+    assert.equal(AUDIT_COLUMNS.length, 14);
+    assert.equal(new Set(AUDIT_COLUMNS).size, 14);
+    assert.deepEqual(Object.keys(AUDIT_COLUMN_PROPERTY).sort(), [...AUDIT_COLUMNS].sort());
+    for (const column of AUDIT_COLUMNS)
+      assert.match(AUDIT_SELECT_SQL, new RegExp(`\\b${column}\\b`));
+    assert.doesNotMatch(AUDIT_SELECT_SQL, /\*/);
+  });
+
+  it('projects a database row to the test-local row with every property present', () => {
+    assert.deepEqual(
+      projectAuditRow(raw()),
+      linkedAudit(idAt(5), A1, 'INITIAL_FAILURE', syntheticTimestamp(30)),
+    );
+    const sqlNull = { ...raw(), details: null, case_id: null };
+    const projected = projectAuditRow(sqlNull);
+    assert.equal(projected.details, null);
+    assert.equal(projected.caseId, null);
+    assert.ok('causationId' in projected && projected.causationId === null);
+  });
+
+  it('refuses a row with a missing column, an unexpected column or a wrong type', () => {
+    for (const column of AUDIT_COLUMNS) {
+      const row = raw();
+      delete row[column];
+      assert.throws(() => projectAuditRow(row), /missing/, `dropping ${column}`);
+    }
+    assert.throws(
+      () => projectAuditRow({ ...raw(), extra_column: 1 }),
+      /unexpected \[extra_column\]/,
+    );
+    assert.throws(() => projectAuditRow({ ...raw(), occurred_at: '2026-01-01' }), /timestamp/);
+    assert.throws(() => projectAuditRow({ ...raw(), schema_version: '1' }), /integer/);
+    assert.throws(() => projectAuditRow({ ...raw(), details: [1] }), /object or null/);
+    assert.throws(() => projectAuditRow({ ...raw(), audit_id: 7 }), /audit_id/);
+  });
+
+  it('puts rows into the audit rule order (occurred_at, then audit id) whatever order they arrived in', () => {
+    const early = { ...raw(), audit_id: idAt(9), occurred_at: new Date(syntheticTimestamp(1)) };
+    const lateA = { ...raw(), audit_id: idAt(2) };
+    const lateB = { ...raw(), audit_id: idAt(3) };
+    const sorted = projectAuditRows([lateB, early, lateA]).map((r) => r.auditId);
+    assert.deepEqual(sorted, [idAt(9), idAt(2), idAt(3)]);
+    assert.deepEqual(
+      projectAuditRows([lateA, lateB, early]).map((r) => r.auditId),
+      sorted,
+    );
+  });
+
+  it('checks that authored lists follow the order rules', () => {
+    const linked = buildEntityFixtures()['case.A.linked'].links.map((l) =>
+      link(l.attemptId, l.role, l.linkedAt),
+    );
+    assert.deepEqual(linkOrderViolations(linked), []);
+    assert.deepEqual(linkOrderViolations([linked[1]!, linked[0]!]), [
+      'links[0] sorts after links[1]',
+    ]);
+    const rows = [registeredAudit, { ...registeredAudit, auditId: idAt(2) }];
+    assert.deepEqual(auditOrderViolations(rows), []);
+    assert.deepEqual(auditOrderViolations([rows[1]!, rows[0]!]), ['audit[0] sorts after audit[1]']);
+  });
+});
+
+// ---- the comparison -----------------------------------------------------------------------------------------------------
+
+describe('S0-09 WP-B exact comparison', () => {
+  it('treats null as a value, an undefined property as absent, and order and length as meaningful', () => {
+    assert.deepEqual(diffValues({ a: null }, { a: null }, '$', 'L2'), []);
+    assert.ok(detects(diffValues({ a: null }, {}, '$', 'L2'), '$.a'), 'null versus absent');
+    assert.ok(detects(diffValues({}, { a: null }, '$', 'L2'), '$.a'));
+    assert.deepEqual(diffValues({ a: undefined }, {}, '$', 'L2'), [], 'undefined is absent');
+    assert.ok(detects(diffValues([1, 2], [2, 1], '$', 'L2'), '$[0]'));
+    assert.ok(detects(diffValues([1], [1, 2], '$', 'L2'), '$[1]'));
+    assert.ok(detects(diffValues([1, 2], [1], '$', 'L2'), '$[1]'));
+    assert.ok(detects(diffValues(1, '1', '$', 'L2'), '$'), 'a string is not a number');
+    assert.ok(detects(diffValues({ a: 1 }, { a: 1, b: 2 }, '$', 'L2'), '$.b'));
+  });
+
+  const successStep: ExpectedStep = {
+    outcome: 'success',
+    payload: {
+      version: 2,
+      created: true,
+      link: {
+        caseId: CASE,
+        attemptId: A1,
+        uut: { entityType: 'UUT', id: UUT },
+        role: 'INITIAL_FAILURE',
+        linkedAt: syntheticTimestamp(30),
+      },
+    },
+    audit: [linkedAudit(idAt(1), A1, 'INITIAL_FAILURE', syntheticTimestamp(30))],
+    securityEvents: 0,
+  };
+  const state: PersistedState = {
+    ...emptyState,
+    linkCount: 1,
+    caseVersions: { [CASE]: 2 },
+    links: [link(A1, 'INITIAL_FAILURE', syntheticTimestamp(30))],
+    auditTotal: 1,
+  };
+  const expected: GoldenExpectation = {
+    id: 'LA-01',
+    setup: ['case.A', 'attempt.A1'],
+    script: { ids: [idAt(1)], clock: [syntheticTimestamp(30)] },
+    steps: [successStep],
+    persisted: state,
+  };
+  const observed = (): ObservedScenario => ({
+    consumption: { ids: [idAt(1)], clock: [syntheticTimestamp(30)] },
+    steps: [structuredClone(successStep) as ObservedScenario['steps'][number]],
+    persisted: structuredClone(state),
+  });
+
+  it('accepts a result equal to the expectation on every layer', () => {
+    assert.deepEqual(compareScenario(expected, observed()), { mismatches: [], informational: [] });
+  });
+
+  it('L1: an incorrect outcome class or error code is detected', () => {
+    const wrongCode = changed(observed(), ['steps', 0, 'outcome'], {
+      error: 'investigation.version_exhausted',
+    });
+    assert.ok(detects(compareScenario(expected, wrongCode).mismatches, '$.steps[0].outcome'));
+    const errExpected: GoldenExpectation = {
+      ...expected,
+      steps: [{ ...successStep, outcome: { error: 'investigation.uut_mismatch' } }],
+    };
+    const errObserved = changed(observed(), ['steps', 0, 'outcome'], {
+      error: 'investigation.case_not_found',
+    });
+    assert.ok(detects(compareScenario(errExpected, errObserved).mismatches, '.outcome'));
+    const asSuccess = changed(observed(), ['steps', 0, 'outcome'], 'success');
+    assert.ok(detects(compareScenario(errExpected, asSuccess).mismatches, '.outcome'));
+  });
+
+  it('L2: an incorrect version, flag, id, role or timestamp, a missing or an extra payload is detected', () => {
+    const cases: Array<[string, readonly (string | number)[], unknown, string]> = [
+      ['version', ['steps', 0, 'payload', 'version'], 3, 'payload.version'],
+      ['created flag', ['steps', 0, 'payload', 'created'], false, 'payload.created'],
+      ['attempt id', ['steps', 0, 'payload', 'link', 'attemptId'], A2, 'payload.link.attemptId'],
+      ['role', ['steps', 0, 'payload', 'link', 'role'], 'RETEST', 'payload.link.role'],
+      [
+        'timestamp',
+        ['steps', 0, 'payload', 'link', 'linkedAt'],
+        syntheticTimestamp(31),
+        'linkedAt',
+      ],
+      ['uut', ['steps', 0, 'payload', 'link', 'uut', 'id'], A1, 'uut.id'],
+      ['payload removed', ['steps', 0, 'payload'], REMOVE, 'payload'],
+      ['extra field', ['steps', 0, 'payload', 'surprise'], 1, 'payload.surprise'],
+      ['absent marker', ['steps', 0, 'payload'], { absent: true }, 'payload'],
+    ];
+    for (const [name, at, value, fragment] of cases) {
+      const result = compareScenario(expected, changed(observed(), at, value));
+      assert.ok(
+        detects(result.mismatches, fragment),
+        `${name}: ${JSON.stringify(paths(result.mismatches))}`,
+      );
+      assert.ok(
+        result.mismatches.every((m) => m.layer === 'L2'),
+        `${name} is an L2 mismatch`,
+      );
+    }
+    const noPayload: GoldenExpectation = {
+      ...expected,
+      steps: [{ ...successStep, payload: undefined }],
+    };
+    assert.ok(
+      detects(compareScenario(noPayload, observed()).mismatches, 'payload'),
+      'unexpected payload',
+    );
+  });
+
+  it('L4: incorrect counts, versions, links or audit total are detected', () => {
+    const cases: Array<[string, readonly (string | number)[], unknown, string]> = [
+      ['uut count', ['persisted', 'uutCount'], 2, '$.persisted.uutCount'],
+      ['attempt count', ['persisted', 'attemptCount'], 3, 'attemptCount'],
+      ['case count', ['persisted', 'caseCount'], 0, 'caseCount'],
+      ['link count', ['persisted', 'linkCount'], 2, 'linkCount'],
+      ['case version', ['persisted', 'caseVersions', CASE], 3, `caseVersions.${CASE}`],
+      ['link role', ['persisted', 'links', 0, 'role'], 'RETEST', 'links[0].role'],
+      ['link removed', ['persisted', 'links', 0], REMOVE, 'links[0]'],
+      ['audit total', ['persisted', 'auditTotal'], 2, 'auditTotal'],
+    ];
+    for (const [name, at, value, fragment] of cases) {
+      const result = compareScenario(expected, changed(observed(), at, value));
+      assert.ok(
+        detects(result.mismatches, fragment),
+        `${name}: ${JSON.stringify(paths(result.mismatches))}`,
+      );
+    }
+    const extraLink = changed(
+      observed(),
+      ['persisted', 'links', 1],
+      link(A2, 'RETEST', syntheticTimestamp(31)),
+    );
+    assert.ok(detects(compareScenario(expected, extraLink).mismatches, 'links[1]'));
+    const extraCase = changed(observed(), ['persisted', 'caseVersions', 'another'], 1);
+    assert.ok(detects(compareScenario(expected, extraCase).mismatches, 'caseVersions.another'));
+  });
+
+  it('the scripted readings: an extra, a missing or a different id or clock reading is detected', () => {
+    const script = { ids: [idAt(1)], clock: [syntheticTimestamp(30)] };
+    assert.deepEqual(
+      compareScript(script, { ids: [idAt(1)], clock: [syntheticTimestamp(30)] }, '$'),
+      [],
+    );
+    assert.ok(
+      detects(
+        compareScript(script, { ids: [idAt(1), idAt(2)], clock: script.clock }, '$'),
+        '.ids[1]',
+      ),
+    );
+    assert.ok(detects(compareScript(script, { ids: [], clock: script.clock }, '$'), '.ids[0]'));
+    assert.ok(
+      detects(compareScript(script, { ids: [idAt(2)], clock: script.clock }, '$'), '.ids[0]'),
+    );
+    assert.ok(detects(compareScript(script, { ids: script.ids, clock: [] }, '$'), '.clock[0]'));
+    assert.ok(
+      detects(
+        compareScript(script, { ids: script.ids, clock: [syntheticTimestamp(31)] }, '$'),
+        '.clock[0]',
+      ),
+    );
+  });
+
+  it('a different number of steps is detected, and a security-event count is informational only', () => {
+    const none = changed(observed(), ['steps'], []);
+    assert.ok(detects(compareScenario(expected, none).mismatches, '$.steps'));
+    const events = changed(observed(), ['steps', 0, 'securityEvents'], 3);
+    const result = compareScenario(expected, events);
+    assert.deepEqual(result.mismatches, [], 'a security-event count never fails a comparison');
+    assert.equal(result.informational.length, 1);
+  });
+});
+
+// ---- L3: every committed audit column ------------------------------------------------------------------------------------
+
+describe('S0-09 WP-B L3 compares all 14 persisted audit columns', () => {
+  const row = linkedAudit(idAt(1), A1, 'INITIAL_FAILURE', syntheticTimestamp(30));
+  const OTHER_ID = idAt(7);
+
+  /** One mutation per column or details key: each must be reported at exactly its own path. */
+  const columnMutations: Array<[string, string, readonly (string | number)[], unknown]> = [
+    ['audit_id (a valid id that is not the scripted one)', 'auditId', ['auditId'], OTHER_ID],
+    ['action', 'action', ['action'], 'investigation.case_opened'],
+    ['actor_type (actor entity type)', 'actor.entityType', ['actor', 'entityType'], 'Person'],
+    ['actor_id', 'actor.id', ['actor', 'id'], OTHER_ID],
+    ['actor_kind', 'actorKind', ['actorKind'], 'SYSTEM'],
+    ['subject_type', 'subject.entityType', ['subject', 'entityType'], 'UUT'],
+    ['subject_id', 'subject.id', ['subject', 'id'], OTHER_ID],
+    ['case_id', 'caseId', ['caseId'], null],
+    ['occurred_at', 'occurredAt', ['occurredAt'], syntheticTimestamp(31)],
+    ['correlation_id', 'correlationId', ['correlationId'], correlationIdFor(2)],
+    ['causation_id (non-null)', 'causationId', ['causationId'], OTHER_ID],
+    ['source', 'source', ['source'], 'api'],
+    ['schema_version', 'schemaVersion', ['schemaVersion'], 2],
+    ['details (whole, null)', 'details', ['details'], null],
+    ['details.attemptId', 'details.attemptId', ['details', 'attemptId'], A2],
+    ['details.role', 'details.role', ['details', 'role'], 'RETEST'],
+    ['details.versionBefore', 'details.versionBefore', ['details', 'versionBefore'], 2],
+    ['details.versionAfter', 'details.versionAfter', ['details', 'versionAfter'], 4],
+    ['details extra key', 'details.surprise', ['details', 'surprise'], 'x'],
+    ['details key removed', 'details.versionAfter', ['details', 'versionAfter'], REMOVE],
+  ];
+
+  it('accepts an identical row', () => {
+    assert.deepEqual(compareL3([row], [structuredClone(row)], '$.audit'), []);
+  });
+
+  for (const [name, property, at, value] of columnMutations) {
+    it(`detects a mismatch in ${name}`, () => {
+      const result = compareL3([row], [changed(row, at, value)], '$.audit');
+      assert.ok(result.length >= 1, `${name} was not detected`);
+      assert.ok(
+        result.some((m) => m.path === `$.audit[0].${property}`),
+        `${name}: ${JSON.stringify(paths(result))}`,
+      );
+      assert.ok(result.every((m) => m.layer === 'L3'));
+    });
+  }
+
+  it('covers each of the 14 columns with at least one mutation above', () => {
+    const covered = new Set(columnMutations.map(([, property]) => property.split('.')[0]));
+    const properties = new Set(Object.values(AUDIT_COLUMN_PROPERTY).map((p) => p.split('.')[0]));
+    assert.deepEqual([...properties].sort(), [...covered].sort());
+  });
+
+  it('detects a property dropped from, or added to, an observed row', () => {
+    for (const property of Object.keys(row)) {
+      const dropped = changed(row, [property], REMOVE);
+      assert.ok(detects(compareL3([row], [dropped], '$.audit'), property), `dropping ${property}`);
+    }
+    const added = changed(row, ['extraColumn'], 1);
+    assert.ok(detects(compareL3([row], [added], '$.audit'), 'extraColumn'));
+    // null is a value: `caseId: null` is not an absent property
+    const unset = changed(registeredAudit, ['caseId'], REMOVE);
+    assert.ok(detects(compareL3([registeredAudit], [unset], '$.audit'), 'caseId'));
+  });
+
+  it('detects a missing, an extra and a reordered row', () => {
+    const second = { ...row, auditId: idAt(2), occurredAt: syntheticTimestamp(31) };
+    assert.ok(detects(compareL3([row, second], [row], '$.audit'), '[1]'), 'missing row');
+    assert.ok(detects(compareL3([row], [row, second], '$.audit'), '[1]'), 'extra row');
+    assert.ok(detects(compareL3([row], [], '$.audit'), '[0]'), 'no rows');
+    assert.ok(detects(compareL3([], [row], '$.audit'), '[0]'), 'a row where none is expected');
+    const swapped = compareL3([row, second], [second, row], '$.audit');
+    assert.ok(swapped.length > 0, 'reordered rows');
+  });
+});
+
+// ---- LA-12: two winner branches ------------------------------------------------------------------------------------------
+
+describe('S0-09 WP-B LA-12 winner-independent comparison', () => {
+  const clockA = syntheticTimestamp(130);
+  const clockB = syntheticTimestamp(131);
+  const auditIdA = idAt(10);
+  const auditIdB = idAt(20);
+  const linkPayload = (attemptId: string, role: string, linkedAt: string) => ({
+    version: 2,
+    created: true,
+    link: { caseId: CASE, attemptId, uut: { entityType: 'UUT', id: UUT }, role, linkedAt },
+  });
+  const loserDetails = { expectedVersion: 1 };
+  const state = (winner: LinkRow): PersistedState => ({
+    ...emptyState,
+    linkCount: 1,
+    caseVersions: { [CASE]: 2 },
+    links: [winner],
+    auditTotal: 1,
+  });
+  const linkA = link(A1, 'INITIAL_FAILURE', clockA);
+  const linkB = link(A2, 'RETEST', clockB);
+
+  /** Independently authored: each branch is a complete outcome, written out in full. */
+  const expectation: LinkRaceExpectation = {
+    id: 'LA-12',
+    setup: ['case.A', 'attempt.A1', 'attempt.A2'],
+    writers: [
+      { ids: [auditIdA], clock: [clockA] },
+      { ids: [auditIdB], clock: [clockB] },
+    ],
+    branches: {
+      A: {
+        writerA: { outcome: 'success', payload: linkPayload(A1, 'INITIAL_FAILURE', clockA) },
+        writerB: {
+          outcome: { error: 'investigation.concurrency_conflict' },
+          payload: loserDetails,
+        },
+        audit: [linkedAudit(auditIdA, A1, 'INITIAL_FAILURE', clockA)],
+        persisted: state(linkA),
+      },
+      B: {
+        writerA: {
+          outcome: { error: 'investigation.concurrency_conflict' },
+          payload: loserDetails,
+        },
+        writerB: { outcome: 'success', payload: linkPayload(A2, 'RETEST', clockB) },
+        audit: [linkedAudit(auditIdB, A2, 'RETEST', clockB)],
+        persisted: state(linkB),
+      },
+    },
+  };
+  const consumption = [
+    { ids: [auditIdA], clock: [clockA] },
+    { ids: [auditIdB], clock: [clockB] },
+  ] as const;
+
+  /** Observed runs, written out separately from the expectation. */
+  const runWonByA = (): ObservedRace => ({
+    consumption,
+    writerA: { outcome: 'success', payload: linkPayload(A1, 'INITIAL_FAILURE', clockA) },
+    writerB: {
+      outcome: { error: 'investigation.concurrency_conflict' },
+      payload: { expectedVersion: 1 },
+    },
+    audit: [linkedAudit(auditIdA, A1, 'INITIAL_FAILURE', clockA)],
+    persisted: state(linkA),
+  });
+  const runWonByB = (): ObservedRace => ({
+    consumption,
+    writerA: {
+      outcome: { error: 'investigation.concurrency_conflict' },
+      payload: { expectedVersion: 1 },
+    },
+    writerB: { outcome: 'success', payload: linkPayload(A2, 'RETEST', clockB) },
+    audit: [linkedAudit(auditIdB, A2, 'RETEST', clockB)],
+    persisted: state(linkB),
+  });
+
+  it('identifies the winner from the outcomes alone', () => {
+    const won = runWonByA();
+    assert.equal(identifyWinner(won.writerA, won.writerB).winner, 'A');
+    const wonB = runWonByB();
+    assert.equal(identifyWinner(wonB.writerA, wonB.writerB).winner, 'B');
+  });
+
+  it('accepts a run won by writer A and a run won by writer B, each against its own complete branch', () => {
+    const a = compareRace(expectation, runWonByA());
+    assert.deepEqual([a.branch, a.mismatches], ['A', []]);
+    const b = compareRace(expectation, runWonByB());
+    assert.deepEqual([b.branch, b.mismatches], ['B', []]);
+  });
+
+  it('two valid runs with different winners are equivalent without being equal to each other', () => {
+    const a = compareRace(expectation, runWonByA());
+    const b = compareRace(expectation, runWonByB());
+    assert.equal(a.mismatches.length + b.mismatches.length, 0);
+    assert.notDeepEqual(runWonByA(), runWonByB());
+  });
+
+  it('rejects a result that mixes fields of the two branches', () => {
+    const mixes: Array<[string, ObservedRace]> = [
+      ['A won but the audit row is writer B’s', { ...runWonByA(), audit: runWonByB().audit }],
+      [
+        'A won but the persisted link is writer B’s',
+        { ...runWonByA(), persisted: runWonByB().persisted },
+      ],
+      [
+        'A won but the audit id is writer B’s',
+        { ...runWonByA(), audit: [changed(runWonByA().audit[0]!, ['auditId'], auditIdB)] },
+      ],
+      [
+        'A won but the audit clock is writer B’s',
+        { ...runWonByA(), audit: [changed(runWonByA().audit[0]!, ['occurredAt'], clockB)] },
+      ],
+      [
+        'A won but the audit names attempt A2',
+        { ...runWonByA(), audit: [changed(runWonByA().audit[0]!, ['details', 'attemptId'], A2)] },
+      ],
+      ['A won but the winning payload links A2', { ...runWonByA(), writerA: runWonByB().writerB }],
+      ['B won but the audit row is writer A’s', { ...runWonByB(), audit: runWonByA().audit }],
+      [
+        'B won but the persisted link is writer A’s',
+        { ...runWonByB(), persisted: runWonByA().persisted },
+      ],
+    ];
+    for (const [name, run] of mixes) {
+      const result = compareRace(expectation, run);
+      assert.ok(result.mismatches.length > 0, `${name} was accepted`);
+    }
+  });
+
+  it('rejects two successes, two conflicts and an unexpected error', () => {
+    const won = runWonByA();
+    const twoSuccesses = { ...won, writerB: runWonByB().writerB };
+    const bothConflict = { ...won, writerA: won.writerB };
+    const unexpected = {
+      ...won,
+      writerB: { outcome: { error: 'investigation.uut_mismatch' } as const },
+    };
+    const unexpectedWinnerSide = {
+      ...won,
+      writerA: { outcome: { error: 'investigation.version_exhausted' } as const },
+    };
+    for (const [name, run] of [
+      ['two successes', twoSuccesses],
+      ['two conflicts', bothConflict],
+      ['an unexpected error', unexpected],
+      ['an unexpected error and a conflict', unexpectedWinnerSide],
+    ] as const) {
+      const result = compareRace(expectation, run);
+      assert.equal(result.branch, undefined, `${name} has no winner`);
+      assert.ok(
+        detects(result.mismatches, '$') && result.mismatches.some((m) => m.layer === 'RACE'),
+        name,
+      );
+    }
+  });
+
+  it('rejects an additional link, an additional or a missing audit row, and a wrong version', () => {
+    const won = runWonByA();
+    const extraLink = changed(won, ['persisted', 'links', 1], linkB);
+    assert.ok(detects(compareRace(expectation, extraLink).mismatches, 'links[1]'));
+    const extraAudit: ObservedRace = {
+      ...won,
+      audit: [...won.audit, linkedAudit(auditIdB, A2, 'RETEST', clockB)],
+    };
+    assert.ok(detects(compareRace(expectation, extraAudit).mismatches, 'audit[1]'));
+    const noAudit: ObservedRace = { ...won, audit: [] };
+    assert.ok(detects(compareRace(expectation, noAudit).mismatches, 'audit[0]'));
+    const wrongVersion = changed(won, ['persisted', 'caseVersions', CASE], 3);
+    assert.ok(detects(compareRace(expectation, wrongVersion).mismatches, 'caseVersions'));
+    const wrongLoser = changed(won, ['writerB', 'payload', 'expectedVersion'], 9);
+    assert.ok(detects(compareRace(expectation, wrongLoser).mismatches, 'writerB.payload'));
+    const wrongWinnerPayload = changed(won, ['writerA', 'payload', 'version'], 3);
+    assert.ok(
+      detects(compareRace(expectation, wrongWinnerPayload).mismatches, 'writerA.payload.version'),
+    );
+  });
+
+  it('checks each writer’s own scripted readings', () => {
+    const swapped: ObservedRace = {
+      ...runWonByA(),
+      consumption: [consumption[1], consumption[0]],
+    };
+    assert.ok(detects(compareRace(expectation, swapped).mismatches, '$.writers[0]'));
+    const extra: ObservedRace = {
+      ...runWonByA(),
+      consumption: [{ ids: [auditIdA, idAt(99)], clock: [clockA] }, consumption[1]],
+    };
+    assert.ok(detects(compareRace(expectation, extra).mismatches, '$.writers[0].ids[1]'));
+  });
+
+  it('the two branches are distinct in every field that identifies the winner', () => {
+    const { A, B } = expectation.branches;
+    assert.notDeepEqual(A.audit, B.audit);
+    assert.notDeepEqual(A.persisted.links, B.persisted.links);
+    assert.notDeepEqual(A.writerA, B.writerA);
+    assert.notDeepEqual(A.writerB, B.writerB);
+  });
+});
+
+// ---- the controls detect a broken comparator ---------------------------------------------------------------------------
+
+type ScenarioComparator = typeof compareScenario;
+
+describe('S0-09 WP-B negative controls detect a broken comparison', () => {
+  const step: ExpectedStep = {
+    outcome: 'success',
+    payload: { version: 2 },
+    audit: [linkedAudit(idAt(1), A1, 'INITIAL_FAILURE', syntheticTimestamp(30))],
+  };
+  const expected: GoldenExpectation = {
+    id: 'CONTROL',
+    setup: [],
+    script: { ids: [idAt(1)], clock: [syntheticTimestamp(30)] },
+    steps: [step],
+    persisted: { ...emptyState, caseVersions: { [CASE]: 2 }, auditTotal: 1 },
+  };
+  const good = (): ObservedScenario => ({
+    consumption: { ids: [idAt(1)], clock: [syntheticTimestamp(30)] },
+    steps: [structuredClone(step) as ObservedScenario['steps'][number]],
+    persisted: structuredClone(expected.persisted),
+  });
+  const upper = (id: string): string => id.toUpperCase();
+
+  /** Each control is a wrong observation that a correct comparator must report. */
+  const controls: Array<[string, ObservedScenario]> = [
+    [
+      'wrong error code',
+      changed(good(), ['steps', 0, 'outcome'], { error: 'investigation.uut_mismatch' }),
+    ],
+    ['wrong payload', changed(good(), ['steps', 0, 'payload', 'version'], 9)],
+    ['wrong audit id', changed(good(), ['steps', 0, 'audit', 0, 'auditId'], idAt(2))],
+    ['wrong audit schema version', changed(good(), ['steps', 0, 'audit', 0, 'schemaVersion'], 2)],
+    [
+      'case-only audit difference',
+      changed(good(), ['steps', 0, 'audit', 0, 'correlationId'], upper(CORRELATION)),
+    ],
+    ['missing audit row', changed(good(), ['steps', 0, 'audit'], [])],
+    ['wrong persisted version', changed(good(), ['persisted', 'caseVersions', CASE], 9)],
+    ['extra script reading', changed(good(), ['consumption', 'ids', 1], idAt(2))],
+  ];
+
+  const undetected = (comparator: ScenarioComparator): string[] =>
+    controls
+      .filter(([, observed]) => comparator(expected, observed).mismatches.length === 0)
+      .map(([name]) => name);
+
+  const lowerAll = <T>(value: T): T => JSON.parse(JSON.stringify(value).toLowerCase()) as T;
+
+  const mutants: Array<[string, ScenarioComparator]> = [
+    ['a comparator that always passes', () => ({ mismatches: [], informational: [] })],
+    [
+      'a comparator that ignores the audit layer',
+      (e, o) =>
+        compareScenario(
+          { ...e, steps: e.steps.map((s) => ({ ...s, audit: [] })) },
+          { ...o, steps: o.steps.map((s) => ({ ...s, audit: [] })) },
+        ),
+    ],
+    [
+      'a comparator that ignores the persisted state',
+      (e, o) => compareScenario(e, { ...o, persisted: e.persisted }),
+    ],
+    [
+      'a comparator that ignores the scripted readings',
+      (e, o) => compareScenario(e, { ...o, consumption: e.script }),
+    ],
+    [
+      'a comparator that ignores the audit id',
+      (e, o) =>
+        compareScenario(
+          {
+            ...e,
+            steps: e.steps.map((s) => ({
+              ...s,
+              audit: s.audit.map((r) => ({ ...r, auditId: '-' })),
+            })),
+          },
+          {
+            ...o,
+            steps: o.steps.map((s) => ({
+              ...s,
+              audit: s.audit.map((r) => ({ ...r, auditId: '-' })),
+            })),
+          },
+        ),
+    ],
+    ['a comparator that folds case', (e, o) => compareScenario(lowerAll(e), lowerAll(o))],
+  ];
+
+  it('the real comparator detects every control and accepts the good observation', () => {
+    assert.deepEqual(compareScenario(expected, good()).mismatches, []);
+    assert.deepEqual(undetected(compareScenario), []);
+  });
+
+  for (const [name, mutant] of mutants) {
+    it(`the controls expose ${name}`, () => {
+      assert.ok(undetected(mutant).length > 0, `${name} passed every control`);
+    });
+  }
+
+  it('the LA-12 controls expose a comparator that accepts any branch field-by-field', () => {
+    const lenient = (e: LinkRaceExpectation, o: ObservedRace) => {
+      // Mutant: each part of the observation may match either branch, so a mixed result is accepted.
+      const either = (
+        pick: (b: LinkRaceExpectation['branches']['A']) => unknown,
+        actual: unknown,
+      ) =>
+        [e.branches.A, e.branches.B].some(
+          (b) => diffValues(pick(b), actual, '$', 'RACE').length === 0,
+        );
+      return (
+        either((b) => b.audit, o.audit) &&
+        either((b) => b.persisted, o.persisted) &&
+        either((b) => b.writerA, o.writerA) &&
+        either((b) => b.writerB, o.writerB)
+      );
+    };
+    const clockA = syntheticTimestamp(130);
+    const clockB = syntheticTimestamp(131);
+    const aId = idAt(10);
+    const bId = idAt(20);
+    const payload = (attempt: string, role: string, at: string) => ({
+      version: 2,
+      created: true,
+      attempt,
+      role,
+      at,
+    });
+    const conflictStep = { outcome: { error: 'investigation.concurrency_conflict' } as const };
+    const st = (l: LinkRow): PersistedState => ({
+      ...emptyState,
+      linkCount: 1,
+      links: [l],
+      auditTotal: 1,
+    });
+    const la = link(A1, 'INITIAL_FAILURE', clockA);
+    const lb = link(A2, 'RETEST', clockB);
+    const e: LinkRaceExpectation = {
+      id: 'LA-12',
+      setup: [],
+      writers: [
+        { ids: [aId], clock: [clockA] },
+        { ids: [bId], clock: [clockB] },
+      ],
+      branches: {
+        A: {
+          writerA: { outcome: 'success', payload: payload(A1, 'INITIAL_FAILURE', clockA) },
+          writerB: conflictStep,
+          audit: [linkedAudit(aId, A1, 'INITIAL_FAILURE', clockA)],
+          persisted: st(la),
+        },
+        B: {
+          writerA: conflictStep,
+          writerB: { outcome: 'success', payload: payload(A2, 'RETEST', clockB) },
+          audit: [linkedAudit(bId, A2, 'RETEST', clockB)],
+          persisted: st(lb),
+        },
+      },
+    };
+    const mixed: ObservedRace = {
+      consumption: [
+        { ids: [aId], clock: [clockA] },
+        { ids: [bId], clock: [clockB] },
+      ],
+      writerA: e.branches.A.writerA,
+      writerB: e.branches.A.writerB,
+      audit: e.branches.B.audit,
+      persisted: st(la),
+    };
+    assert.equal(lenient(e, mixed), true, 'the lenient mutant accepts the mixed result');
+    assert.ok(compareRace(e, mixed).mismatches.length > 0, 'the real comparator rejects it');
+  });
+});
+
+// ---- drift of the catalogue against the S0-08 scenarios ---------------------------------------------------------------
+
+describe('S0-09 WP-B drift controls against the S0-08 scenarios', () => {
+  const scenarios = buildScenarios();
+  /**
+   * A stand-in catalogue used only to test the drift function: one entry per declared scenario, built from the
+   * declaration itself. It is not golden data and no expectation is derived from it.
+   */
+  const standIn = () =>
+    scenarios.map((s) => ({
+      id: s.id,
+      steps: [
+        {
+          outcome: s.outcome.kind === 'success' ? ('success' as const) : { error: s.outcome.code },
+          audit: s.audit.map((category) => ({
+            ...registeredAudit,
+            action: `investigation.${category}`,
+          })),
+        },
+      ] as ExpectedStep[],
+    }));
+
+  it('the declared catalogue has 46 distinct scenarios', () => {
+    assert.equal(scenarios.length, 46);
+    assert.equal(new Set(scenarios.map((s) => s.id)).size, 46);
+  });
+
+  it('a catalogue with the same ids, outcomes and audit categories has no drift', () => {
+    assert.deepEqual(catalogueDrift(standIn(), scenarios), []);
+  });
+
+  it('a missing, an extra, a duplicate or a mismatching entry is reported', () => {
+    const full = standIn();
+    assert.ok(
+      catalogueDrift(full.slice(1), scenarios).some((e) => /RU-01: no expectation/.test(e)),
+    );
+    assert.ok(
+      catalogueDrift([...full, { id: 'ZZ-99', steps: [] }], scenarios).some((e) =>
+        /ZZ-99: no such S0-08 scenario/.test(e),
+      ),
+    );
+    assert.ok(
+      catalogueDrift([...full, full[0]!], scenarios).some((e) =>
+        /RU-01: duplicate expectation/.test(e),
+      ),
+    );
+    const wrongOutcome = standIn();
+    wrongOutcome[0] = {
+      ...wrongOutcome[0]!,
+      steps: [{ ...wrongOutcome[0]!.steps[0]!, outcome: { error: 'investigation.uut_mismatch' } }],
+    };
+    assert.ok(catalogueDrift(wrongOutcome, scenarios).some((e) => /RU-01: outcome/.test(e)));
+    const wrongAudit = standIn();
+    wrongAudit[0] = { ...wrongAudit[0]!, steps: [{ ...wrongAudit[0]!.steps[0]!, audit: [] }] };
+    assert.ok(catalogueDrift(wrongAudit, scenarios).some((e) => /RU-01: audit/.test(e)));
+  });
+});
