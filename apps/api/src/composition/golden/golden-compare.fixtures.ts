@@ -279,22 +279,70 @@ export function compareRace(expected: LinkRaceExpectation, observed: ObservedRac
 /** The part of an S0-08 scenario a catalogue is checked against. Structural: no `@sdris/testing` import here. */
 export interface DeclaredScenario {
   readonly id: string;
+  readonly operation: string;
   readonly outcome:
     { readonly kind: 'success' } | { readonly kind: 'error'; readonly code: string };
   readonly audit: readonly string[];
+  /** `id_collision`, `version_at_maximum` or `concurrent_race` when the scenario has a special prerequisite. */
+  readonly requires?: string | undefined;
+}
+
+/** What a catalogue entry may carry: `steps` (an ordinary scenario) or `branches` (the LA-12 race), never both. */
+export interface CatalogueEntry {
+  readonly id: string;
+  readonly steps?: readonly ExpectedStep[];
+  readonly branches?: { readonly A: RaceBranch; readonly B: RaceBranch };
+}
+
+const categoryOf = (action: string): string => action.replace(/^investigation\./, '');
+const categories = (rows: readonly { readonly action: string }[]): string =>
+  `[${rows.map((r) => categoryOf(r.action)).join(', ')}]`;
+const declaredCategories = (audit: readonly string[]): string => `[${audit.join(', ')}]`;
+const sameList = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((item, index) => item === b[index]);
+const conflictCode = 'investigation.concurrency_conflict';
+
+/**
+ * The audit category each operation commits on success, taken from the S0-08 declarations themselves: the scenarios
+ * that succeed and declare exactly one committed row. An operation with no such scenario, or with two different
+ * categories, is not guessed: it is reported as drift by whoever needs it.
+ */
+function committedCategoryByOperation(
+  scenarios: readonly DeclaredScenario[],
+): Map<string, string | undefined> {
+  const found = new Map<string, Set<string>>();
+  for (const s of scenarios) {
+    if (s.outcome.kind !== 'success' || s.audit.length !== 1) continue;
+    const set = found.get(s.operation) ?? new Set<string>();
+    set.add(s.audit[0]!);
+    found.set(s.operation, set);
+  }
+  const out = new Map<string, string | undefined>();
+  for (const [operation, set] of found)
+    out.set(operation, set.size === 1 ? [...set][0] : undefined);
+  return out;
 }
 
 /**
- * Drift between a catalogue of expectations and the declared scenarios: the ids must be exactly the declared ids, and
- * the first step's outcome class and the committed audit categories of each expectation must equal the declaration.
- * `LA-12` is a race; its declared outcome is checked by its branches elsewhere, so only presence is checked here.
+ * Drift between a catalogue and the S0-08 scenarios (specification 5 and 10). Nothing is skipped silently:
+ *
+ * - the ids must be exactly the declared ids (a missing, an extra and a duplicate id each fail);
+ * - an ordinary scenario must carry `steps` (a non-empty array) and no `branches`: one step, or two when the
+ *   scenario `requires` an `id_collision` (its own first call, then the colliding call);
+ * - the last step is the call the declaration describes: its outcome class and its committed audit categories must
+ *   equal the S0-08 `outcome` and `audit` (for the collision scenarios the colliding call writes none);
+ * - the first step of a collision scenario must succeed and commit exactly the row its operation commits;
+ * - the LA-12 race (`requires: concurrent_race`) carries exactly the two branches `A` and `B` and no `steps`; in
+ *   each branch exactly one writer succeeds and the other answers the declared repository conflict, and the whole
+ *   Audit Delta has the declared audit categories. The branch contents themselves are compared by `compareRace`.
  */
 export function catalogueDrift(
-  expectations: readonly { readonly id: string; readonly steps?: readonly ExpectedStep[] }[],
+  expectations: readonly CatalogueEntry[],
   scenarios: readonly DeclaredScenario[],
 ): string[] {
   const errors: string[] = [];
   const declared = new Map(scenarios.map((s) => [s.id, s]));
+  const committed = committedCategoryByOperation(scenarios);
   const seen = new Set<string>();
   for (const e of expectations) {
     if (seen.has(e.id)) errors.push(`${e.id}: duplicate expectation`);
@@ -304,19 +352,109 @@ export function catalogueDrift(
       errors.push(`${e.id}: no such S0-08 scenario`);
       continue;
     }
-    if (e.steps === undefined || e.steps.length === 0) continue;
-    const last = e.steps[e.steps.length - 1]!;
-    const wanted = s.outcome.kind === 'success' ? 'success' : s.outcome.code;
-    if (outcomeText(last.outcome) !== wanted) {
-      errors.push(`${e.id}: outcome ${outcomeText(last.outcome)} but S0-08 declares ${wanted}`);
-    }
-    const categories = last.audit.map((row) => row.action.replace(/^investigation\./, ''));
-    if (JSON.stringify(categories) !== JSON.stringify(s.audit)) {
-      errors.push(
-        `${e.id}: audit [${categories.join(', ')}] but S0-08 declares [${s.audit.join(', ')}]`,
-      );
-    }
+    if (s.requires === 'concurrent_race') raceDrift(e, s, errors);
+    else ordinaryDrift(e, s, committed, errors);
   }
   for (const id of declared.keys()) if (!seen.has(id)) errors.push(`${id}: no expectation`);
   return errors;
+}
+
+function ordinaryDrift(
+  e: CatalogueEntry,
+  s: DeclaredScenario,
+  committed: ReadonlyMap<string, string | undefined>,
+  errors: string[],
+): void {
+  if (e.branches !== undefined) errors.push(`${e.id}: an ordinary scenario must not have branches`);
+  const steps: unknown = e.steps;
+  if (!Array.isArray(steps) || steps.length === 0) {
+    errors.push(`${e.id}: an ordinary scenario needs a non-empty steps array`);
+    return;
+  }
+  const list = steps as readonly ExpectedStep[];
+  const wantedSteps = s.requires === 'id_collision' ? 2 : 1;
+  if (list.length !== wantedSteps) {
+    errors.push(`${e.id}: ${list.length} step(s) but S0-08 requires ${wantedSteps}`);
+  }
+  const last = list[list.length - 1]!;
+  const wanted = s.outcome.kind === 'success' ? 'success' : s.outcome.code;
+  if (outcomeText(last.outcome) !== wanted) {
+    errors.push(`${e.id}: outcome ${outcomeText(last.outcome)} but S0-08 declares ${wanted}`);
+  }
+  if (
+    !sameList(
+      last.audit.map((r) => categoryOf(r.action)),
+      s.audit,
+    )
+  ) {
+    errors.push(
+      `${e.id}: audit ${categories(last.audit)} but S0-08 declares ${declaredCategories(s.audit)}`,
+    );
+  }
+  if (s.requires === 'id_collision' && list.length >= 2) {
+    const first = list[0]!;
+    if (outcomeText(first.outcome) !== 'success') {
+      errors.push(`${e.id}: the first call must succeed, but it is ${outcomeText(first.outcome)}`);
+    }
+    const category = committed.get(s.operation);
+    if (category === undefined) {
+      errors.push(`${e.id}: S0-08 does not determine the audit category of ${s.operation}`);
+    } else if (
+      !sameList(
+        first.audit.map((r) => categoryOf(r.action)),
+        [category],
+      )
+    ) {
+      errors.push(
+        `${e.id}: the first call audit ${categories(first.audit)} but it must commit [${category}]`,
+      );
+    }
+  }
+}
+
+function raceDrift(e: CatalogueEntry, s: DeclaredScenario, errors: string[]): void {
+  if (e.steps !== undefined)
+    errors.push(`${e.id}: a race scenario is governed by its branches, not by steps`);
+  const branches: unknown = e.branches;
+  if (branches === undefined || branches === null || typeof branches !== 'object') {
+    errors.push(`${e.id}: a race scenario needs the two branches A and B`);
+    return;
+  }
+  const keys = Object.keys(branches).sort();
+  if (!sameList(keys, ['A', 'B'])) {
+    errors.push(`${e.id}: the branches must be exactly A and B, found [${keys.join(', ')}]`);
+    return;
+  }
+  const declaredCode = s.outcome.kind === 'error' ? s.outcome.code : undefined;
+  if (declaredCode !== conflictCode) {
+    errors.push(
+      `${e.id}: S0-08 declares ${declaredCode ?? 'success'} but a race must declare ${conflictCode}`,
+    );
+  }
+  const typed = branches as { readonly A: RaceBranch; readonly B: RaceBranch };
+  for (const name of ['A', 'B'] as const) {
+    const branch = typed[name];
+    const winner = name === 'A' ? branch.writerA : branch.writerB;
+    const loser = name === 'A' ? branch.writerB : branch.writerA;
+    if (outcomeText(winner.outcome) !== 'success') {
+      errors.push(
+        `${e.id}: branch ${name}: writer ${name} must succeed, but it is ${outcomeText(winner.outcome)}`,
+      );
+    }
+    if (outcomeText(loser.outcome) !== (declaredCode ?? conflictCode)) {
+      errors.push(
+        `${e.id}: branch ${name}: the other writer must answer ${declaredCode ?? conflictCode}, but it is ${outcomeText(loser.outcome)}`,
+      );
+    }
+    if (
+      !sameList(
+        branch.audit.map((r) => categoryOf(r.action)),
+        s.audit,
+      )
+    ) {
+      errors.push(
+        `${e.id}: branch ${name}: audit ${categories(branch.audit)} but S0-08 declares ${declaredCategories(s.audit)}`,
+      );
+    }
+  }
 }

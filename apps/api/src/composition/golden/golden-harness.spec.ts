@@ -38,6 +38,7 @@ import type {
   ObservedRace,
   ObservedScenario,
   PersistedState,
+  RaceBranch,
 } from './golden-expectation-types.fixtures';
 import {
   AUDIT_COLUMNS,
@@ -931,56 +932,332 @@ describe('S0-09 WP-B negative controls detect a broken comparison', () => {
 
 describe('S0-09 WP-B drift controls against the S0-08 scenarios', () => {
   const scenarios = buildScenarios();
-  /**
-   * A stand-in catalogue used only to test the drift function: one entry per declared scenario, built from the
-   * declaration itself. It is not golden data and no expectation is derived from it.
-   */
-  const standIn = () =>
-    scenarios.map((s) => ({
-      id: s.id,
-      steps: [
-        {
-          outcome: s.outcome.kind === 'success' ? ('success' as const) : { error: s.outcome.code },
-          audit: s.audit.map((category) => ({
-            ...registeredAudit,
-            action: `investigation.${category}`,
-          })),
-        },
-      ] as ExpectedStep[],
-    }));
+  /** Written independently of the drift function: the category each operation commits on success. */
+  const COMMITTED = {
+    registerUut: 'uut_registered',
+    registerTestAttempt: 'test_attempt_registered',
+    openCase: 'case_opened',
+  } as const;
+  const auditRow = (category: string): AuditRow => ({
+    ...registeredAudit,
+    action: `investigation.${category}`,
+  });
+  const stepOf = (outcome: ExpectedStep['outcome'], audit: readonly string[]): ExpectedStep => ({
+    outcome,
+    audit: audit.map(auditRow),
+  });
+  const conflict = { error: 'investigation.concurrency_conflict' } as const;
+  const emptyBranchState = emptyState;
+  const branch = (winner: 'A' | 'B', audit: readonly string[]): RaceBranch => ({
+    writerA: { outcome: winner === 'A' ? 'success' : conflict },
+    writerB: { outcome: winner === 'B' ? 'success' : conflict },
+    audit: audit.map(auditRow),
+    persisted: emptyBranchState,
+  });
+  type Entry = { id: string; steps?: ExpectedStep[]; branches?: { A: RaceBranch; B: RaceBranch } };
 
-  it('the declared catalogue has 46 distinct scenarios', () => {
+  /**
+   * A stand-in catalogue used only to test the drift function, built from the S0-08 declaration and from the
+   * independent table above. It is not golden data and no expectation is derived from it.
+   */
+  const standIn = (): Entry[] =>
+    scenarios.map((s): Entry => {
+      const declaredOutcome =
+        s.outcome.kind === 'success' ? ('success' as const) : { error: s.outcome.code };
+      if (s.requires === 'concurrent_race') {
+        return { id: s.id, branches: { A: branch('A', s.audit), B: branch('B', s.audit) } };
+      }
+      const last = stepOf(declaredOutcome, s.audit);
+      if (s.requires === 'id_collision') {
+        const first = stepOf('success', [COMMITTED[s.operation as keyof typeof COMMITTED]]);
+        return { id: s.id, steps: [first, last] };
+      }
+      return { id: s.id, steps: [last] };
+    });
+  const find = (list: Entry[], id: string): Entry => list.find((e) => e.id === id)!;
+  const replace = (list: Entry[], id: string, entry: Entry): Entry[] =>
+    list.map((e) => (e.id === id ? entry : e));
+  const errorsFor = (list: Entry[]): string[] => catalogueDrift(list, scenarios);
+  const hasError = (list: Entry[], pattern: RegExp): boolean =>
+    errorsFor(list).some((e) => pattern.test(e));
+
+  it('the declared catalogue has 46 distinct scenarios in three structures', () => {
     assert.equal(scenarios.length, 46);
     assert.equal(new Set(scenarios.map((s) => s.id)).size, 46);
+    assert.deepEqual(
+      scenarios.filter((s) => s.requires === 'id_collision').map((s) => s.id),
+      ['RU-07', 'RA-08', 'OC-04'],
+    );
+    assert.deepEqual(
+      scenarios.filter((s) => s.requires === 'concurrent_race').map((s) => s.id),
+      ['LA-12'],
+    );
+    // every collision operation has a success scenario that commits exactly one row, so the first call is determined
+    for (const s of scenarios.filter((x) => x.requires === 'id_collision')) {
+      const sameOperation = scenarios.filter(
+        (x) => x.operation === s.operation && x.outcome.kind === 'success' && x.audit.length === 1,
+      );
+      assert.ok(sameOperation.length > 0, s.id);
+      assert.ok(
+        sameOperation.every((x) => x.audit[0] === COMMITTED[s.operation as keyof typeof COMMITTED]),
+        s.id,
+      );
+    }
   });
 
-  it('a catalogue with the same ids, outcomes and audit categories has no drift', () => {
-    assert.deepEqual(catalogueDrift(standIn(), scenarios), []);
+  it('a catalogue with the right structure for all 46 scenarios has no drift', () => {
+    const list = standIn();
+    assert.equal(list.length, 46);
+    assert.deepEqual(errorsFor(list), []);
+    assert.equal(list.filter((e) => e.steps?.length === 2).length, 3);
+    assert.equal(list.filter((e) => e.branches !== undefined).length, 1);
   });
 
-  it('a missing, an extra, a duplicate or a mismatching entry is reported', () => {
+  it('a missing, an extra or a duplicate scenario id is reported', () => {
     const full = standIn();
+    assert.ok(hasError(full.slice(1), /RU-01: no expectation/));
     assert.ok(
-      catalogueDrift(full.slice(1), scenarios).some((e) => /RU-01: no expectation/.test(e)),
+      hasError(
+        full.filter((e) => e.id !== 'LA-12'),
+        /LA-12: no expectation/,
+      ),
     );
+    assert.ok(hasError([...full, { id: 'ZZ-99', steps: [] }], /ZZ-99: no such S0-08 scenario/));
+    assert.ok(hasError([...full, full[0]!], /RU-01: duplicate expectation/));
+  });
+
+  it('an ordinary scenario cannot bypass the checks with missing, empty or malformed steps', () => {
+    const full = standIn();
+    const id = 'RU-01';
     assert.ok(
-      catalogueDrift([...full, { id: 'ZZ-99', steps: [] }], scenarios).some((e) =>
-        /ZZ-99: no such S0-08 scenario/.test(e),
+      hasError(
+        replace(full, id, { id }),
+        /RU-01: an ordinary scenario needs a non-empty steps array/,
       ),
     );
     assert.ok(
-      catalogueDrift([...full, full[0]!], scenarios).some((e) =>
-        /RU-01: duplicate expectation/.test(e),
+      hasError(
+        replace(full, id, { id, steps: [] }),
+        /RU-01: an ordinary scenario needs a non-empty/,
       ),
     );
-    const wrongOutcome = standIn();
-    wrongOutcome[0] = {
-      ...wrongOutcome[0]!,
-      steps: [{ ...wrongOutcome[0]!.steps[0]!, outcome: { error: 'investigation.uut_mismatch' } }],
+    assert.ok(
+      hasError(
+        replace(full, id, { id, steps: 'x' as unknown as ExpectedStep[] }),
+        /RU-01: an ordinary scenario needs/,
+      ),
+    );
+    // every ordinary scenario is checked, not only the first
+    for (const e of full.filter((x) => x.steps !== undefined)) {
+      assert.ok(
+        hasError(replace(full, e.id, { id: e.id, steps: [] }), new RegExp(`${e.id}: an ordinary`)),
+        e.id,
+      );
+    }
+    assert.ok(
+      hasError(
+        replace(full, id, {
+          ...find(full, id),
+          branches: { A: branch('A', []), B: branch('B', []) },
+        }),
+        /RU-01: an ordinary scenario must not have branches/,
+      ),
+    );
+  });
+
+  it('the declared outcome and audit of the last step are enforced for every scenario', () => {
+    const full = standIn();
+    for (const s of scenarios.filter((x) => x.requires !== 'concurrent_race')) {
+      const entry = find(full, s.id);
+      const steps = entry.steps!;
+      const wrongOutcome = [
+        ...steps.slice(0, -1),
+        stepOf({ error: 'investigation.uut_mismatch' }, s.audit),
+      ];
+      const flipped =
+        s.outcome.kind === 'error' && s.outcome.code === 'investigation.uut_mismatch'
+          ? [...steps.slice(0, -1), stepOf('success', s.audit)]
+          : wrongOutcome;
+      assert.ok(
+        hasError(replace(full, s.id, { id: s.id, steps: flipped }), new RegExp(`${s.id}: outcome`)),
+        s.id,
+      );
+      const otherAudit = s.audit.length === 0 ? ['case_opened'] : [];
+      const wrongAudit = [
+        ...steps.slice(0, -1),
+        stepOf(steps[steps.length - 1]!.outcome, otherAudit),
+      ];
+      assert.ok(
+        hasError(
+          replace(full, s.id, { id: s.id, steps: wrongAudit }),
+          new RegExp(`${s.id}: audit`),
+        ),
+        s.id,
+      );
+    }
+  });
+
+  it('the step count follows S0-08: two for an id collision, one otherwise', () => {
+    const full = standIn();
+    for (const id of ['RU-07', 'RA-08', 'OC-04']) {
+      const steps = find(full, id).steps!;
+      assert.ok(
+        hasError(
+          replace(full, id, { id, steps: [steps[1]!] }),
+          new RegExp(`${id}: 1 step\\(s\\) but S0-08 requires 2`),
+        ),
+        id,
+      );
+      assert.ok(
+        hasError(
+          replace(full, id, { id, steps: [steps[0]!, steps[0]!, steps[1]!] }),
+          new RegExp(`${id}: 3 step`),
+        ),
+        id,
+      );
+    }
+    const single = find(full, 'RU-01').steps![0]!;
+    assert.ok(
+      hasError(
+        replace(full, 'RU-01', { id: 'RU-01', steps: [single, single] }),
+        /RU-01: 2 step\(s\) but S0-08 requires 1/,
+      ),
+    );
+  });
+
+  it('the first call of an id collision must succeed and commit exactly its operation row', () => {
+    const full = standIn();
+    for (const s of scenarios.filter((x) => x.requires === 'id_collision')) {
+      const [first, last] = find(full, s.id).steps!;
+      const category = COMMITTED[s.operation as keyof typeof COMMITTED];
+      const failing = stepOf({ error: 'investigation.uut_not_found' }, [category]);
+      assert.ok(
+        hasError(
+          replace(full, s.id, { id: s.id, steps: [failing, last!] }),
+          new RegExp(`${s.id}: the first call must succeed`),
+        ),
+        s.id,
+      );
+      assert.ok(
+        hasError(
+          replace(full, s.id, { id: s.id, steps: [stepOf('success', []), last!] }),
+          new RegExp(`${s.id}: the first call audit`),
+        ),
+        s.id,
+      );
+      assert.ok(
+        hasError(
+          replace(full, s.id, {
+            id: s.id,
+            steps: [stepOf('success', ['case_opened', category]), last!],
+          }),
+          new RegExp(`${s.id}: the first call audit`),
+        ),
+        s.id,
+      );
+      const wrongCategory = stepOf('success', [
+        category === 'case_opened' ? 'uut_registered' : 'case_opened',
+      ]);
+      assert.ok(
+        hasError(
+          replace(full, s.id, { id: s.id, steps: [wrongCategory, last!] }),
+          new RegExp(`${s.id}: the first call audit`),
+        ),
+        s.id,
+      );
+      assert.ok(first !== undefined);
+    }
+  });
+
+  it('LA-12 is governed by two complete branches, not by steps', () => {
+    const full = standIn();
+    const id = 'LA-12';
+    const ok = find(full, id).branches!;
+    assert.ok(hasError(replace(full, id, { id }), /LA-12: a race scenario needs the two branches/));
+    assert.ok(
+      hasError(
+        replace(full, id, { id, steps: [stepOf(conflict, ['attempt_linked'])] }),
+        /LA-12: a race scenario is governed by its branches/,
+      ),
+    );
+    assert.ok(
+      hasError(
+        replace(full, id, { id, steps: [], branches: ok }),
+        /LA-12: a race scenario is governed by its branches/,
+      ),
+    );
+    assert.ok(
+      hasError(
+        replace(full, id, { id, branches: { A: ok.A } as unknown as typeof ok }),
+        /LA-12: the branches must be exactly A and B/,
+      ),
+    );
+    assert.ok(
+      hasError(
+        replace(full, id, { id, branches: { ...ok, C: ok.A } as unknown as typeof ok }),
+        /LA-12: the branches must be exactly A and B/,
+      ),
+    );
+    // each branch: exactly one success (the named writer), the declared conflict for the other, the declared audit
+    const twoSuccesses: RaceBranch = { ...ok.A, writerB: { outcome: 'success' } };
+    assert.ok(
+      hasError(
+        replace(full, id, { id, branches: { A: twoSuccesses, B: ok.B } }),
+        /LA-12: branch A: the other writer must answer/,
+      ),
+    );
+    const twoConflicts: RaceBranch = { ...ok.A, writerA: { outcome: conflict } };
+    assert.ok(
+      hasError(
+        replace(full, id, { id, branches: { A: twoConflicts, B: ok.B } }),
+        /LA-12: branch A: writer A must succeed/,
+      ),
+    );
+    const wrongLoser: RaceBranch = {
+      ...ok.B,
+      writerA: { outcome: { error: 'investigation.version_exhausted' } },
     };
-    assert.ok(catalogueDrift(wrongOutcome, scenarios).some((e) => /RU-01: outcome/.test(e)));
-    const wrongAudit = standIn();
-    wrongAudit[0] = { ...wrongAudit[0]!, steps: [{ ...wrongAudit[0]!.steps[0]!, audit: [] }] };
-    assert.ok(catalogueDrift(wrongAudit, scenarios).some((e) => /RU-01: audit/.test(e)));
+    assert.ok(
+      hasError(
+        replace(full, id, { id, branches: { A: ok.A, B: wrongLoser } }),
+        /LA-12: branch B: the other writer must answer investigation.concurrency_conflict/,
+      ),
+    );
+    const noAudit: RaceBranch = { ...ok.B, audit: [] };
+    assert.ok(
+      hasError(
+        replace(full, id, { id, branches: { A: ok.A, B: noAudit } }),
+        /LA-12: branch B: audit \[\] but S0-08 declares \[attempt_linked\]/,
+      ),
+    );
+    const extraAudit: RaceBranch = {
+      ...ok.A,
+      audit: [auditRow('attempt_linked'), auditRow('attempt_linked')],
+    };
+    assert.ok(
+      hasError(
+        replace(full, id, { id, branches: { A: extraAudit, B: ok.B } }),
+        /LA-12: branch A: audit/,
+      ),
+    );
+    // the writers' roles are not interchangeable: branch A with writer B as the winner is not branch A
+    const swapped: RaceBranch = { ...ok.A, writerA: ok.A.writerB, writerB: ok.A.writerA };
+    assert.ok(
+      hasError(
+        replace(full, id, { id, branches: { A: swapped, B: ok.B } }),
+        /LA-12: branch A: writer A must succeed/,
+      ),
+    );
+  });
+
+  it('a race entry for an ordinary scenario, and an ordinary entry for the race, are both reported', () => {
+    const full = standIn();
+    const race = find(full, 'LA-12');
+    assert.ok(
+      hasError(
+        replace(full, 'RU-01', { id: 'RU-01', branches: race.branches! }),
+        /RU-01: an ordinary scenario needs a non-empty steps array/,
+      ),
+    );
   });
 });
