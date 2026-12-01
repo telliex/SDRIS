@@ -220,6 +220,256 @@ Approved in the Owner's scope approval (readiness assessment review) and confirm
 >
 > No implementation or merge authorization is granted.
 
+### 2.1 Authorization for two Codex specification findings (Engineering Owner), verbatim
+
+Applies to PR #21 at reviewed head `7f111347c28dad01aafd759f4f97868b6d9615a5`. It does not change D1 to D10, G1 to G6 or the approved scope.
+
+> # SDRIS S0-09 — Engineering Owner Authorization for Two Codex Specification Findings
+>
+> I, as SDRIS Engineering Owner, authorize focused documentation-only remediation of two Codex P2 findings on PR #21:
+>
+> - **4750131504:** Include all committed audit fields in the L3 expectation.
+> - **4750131513:** Define winner-independent replay comparison for LA-12.
+>
+> This authorization does not change D1–D10, G1–G6 or the approved S0-09 scope.
+>
+> No implementation, scenario execution, merge or final acceptance is authorized.
+>
+> ## 1. Exact Baseline
+>
+> Repository: `telliex/SDRIS`
+>
+> PR: https://github.com/telliex/SDRIS/pull/21
+>
+> Approved Specification Baseline:
+>
+> `e20a4a135ce3432a9e64f1a55c7df0b656044de3`
+>
+> Reviewed PR HEAD:
+>
+> `7f111347c28dad01aafd759f4f97868b6d9615a5`
+>
+> Branch:
+>
+> `docs/s0-09-golden-harness-specification`
+>
+> Before editing, verify:
+>
+> - Remote `main` matches the approved baseline.
+> - PR #21 is OPEN.
+> - The PR HEAD matches the reviewed SHA.
+> - The PR changes only the two approved specification documents.
+>
+> If the baseline or HEAD differs unexpectedly, STOP and report. Do not repeat remediation that has already been performed.
+>
+> ## 2. Finding 4750131504 — Complete L3 Audit Verification
+>
+> Inspect the authoritative S0-06 audit specification, persisted audit schema and `DrizzleAuditWriter.record` implementation.
+>
+> Update the proposed `ExpectedAuditRow` and L3 comparison contract to include every committed audit field.
+>
+> Specifically ensure coverage of:
+>
+> - Audit identifier (`auditId`).
+> - Audit action.
+> - Subject entity type and identifier.
+> - Case identifier.
+> - Actor identifier, actor kind and actor entity type.
+> - Source.
+> - Correlation identifier.
+> - Causation identifier (`causationId`).
+> - Occurrence timestamp.
+> - Schema version (`schemaVersion`).
+> - Complete audit details.
+>
+> Use the actual authoritative field names, types and nullability from the repository. Do not invent database fields.
+>
+> Explicitly define the mapping between persisted database column names and test-local expectation properties.
+>
+> Compare the scripted audit identifier exactly, not merely its UUID validity.
+>
+> Specify how nullable fields, optional fields and structured details are normalized without losing information.
+>
+> Update the relevant specification sections, including:
+>
+> - Typed Golden Expectation schema.
+> - L3 comparison rules.
+> - Audit Delta verification.
+> - Scenario expectation design, where affected.
+> - Mutation detection and negative controls.
+> - Acceptance criteria.
+>
+> Require negative controls that detect a mismatch in each committed audit field, including audit ID, actor entity type, causation ID and schema version.
+>
+> No production audit implementation or S0-06 contract changes are authorized.
+>
+> ## 3. Finding 4750131513 — LA-12 Winner-independent Replay
+>
+> Preserve strict byte-equal normalized replay for the 45 non-race scenarios, subject to the separately approved G4 cost gate.
+>
+> For LA-12, define exactly two independently authored allowed Golden Outcome Branches:
+>
+> **Branch A wins:**
+>
+> - Writer A succeeds in linking Attempt A1.
+> - Writer B receives the repository concurrency conflict.
+> - Final state contains the corresponding A1 link.
+> - The complete committed Audit Delta matches the A1 winner expectation.
+>
+> **Branch B wins:**
+>
+> - Writer B succeeds in linking Attempt A2.
+> - Writer A receives the repository concurrency conflict.
+> - Final state contains the corresponding A2 link.
+> - The complete committed Audit Delta matches the A2 winner expectation.
+>
+> For each branch, specify complete L1–L4 expected values, including the relevant attempt ID, role, audit details, persisted links and case version.
+>
+> Define a deterministic comparison procedure that:
+>
+> 1. Identifies which writer actually succeeded.
+> 2. Selects the corresponding pre-authored Golden Branch.
+> 3. Compares that complete branch exactly.
+> 4. Rejects a result that mixes fields from the two branches.
+> 5. Rejects two successes, two conflicts, unexpected errors, additional links or additional audit rows.
+>
+> Replay and shuffled-order validation for LA-12 must require every run to satisfy one complete allowed branch.
+>
+> Two valid LA-12 runs are considered equivalent when both independently satisfy their allowed branches, even if different writers win.
+>
+> Do not require cross-run byte equality between different valid winner branches.
+>
+> Do not normalize away attempt IDs, roles, audit details or persisted links merely to force equality.
+>
+> Do not derive the allowed branches from actual runtime output.
+>
+> ## 4. Preserve G4 and G5
+>
+> The new replay semantics must not bypass either gate.
+>
+> **G4 — Replay Cost**
+>
+> Full replay and shuffle remain subject to measured cost and separate Owner approval.
+>
+> **G5 — LA-12 Feasibility**
+>
+> Retain the requirement for 20 consecutive successful isolated concurrency runs.
+>
+> Every run must satisfy exactly one complete Golden Winner Branch.
+>
+> Any timeout, unexpected outcome, incomplete comparison or cleanup failure is a gate failure.
+>
+> LA-12 must not be silently omitted.
+>
+> These are specification requirements, not authorization to execute the tests now.
+>
+> ## 5. Required Consistency Review
+>
+> After remediation, review all S0-09 Specification sections for contradictions.
+>
+> In particular:
+>
+> - The typed schema must support every required L3 field.
+> - The L3 section must describe complete committed-row verification.
+> - The 46-scenario catalogue must retain all approved scenario IDs and outcome classes.
+> - LA-12 comparison, replay, shuffle and negative controls must use the same winner-branch semantics.
+> - Acceptance criteria must distinguish ordinary deterministic replay from LA-12 winner-independent equivalence.
+> - D1–D10 and G1–G6 remain unchanged except for clarifications directly required by these findings.
+> - No implementation path or dependency boundary changes are introduced.
+>
+> If authoritative S0-06 audit definitions contradict a proposed field mapping, report the contradiction rather than inventing a new contract.
+>
+> ## 6. Authorized Files
+>
+> Only:
+>
+> - `docs/specs/S0-09-golden-test-harness.md`
+> - `docs/specs/S0-09-owner-decision-register.md`
+>
+> Record this authorization verbatim in the Owner Decision Register.
+>
+> Preserve previous Owner decisions, approvals and historical records.
+>
+> Record both findings as:
+>
+> **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING**
+>
+> Do not mark either finding independently resolved before the next Codex Review.
+>
+> No source code, tests, SQL, manifests, lockfile, checker, matrix or scripts may be modified.
+>
+> ## 7. Verification and Re-review
+>
+> Before committing:
+>
+> 1. Confirm the exact repository baseline.
+> 2. Confirm that the complete audit field inventory matches authoritative S0-06 definitions.
+> 3. Verify the LA-12 allowed branches are internally consistent.
+> 4. Verify all 46 scenarios remain present.
+> 5. Verify D1–D10 and G1–G6.
+> 6. Run Prettier on the two authorized documents.
+> 7. Run `git diff --check`.
+> 8. Confirm only the two authorized files changed.
+>
+> Do not run database tests, the Golden Harness or any implementation execution.
+>
+> Commit and push normally to the existing PR #21 branch.
+>
+> Do not rebase, amend or force-push.
+>
+> Request Codex Independent Re-review against the exact new PR HEAD.
+>
+> Ask Codex to verify both original findings and look for any newly introduced contradictions, especially incomplete audit-field comparison or LA-12 replay assumptions.
+>
+> ## 8. Preserved Boundaries
+>
+> No PR merge.
+>
+> No S0-09 implementation or new implementation branch.
+>
+> No S0-08 fixture changes, Investigation Service changes, production audit changes, database schema changes or existing regression-test changes.
+>
+> Preserve PR #15 and the untracked Codex report.
+>
+> Keep open OBL-AUD-1, OBL-SEC-1, Production Security Log retention, FU-1, FU-2, FU-4, F2 and CI (S0-10).
+>
+> Do not claim S0-09 or Sprint 0 completion.
+>
+> ## 9. Required Report
+>
+> Return:
+>
+> **S0-09 TWO-FINDING SPECIFICATION REMEDIATION READY FOR INDEPENDENT RE-REVIEW**
+>
+> Include:
+>
+> - New exact PR HEAD.
+> - Exact changed-file inventory.
+> - Authoritative S0-06 audit-field inventory and mapping.
+> - L3 comparison changes.
+> - LA-12 two-branch Golden Expectation design.
+> - Replay and shuffle equivalence rules.
+> - Verification results.
+> - Codex re-review request and status.
+> - Preserved limitations and obligations.
+>
+> If an authorized boundary cannot be satisfied, return:
+>
+> **S0-09 SPECIFICATION REMEDIATION BLOCKED**
+>
+> Stop after reporting.
+>
+> No merge or implementation authorization is granted.
+
+### 2.2 Finding status
+
+| Finding      | Subject                                        | Status                                               | Where corrected in the specification                         |
+| ------------ | ---------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------ |
+| `4750131504` | L3 must compare every committed audit field    | **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING** | 5 (schema), 5.1 (field inventory and mapping), 9, 10, 13, 19 |
+| `4750131513` | Winner-independent replay comparison for LA-12 | **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING** | 5 (schema), 11, 11.1 to 11.3, 12, 13, 17, 19                 |
+
+Neither finding is marked resolved before the next Codex review.
+
 ## 3. Clarifications recorded in the specification
 
 - **G1** characterization first; id and clock counts are observed, non-contractual (specification 7).
