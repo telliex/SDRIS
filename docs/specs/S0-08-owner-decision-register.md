@@ -240,3 +240,67 @@ This section is appended and does not overwrite or change any approved decision 
 | P3-1 `openCase` consumption omits access rejections           | section 4.6                            | the `openCase` row now states that an authentication, correlation or permission rejection consumes no case or audit id, and says OC-03 consumes nothing although its UUT exists; the table remains observed behavior, not a contract                                                                                                                                                                | CORRECTED IN TEXT; re-review pending |
 
 The scenario reachability of every row was rechecked against `investigation-service.ts` (the read order of case, attempt and UUT before the version comparison) and the existing tests, as in specification section 6.
+
+## 7. Second specification review remediation (recorded 2026-11-30)
+
+This section is appended and does not overwrite any approved decision (F1 to F12) or the findings history of section 6.
+
+**Owner decision (Engineering Owner, quoted verbatim): "SDRIS S0-08 — Owner Authorization for Second Focused Specification Remediation"**
+
+> I, as SDRIS Engineering Owner, authorize a second focused documentation remediation on PR #19, limited to the new Codex P2 finding concerning the Section 9.1 synthetic-data safety classification.
+>
+> ## 2. Authorized Correction
+>
+> Correct the Section 9.1 safety classification so all 46 approved scenarios are representable.
+>
+> Use field-aware validation rather than a blanket global string whitelist.
+>
+> Explicitly classify:
+>
+> 1. Synthetic-marked free-text fields.
+> 2. Valid UUIDv7 identifiers and ISO UTC timestamps.
+> 3. Closed structural vocabularies and reference identifiers.
+> 4. Scenario metadata, including operation names, scenario classes, correlation states and request discriminants.
+> 5. Intentional negative-input literals tied to named scenarios, including RA-04, RA-05, LA-06 and LA-07b.
+> 6. Prose descriptions, subject to prohibited-content checks.
+>
+> Intentional negative inputs may only appear in explicitly declared invalid scenarios and must correspond to their approved expected error outcome.
+>
+> Do not permit arbitrary values in ordinary valid scenarios.
+>
+> Keep the existing prohibitions on real customer records, credentials, tokens, production infrastructure identifiers and identity capabilities.
+>
+> ## 3. Acceptance and Mutation Requirements
+>
+> Clarify that:
+>
+> - Every approved scenario must be accepted by its field-specific safety and structural policy.
+> - Invalid values must remain rejected outside their documented negative scenario context.
+> - Unknown string fields must not silently bypass validation.
+> - The safety scan is test-local and does not constitute production runtime validation.
+>
+> Add a proposed mutation check showing that an invalid stage such as `FCT` introduced into a valid success scenario is detected.
+>
+> Also include negative checks for an unclassified metadata string and a prohibited free-text value.
+>
+> No implementation or execution of these tests is authorized at this stage.
+>
+> ## 4. Authorized File Scope
+>
+> Only: `docs/specs/S0-08-synthetic-fixtures.md`, `docs/specs/S0-08-owner-decision-register.md`. Record this authorization verbatim and preserve F1–F12 and the previous findings history.
+>
+> ## 6. Strict Exclusions
+>
+> No fixture implementation, test code, manifests, lockfile changes, checker modifications, database work, merge, deployment or S0-08 closure. Do not touch PR #15 or the untracked Codex report. Preserve all existing obligations and S0-06/S0-07 limitations.
+>
+> Specification acceptance and merge require separate Owner authorization.
+
+**Finding and review history**
+
+| Event                                                                                                     | Record                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex re-review of head `d90c0ee916fd583fa77e12aa2d08a32f0a1b4401` (the head after the first remediation) | one new inline finding, a **P2** (comment 4749197457): the exhaustive string whitelist of 9.1 still rejected the required negative inputs (`FCT`, `ist`, `ROOT_CAUSE`, the string `'1'`) and had no class for scenario metadata and discriminants. The four findings of section 6 were not raised again on that head; this is recorded as an observation, not as a resolution |
+| Correction (this change)                                                                                  | 9.1 is rewritten as field-aware validation: a field-class table, a registry of the intentional negative literals bound to named scenarios, class and expected error, the rule that an undeclared path fails the scan, the unchanged prohibitions, the acceptance criterion 5 and the proposed negative checks                                                                 |
+| Status                                                                                                    | **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING.** The four earlier findings keep their section 6 status until Codex has re-reviewed the corrected head; no finding is marked resolved by the author                                                                                                                                                                       |
+
+The scenario catalogue (46 scenarios), F1 to F12 and the file scope are unchanged.
