@@ -304,3 +304,75 @@ This section is appended and does not overwrite any approved decision (F1 to F12
 | Status                                                                                                    | **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING.** The four earlier findings keep their section 6 status until Codex has re-reviewed the corrected head; no finding is marked resolved by the author                                                                                                                                                                       |
 
 The scenario catalogue (46 scenarios), F1 to F12 and the file scope are unchanged.
+
+## 8. Safety policy correction (recorded 2026-11-30)
+
+This section is appended and does not overwrite any approved decision (F1 to F12) or the findings history of sections 6 and 7.
+
+**Owner decision (Engineering Owner, quoted verbatim): "SDRIS S0-08 — Engineering Owner Authorization for Focused Safety Policy Correction"**
+
+> I, as SDRIS Engineering Owner, authorize a narrowly scoped documentation correction to the new Codex P2 finding on PR #19.
+>
+> This is not implementation authorization or merge authorization.
+>
+> ## 2. Required Correction
+>
+> Correct Section 9.1 so that valid request field values are classified by their field-specific rules **independently of the enclosing Scenario Class**.
+>
+> In particular:
+>
+> - Valid `stage` values such as `IST` and `SAT` are permitted in all Scenario Classes where that field is applicable.
+> - Valid `role` values such as `INITIAL_FAILURE` and `RETEST` are permitted in all applicable Scenario Classes.
+> - Valid integer `expectedVersion` values are permitted in all applicable Scenario Classes.
+> - The same principle applies to other ordinary typed request fields.
+>
+> Do not interpret `class: 'conflict'`, `class: 'missing_entity'` or another non-valid Scenario Class as meaning every request field must contain an invalid value.
+>
+> ## 3. Preserve Negative-input Exceptions
+>
+> Keep the narrowly scoped negative-literal registry.
+>
+> Intentional invalid inputs are permitted only when all of the following agree:
+>
+> 1. Named Scenario ID.
+> 2. Exact field path.
+> 3. Declared Scenario Class.
+> 4. Expected Error Code.
+> 5. Registered invalid value or absence condition.
+>
+> Preserve the documented negative-input cases, including RA-04, RA-05, LA-06 and LA-07a–e.
+>
+> An invalid value must remain rejected when moved into an unrelated scenario.
+>
+> Do not weaken the F11 invalid-by-type boundary.
+>
+> ## 4. Exhaustive Specification Consistency Check
+>
+> Before committing, create a read-only classification matrix from all 46 declared scenarios. For every scenario, check: scenario metadata; every request field and value; normal typed values; intentional invalid inputs; optional and absent fields; referenced entities; expected outcome; relevant prerequisite.
+>
+> Confirm each field is covered by an explicit, applicable classification rule.
+>
+> Report any scenario that cannot satisfy the revised rules rather than silently adding a broad exception.
+>
+> The specification must state that the eventual S0-08 tests will exercise this complete matrix.
+>
+> Also propose negative mutations for: a valid stage placed in a non-valid scenario, which must remain accepted by the field policy; an invalid stage placed in an unrelated scenario, which must be rejected; an unclassified request field, which must be rejected; an incorrect negative-input Scenario ID or Expected Error Code, which must be rejected.
+>
+> No code or tests may be implemented under this authorization.
+>
+> ## 5. Documentation and Review
+>
+> Record this authorization and finding disposition in the Owner Decision Register without overwriting F1–F12 or previous review history. [...] No merge, implementation, deployment or closure is authorized.
+>
+> If the correction requires expanding the approved scope or changing F1–F12, stop and report the blocker.
+
+**Finding and review history**
+
+| Event                                                           | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex review of head `38b6a8dec99fc8aa0dba2734fe1ce00307c2930d` | one new inline **P2** (comment 4749224474): the three request field classes for stage, role and `expectedVersion` applied only to valid scenarios, leaving ordinary request values of non-valid scenario classes (RA-06 `IST`, LA-04 `INITIAL_FAILURE` and `7`) unclassified, so criterion 5 could not pass with the 46 scenarios. The earlier findings were not raised again on that head; recorded as an observation, not as a resolution                                                                                                                                                                                                                             |
+| Correction (this change)                                        | 9.1 classifies ordinary stage, role, `expectedVersion` and the other typed request values by field rule, in every scenario class; the negative registry now requires the five-way agreement (scenario id, exact field path, class, expected error code, registered value or absence); a new 9.2 gives the classification matrix of the 46 scenarios, the statement that the eventual tests exercise it, and the proposed negative checks; criterion 5 and the verification plan are updated                                                                                                                                                                             |
+| Matrix result reported, not hidden                              | with the 9.1 rules applied to the section 5 text of `38b6a8d`, **16 scenarios could not be classified completely (19 fields)**: request fields left implicit for LA-06 to LA-10 and LA-12 to LA-14, and symbolic references missing for `case.A` with link A1 (LA-02) and for the collision entities of RU-07, RA-08 and OC-04. These were corrected by writing out every request field, adding the registry state `case.A.after_A1`, defining the `id_collision`, `version_at_maximum` and `concurrent_race` prerequisites (6.1) and making the LA-12 request an ordered pair, **not** by a broad exception. As corrected, the 46 scenarios have 0 unclassified fields |
+| Status                                                          | **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING.** The earlier findings keep their status; no finding is marked resolved by the author                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+The 46-scenario catalogue (ids, operations, principals, outcomes, audit categories and prerequisites), F1 to F12 and the file scope are unchanged; only the explicitness of the request and given columns and the registry state were added.
