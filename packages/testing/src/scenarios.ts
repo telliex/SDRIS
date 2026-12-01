@@ -27,7 +27,8 @@ const R: PrincipalKey = 'fixture-reader';
 const A: PrincipalKey = 'fixture-automation';
 const NONE = 'none';
 
-const success: ScenarioOutcome = { kind: 'success' };
+/** A new object on every call: scenarios never share an outcome. */
+const success = (): ScenarioOutcome => ({ kind: 'success' });
 const error = (code: InvestigationErrorCode): ScenarioOutcome => ({ kind: 'error', code });
 const id = (ref: IdentifiedEntityRef): string => entityId(ref);
 
@@ -57,7 +58,7 @@ function make<TOperation extends Operation>(
     correlation: common.correlation ?? 'valid',
     givenEntities: common.given ?? [],
     request,
-    outcome: common.outcome ?? success,
+    outcome: common.outcome ?? success(),
     audit: common.audit ?? [],
     ...(common.requires === undefined ? {} : { requires: common.requires }),
   };

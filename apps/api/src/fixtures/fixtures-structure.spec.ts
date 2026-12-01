@@ -645,6 +645,164 @@ describe('S0-08 scenario catalogue structure', () => {
   });
 });
 
+/** Every object and array reachable from a value, by identity (strings and numbers are immutable and ignored). */
+function references(value: unknown, into = new Set<object>()): Set<object> {
+  if (value !== null && typeof value === 'object') {
+    into.add(value);
+    for (const child of Object.values(value)) references(child, into);
+  }
+  return into;
+}
+const sharedBetween = (a: Set<object>, b: Set<object>): number =>
+  [...a].filter((x) => b.has(x)).length;
+
+describe('S0-08 mutation isolation (no shared mutable references)', () => {
+  const outcomeOf = (list: readonly Scenario[], id: string): { kind: string; code?: string } =>
+    list.find((s) => s.id === id)!.outcome as { kind: string; code?: string };
+  const snapshot = (): string => JSON.stringify(buildScenarios());
+
+  it('no object or array is shared between two scenarios of one build', () => {
+    const list = buildScenarios();
+    const owners = new Map<object, string>();
+    for (const s of list) {
+      for (const ref of references(s)) {
+        const owner = owners.get(ref);
+        assert.equal(owner, undefined, `${s.id} shares a mutable reference with ${owner}`);
+        owners.set(ref, s.id);
+      }
+    }
+  });
+
+  it('no object or array is shared between two builds of the scenarios or of the entity fixtures', () => {
+    assert.equal(sharedBetween(references(buildScenarios()), references(buildScenarios())), 0);
+    assert.equal(
+      sharedBetween(references(buildEntityFixtures()), references(buildEntityFixtures())),
+      0,
+    );
+  });
+
+  it('no object or array is shared between the entity fixtures of one build', () => {
+    const fx = buildEntityFixtures();
+    const owners = new Map<object, string>();
+    for (const [name, value] of Object.entries(fx)) {
+      for (const ref of references(value)) {
+        const owner = owners.get(ref);
+        assert.equal(owner, undefined, `${name} shares a mutable reference with ${owner}`);
+        owners.set(ref, name);
+      }
+    }
+  });
+
+  it('two successful scenarios and two error scenarios own distinct outcome objects', () => {
+    const list = buildScenarios();
+    const successes = list.filter((s) => s.outcome.kind === 'success');
+    const errors = list.filter((s) => s.outcome.kind === 'error');
+    assert.equal(successes.length, 18);
+    assert.equal(errors.length, 28);
+    assert.notEqual(outcomeOf(list, 'RU-01'), outcomeOf(list, 'RU-02'));
+    assert.notEqual(outcomeOf(list, 'GU-02'), outcomeOf(list, 'LA-03'));
+    assert.notEqual(outcomeOf(list, 'RU-04'), outcomeOf(list, 'RU-05'));
+    assert.equal(new Set(successes.map((s) => s.outcome)).size, successes.length);
+    assert.equal(new Set(errors.map((s) => s.outcome)).size, errors.length);
+  });
+
+  it('two builds do not share outcome references', () => {
+    const first = buildScenarios();
+    const second = buildScenarios();
+    first.forEach((s, i) => assert.notEqual(s.outcome, second[i]!.outcome, s.id));
+  });
+
+  it('mutating one successful outcome affects no other scenario and no fresh build', () => {
+    const before = snapshot();
+    const list = buildScenarios();
+    const mutated = outcomeOf(list, 'RU-01');
+    mutated.kind = 'error';
+    mutated.code = 'investigation.permission_denied';
+    assert.deepEqual(outcomeOf(list, 'RU-02'), { kind: 'success' });
+    assert.deepEqual(outcomeOf(list, 'GU-01'), { kind: 'success' });
+    assert.equal(list.filter((s) => s.outcome.kind === 'success').length, 17);
+    assert.equal(snapshot(), before, 'a fresh build is unaffected');
+    mutated.kind = 'success';
+    delete mutated.code;
+    assert.deepEqual(list, buildScenarios(), 'restored, the mutated build equals a fresh one');
+  });
+
+  it('mutating an error outcome, a request, an audit list or a given list affects nothing else', () => {
+    interface Writable {
+      id: string;
+      outcome: { code?: string };
+      request: Record<string, unknown> & Array<Record<string, unknown>>;
+      audit: string[];
+      givenEntities: string[];
+    }
+    const before = snapshot();
+    const list = buildScenarios() as unknown as Writable[];
+    const byId = (id: string): Writable => list.find((s) => s.id === id)!;
+    byId('RU-04').outcome.code = 'investigation.unauthenticated';
+    byId('RU-01').request['serialNumber'] = 'CHANGED';
+    byId('RU-01').audit.push('case_opened');
+    byId('LA-01').givenEntities.push('uut.C');
+    byId('LA-12').request[0]!['expectedVersion'] = 99;
+    assert.equal(byId('RU-05').outcome.code, 'investigation.unauthenticated');
+    assert.deepEqual(byId('RU-02').audit, ['uut_registered']);
+    assert.deepEqual(byId('RU-02').request, {});
+    assert.deepEqual(byId('LA-02').givenEntities, ['case.A.after_A1', 'attempt.A1', 'attempt.A2']);
+    assert.equal(snapshot(), before, 'a fresh build is unaffected');
+  });
+
+  it('mutating a nested link of an entity fixture affects no other fixture or build', () => {
+    type Link = { uut: { id: string }; role: string };
+    const before = JSON.stringify(buildEntityFixtures());
+    const fx = buildEntityFixtures();
+    (fx['case.A.linked'].links as unknown as Link[])[0]!.uut.id = 'changed';
+    (fx['case.A.after_A1'].links as unknown as Link[])[0]!.role = 'CONTEXT';
+    (fx['link.A1'] as unknown as Link).role = 'CONTEXT';
+    assert.equal(fx['link.A2'].uut.id, ENTITY_IDS['uut.A']);
+    assert.equal(fx['attempt.A1'].uut.id, ENTITY_IDS['uut.A']);
+    assert.equal(fx['case.A'].uut.id, ENTITY_IDS['uut.A']);
+    assert.equal(fx['case.A.linked'].links[1]!.role, 'RETEST');
+    assert.equal(JSON.stringify(buildEntityFixtures()), before);
+  });
+
+  it('repeated construction stays deterministic and the catalogue outcomes are unchanged', () => {
+    const a = buildScenarios();
+    assert.deepEqual(a, buildScenarios());
+    assert.deepEqual(a, buildScenarios());
+    const expected: Record<string, string> = {};
+    for (const s of a) expected[s.id] = s.outcome.kind === 'success' ? 'success' : s.outcome.code;
+    assert.equal(Object.keys(expected).length, 46);
+    assert.deepEqual(
+      Object.entries(expected)
+        .filter(([, v]) => v === 'success')
+        .map(([k]) => k),
+      [
+        'RU-01',
+        'RU-02',
+        'RU-03',
+        'GU-01',
+        'GU-02',
+        'GU-03',
+        'GA-01',
+        'GA-02',
+        'GC-01',
+        'GC-02',
+        'GC-03',
+        'RA-01',
+        'RA-02',
+        'RA-03',
+        'OC-01',
+        'LA-01',
+        'LA-02',
+        'LA-03',
+      ],
+    );
+    assert.equal(expected['LA-12'], 'investigation.concurrency_conflict');
+    assert.equal(expected['LA-11'], 'investigation.version_exhausted');
+    assert.equal(expected['RU-07'], 'investigation.uut_already_exists');
+    assert.equal(expected['LA-10'], 'investigation.uut_mismatch');
+  });
+});
+
 describe('S0-08 structure mutation checks (each must be detected)', () => {
   const detected = (errors: string[], pattern: RegExp): void =>
     assert.ok(
