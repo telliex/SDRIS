@@ -437,3 +437,151 @@ This section is appended and does not overwrite any approved decision (F1 to F12
 | Status                                                          | **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING.** No finding is marked resolved by the author                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 The 46-scenario catalogue, F1 to F12 and the file scope are unchanged.
+
+## 10. Standalone link classification remediation (recorded 2026-11-30)
+
+This section is appended and does not overwrite any approved decision (F1 to F12) or the findings history of sections 6 to 9.
+
+**Owner decision (Engineering Owner, quoted verbatim): "SDRIS S0-08 — Engineering Owner Authorization for Standalone Link Classification Remediation"**
+
+> I, as SDRIS Engineering Owner, authorize a focused documentation-only remediation of Codex P2 finding **4749498658** on PR #19.
+>
+> This authorization targets the reviewed HEAD `4ddcb743c6b05d46f75e38278e6cb73d420e8c98`. Previous remediation instructions have already been executed and must not be repeated.
+>
+> ## 1. Baseline and Boundary
+>
+> Repository: `telliex/SDRIS`
+>
+> PR: https://github.com/telliex/SDRIS/pull/19
+>
+> Approved documentation baseline:
+>
+> `1d3faf2182cb97741a3d28bd18edd0ed137f4776`
+>
+> Reviewed HEAD:
+>
+> `4ddcb743c6b05d46f75e38278e6cb73d420e8c98`
+>
+> Branch: `docs/s0-08-scope-specification`
+>
+> Verify the exact baseline and PR HEAD before making changes. Stop if they have moved unexpectedly.
+>
+> ## 2. Required Correction
+>
+> Update Section 9.1 to classify standalone `CaseTestAttemptLinkDto` fields:
+>
+> - `caseId`
+> - `attemptId`
+>
+> These are UUIDv7 identifier/reference fields, including when they appear on standalone `link.A1` and `link.A2` fixtures.
+>
+> Retain the existing rules for nested `links[*].caseId`, `links[*].attemptId`, `uut.id`, `links[*].uut.id`, and the structural `'UUT'` literal.
+>
+> Do not introduce an unrestricted wildcard that accepts arbitrary identifiers or nested fields.
+>
+> ## 3. Complete Field-path Coverage Audit
+>
+> Before committing, enumerate the full set of actual leaf paths for all four approved entity DTO shapes:
+>
+> - `UutDto`
+> - `TestAttemptDto`
+> - `InvestigationCaseDto`
+> - `CaseTestAttemptLinkDto`
+>
+> Include standalone fixtures, nested references, array elements, optional and absent fields.
+>
+> For every observed leaf path, record:
+>
+> 1. Fixture type and concrete fixture name.
+> 2. Full field path.
+> 3. Expected value category.
+> 4. Applicable Section 9.1 classification rule.
+> 5. Whether the field is accepted.
+> 6. Whether the field is a reference requiring integrity checks.
+>
+> Compare this inventory directly with the approved S0-07 public DTO definitions, not solely with the previous hand-written matrix.
+>
+> An explicit full-path audit is required. Merely checking the total occurrence count is insufficient.
+>
+> Recalculate the Section 9.2 totals. The expected correction is that the four previously unclassified standalone `caseId` / `attemptId` occurrences become classified; however, do not assume zero remaining issues without checking every path.
+>
+> Also retain the full 46-scenario classification verification.
+>
+> If any additional unclassified path appears, report it before committing rather than expanding the approved scope or silently broadening the safety policy.
+>
+> ## 4. Negative Checks to Document
+>
+> Add proposed future mutation checks for:
+>
+> - Removing standalone `caseId` classification.
+> - Removing standalone `attemptId` classification.
+> - Replacing either identifier with an invalid UUIDv7.
+> - Introducing an unclassified nested identifier.
+> - Breaking referential integrity between a standalone link and its referenced case or attempt.
+>
+> No test code may be implemented in this documentation phase.
+>
+> ## 5. Authorized Files
+>
+> Only:
+>
+> - `docs/specs/S0-08-synthetic-fixtures.md`
+> - `docs/specs/S0-08-owner-decision-register.md`
+>
+> Record this authorization verbatim and preserve F1–F12, previous Owner decisions and Codex findings history.
+>
+> No source code, tests, manifests, lockfiles, scripts, migrations, checker or matrix changes are authorized.
+>
+> ## 6. Verification and Review
+>
+> Verify:
+>
+> - All 46 scenario classifications.
+> - All four DTO fixture types and their nested structures.
+> - Exact field-path coverage and updated counts.
+> - No unclassified fields or broad exceptions.
+> - Existing scope, acceptance criteria and exclusions.
+> - Prettier and `git diff --check`.
+> - Only the two authorized paths changed.
+>
+> Commit and push normally to PR #19 without force-push, rebase or history rewriting.
+>
+> Request Codex Independent Re-review of the final HEAD, asking for a complete field-path review of the four DTO shapes, not only the two corrected fields.
+>
+> Do not claim that specification-level checks constitute executed repository tests.
+>
+> ## 7. Exclusions
+>
+> No implementation, merge, production action, S0-08 acceptance, S0-08 closure or S0-09 work is authorized.
+>
+> Preserve PR #15, the untracked Codex reference report, all open obligations and existing S0-06/S0-07 limitations.
+>
+> ## 8. Required Report
+>
+> Return:
+>
+> **S0-08 STANDALONE LINK CLASSIFICATION REMEDIATION READY FOR INDEPENDENT RE-REVIEW**
+>
+> Include:
+>
+> - Final HEAD SHA.
+> - Exact changed-file inventory.
+> - Complete DTO Field-path Audit.
+> - Recalculated matrix counts.
+> - Remaining unclassified path count.
+> - Verification evidence.
+> - Codex re-review status.
+>
+> Stop after reporting. Final Specification Acceptance and Merge require separate Owner authorization.
+
+**Finding and review history**
+
+| Event                                                           | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex review of head `4ddcb743c6b05d46f75e38278e6cb73d420e8c98` | one new **P2** (comment 4749498658): section 9.1 classified `links[*].caseId` and `links[*].attemptId` but not the `caseId` and `attemptId` of a **standalone** CaseTestAttemptLinkDto (`link.A1`, `link.A2`), so the scan could not pass those fixtures. Recorded as an observation, not as a resolution                                                                                                                                                                                                                                            |
+| Cause, reported openly                                          | the scratch classification used for section 9 reported 0 of 70 because its rule set already contained the standalone identifiers; the written 9.1 did not. That statement is withdrawn in the spec; the earlier section 9 text of this register is preserved unchanged as history                                                                                                                                                                                                                                                                    |
+| Correction (this change)                                        | 9.1 lists standalone `caseId` and `attemptId` as path-specific identifier fields and states that identifier rules are never a wildcard; 9.2 now contains a path-by-path audit of the four S0-07 DTO shapes against the DTO source (27 path rows, 70 leaf occurrences), five further proposed mutation checks (l to p) and an extended criterion 5                                                                                                                                                                                                    |
+| Audit result                                                    | under the literal `4ddcb74` text: 4 of 70 unclassified (standalone `caseId` and `attemptId` of `link.A1`, `link.A2`), nothing else; with the correction: **0 unclassified, 0 violations, 0 required DTO paths missing, 0 extra paths**; all 46 scenarios re-verified (452 occurrences); totals unchanged at **70 entity occurrences and 522 in total** (46 scenarios, 11 top-level entity fixtures plus 3 nested link elements). This is a specification-level assessment by scratch scripts outside the repository, not an executed repository test |
+| Status                                                          | **CORRECTED IN TEXT; INDEPENDENT RE-REVIEW PENDING.** Finding 4749282044 also remains pending independent confirmation. No finding is marked resolved by the author                                                                                                                                                                                                                                                                                                                                                                                  |
+
+The 46-scenario catalogue, F1 to F12 and the file scope are unchanged.
