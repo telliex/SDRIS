@@ -4,6 +4,7 @@
 
 - **Execution baseline:** `563e931333ae89864f9abfd0c541713ab19879ec` (merge of PR #19, which carries the approved specification).
 - **Branch:** `feat/s0-08-synthetic-fixtures`. The implementation commits are listed in the pull request.
+- **Reviewed HEAD (original):** `9c88f025c54927b99b063d59236b1fe83fc0b477`. **Remediated HEAD:** the head of PR #20 after the remediation commit `c12cfab` and this document update (section 8). Sections 2 to 4 describe the original implementation; section 8 records what the remediation changed and re-verified.
 - **Scope implemented:** `packages/testing` fixtures, three new spec files in `apps/api`, one new architecture test file, manifests, the lockfile and documentation. Nothing else changed (inventory below).
 
 ## 1. Architecture gate
@@ -98,3 +99,17 @@ The drift checks that are type-level (audit categories, principal keys, error-co
 ## 7. Open obligations (none closed)
 
 OBL-AUD-1, OBL-SEC-1, Production Security Log retention, FU-1, FU-2, FU-4, F2 and CI (S0-10) stay open. The S0-06 and S0-07 limitations stay in force. PR #15 is untouched.
+
+## 8. Remediation of Codex finding 4749787534 (corrected; independent re-review pending)
+
+**Finding.** In `packages/testing/src/scenarios.ts` the success outcome was one module-level object reused by all 18 successful scenarios and by every call of `buildScenarios()`. Mutating the outcome of one scenario changed every other success and every later build, which contradicts the determinism and no-shared-state rule of specification 7 (1, 8).
+
+**Fix.** `success` is now a function that returns a new object on each call, so every scenario owns its outcome. Scenario ids, requests, outcome classes, error codes, audit categories, prerequisites and the public surface are unchanged. The error outcomes were already created per scenario.
+
+**New tests** (in `fixtures-structure.spec.ts`, nine in the new suite `S0-08 mutation isolation`; no existing test was edited or weakened): no object or array reachable from any scenario is shared with another scenario of the same build; none is shared between two builds, for the scenarios and for the entity fixtures; none is shared between the entity fixtures of one build; successful and error outcomes are distinct objects; mutating a success, an error outcome, a request, an audit list, a given list or a nested link affects no other scenario, fixture or fresh build and restores cleanly; repeated builds are deeply equal and the 46 outcomes (18 successes and the 28 error codes checked by id) are unchanged. With only the fix reverted, 7 tests fail (the original defect is detected); with the fix, all pass.
+
+**Shared-reference audit (read-only).** Request objects, audit arrays, given-entity arrays, nested `uut` references and the ordered pair of LA-12 are created inside the builders on every call and are not shared (verified by the identity walk above). Entity fixtures and their nested links are created per call; the same link appears as separate objects in `link.A1` and in the case fixtures. **One remaining observation outside the authorized files:** the module-level exports `ENTITY_IDS`, `ENTITY_REFS` and `MISSING_ENTITY_REFS` in `entities.ts` are shared objects that are only read-only by their TypeScript types; a consumer that casts them could mutate them for every importer. They hold strings only and no builder returns them as nested data. They were not changed because `entities.ts` is outside this authorization; freezing them would be a candidate for a separate scope decision.
+
+**Re-verification** (actual results, recorded in the pull request for the remediated HEAD): the 23 mutation checks of section 4 were run again and all 23 were detected, with the source restored byte for byte. The D9 sequence, the fresh clone with a frozen lockfile and the production-output inspection were run again on the remediated HEAD; counts are in the pull request report.
+
+**Status:** corrected pending independent re-review. It is not independently resolved.
