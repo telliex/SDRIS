@@ -21,6 +21,7 @@ import {
 } from './golden-adapter.fixtures';
 import {
   catalogueDrift,
+  setupDrift,
   compareRace,
   compareScenario,
   compareL3,
@@ -51,6 +52,11 @@ import {
   projectAuditRows,
   projectOutcome,
 } from './golden-projection.fixtures';
+import {
+  WPC1_CORRELATION,
+  WPC1_EXPECTATIONS,
+  WPC1_SCENARIO_IDS,
+} from './golden-expectations.fixtures';
 import type { SeedFixtures } from './golden-seed.fixtures';
 
 /**
@@ -1259,5 +1265,195 @@ describe('S0-09 WP-B drift controls against the S0-08 scenarios', () => {
         /RU-01: an ordinary scenario needs a non-empty steps array/,
       ),
     );
+  });
+});
+
+// ---- WP-C1: setup drift and the authored expectations ---------------------------------------------------------------
+
+describe('S0-09 WP-C1 setup drift control', () => {
+  const scenarios = buildScenarios();
+  /** Stand-in setups: each scenario's declared givenEntities, plus the authorized marker for LA-11. */
+  const standIn = (): { id: string; setup: string[] }[] =>
+    scenarios.map((s) => ({
+      id: s.id,
+      setup: [
+        ...s.givenEntities,
+        ...(s.requires === 'version_at_maximum' ? ['case_version_max'] : []),
+      ],
+    }));
+  const replace = (id: string, setup: unknown) =>
+    standIn().map((e) => (e.id === id ? { id, setup: setup as string[] } : e));
+  const errors = (list: { id: string; setup: string[] }[]): string[] => setupDrift(list, scenarios);
+  const has = (list: { id: string; setup: string[] }[], pattern: RegExp): boolean =>
+    errors(list).some((e) => pattern.test(e));
+
+  it('the declared setups of all 46 scenarios have no drift (LA-11 with its marker)', () => {
+    assert.deepEqual(errors(standIn()), []);
+    assert.deepEqual(standIn().find((e) => e.id === 'LA-11')!.setup, [
+      'case.A',
+      'attempt.A1',
+      'case_version_max',
+    ]);
+  });
+
+  it('a missing reference is detected', () => {
+    assert.ok(has(replace('LA-01', ['case.A']), /LA-01: missing setup reference attempt.A1/));
+    assert.ok(has(replace('GU-01', []), /GU-01: missing setup reference uut.A/));
+  });
+
+  it('an extra, misspelled or unknown reference is detected', () => {
+    assert.ok(
+      has(
+        replace('RU-01', ['uut.A']),
+        /RU-01: setup reference uut.A is not in the S0-08 givenEntities/,
+      ),
+    );
+    assert.ok(has(replace('GU-01', ['uut.A', 'uut.B']), /GU-01: setup reference uut.B is not/));
+    assert.ok(has(replace('GU-01', ['uut.a']), /GU-01: setup reference uut.a is not/));
+    assert.ok(
+      has(replace('GU-01', ['uut.A', 'missing.uut']), /GU-01: setup reference missing.uut is not/),
+    );
+  });
+
+  it('a duplicate reference is detected', () => {
+    assert.ok(has(replace('GU-01', ['uut.A', 'uut.A']), /GU-01: duplicate setup reference uut.A/));
+    assert.ok(
+      has(
+        replace('LA-11', ['case.A', 'attempt.A1', 'case_version_max', 'case_version_max']),
+        /LA-11: duplicate setup reference case_version_max/,
+      ),
+    );
+  });
+
+  it('a special marker is accepted only where S0-08 requires it, and is required there', () => {
+    assert.ok(
+      has(
+        replace('GU-01', ['uut.A', 'case_version_max']),
+        /GU-01: unauthorized setup marker case_version_max/,
+      ),
+    );
+    assert.ok(
+      has(
+        replace('LA-01', ['case.A', 'attempt.A1', 'case_version_max']),
+        /LA-01: unauthorized setup marker/,
+      ),
+    );
+    assert.ok(
+      has(
+        replace('LA-11', ['case.A', 'attempt.A1']),
+        /LA-11: missing required setup marker case_version_max/,
+      ),
+    );
+    // a marker is not an entity reference: renaming it does not smuggle an addition in
+    assert.ok(
+      has(
+        replace('LA-11', ['case.A', 'attempt.A1', 'case_version_maximum']),
+        /LA-11: setup reference case_version_maximum is not/,
+      ),
+    );
+  });
+
+  it('a malformed setup is detected, and order does not matter', () => {
+    assert.ok(has(replace('GU-01', 'uut.A'), /GU-01: setup must be an array of text references/));
+    assert.ok(has(replace('GU-01', [1]), /GU-01: setup must be an array/));
+    assert.deepEqual(
+      errors(
+        replace('LA-02', [...scenarios.find((s) => s.id === 'LA-02')!.givenEntities].reverse()),
+      ),
+      [],
+    );
+  });
+
+  it('seeding closure is not an authored requirement: A1 alone does not need uut.A in the setup', () => {
+    // GA-01 declares only `attempt.A1`; the seeding helper adds the UUT parent, so authoring `uut.A` would be an addition.
+    assert.deepEqual(scenarios.find((s) => s.id === 'GA-01')!.givenEntities, ['attempt.A1']);
+    assert.deepEqual(errors(replace('GA-01', ['attempt.A1'])), []);
+    assert.ok(
+      has(replace('GA-01', ['attempt.A1', 'uut.A']), /GA-01: setup reference uut.A is not/),
+    );
+  });
+});
+
+describe('S0-09 WP-C1 authored expectations (database-free checks)', () => {
+  const scenarios = buildScenarios();
+  const others = scenarios
+    .map((s) => s.id)
+    .filter((id) => !(WPC1_SCENARIO_IDS as readonly string[]).includes(id));
+
+  it('are exactly the six selected scenarios, with no setup drift', () => {
+    assert.deepEqual(
+      WPC1_EXPECTATIONS.map((e) => e.id),
+      [...WPC1_SCENARIO_IDS],
+    );
+    assert.deepEqual(setupDrift(WPC1_EXPECTATIONS, scenarios), []);
+  });
+
+  it('agree with the S0-08 declarations: the only catalogue drift is the 40 scenarios not selected yet', () => {
+    assert.equal(others.length, 40);
+    assert.deepEqual(
+      catalogueDrift(WPC1_EXPECTATIONS, scenarios).sort(),
+      others.map((id) => `${id}: no expectation`).sort(),
+    );
+  });
+
+  it('are authored in the order rules, with every audit column and the scripted ids and clock', () => {
+    for (const e of WPC1_EXPECTATIONS) {
+      const correlation = WPC1_CORRELATION[e.id as keyof typeof WPC1_CORRELATION];
+      assert.match(correlation, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      assert.deepEqual(linkOrderViolations(e.persisted.links), [], e.id);
+      assert.equal(e.persisted.linkCount, e.persisted.links.length, e.id);
+      for (const step of e.steps) {
+        assert.deepEqual(auditOrderViolations(step.audit), [], e.id);
+        for (const row of step.audit) {
+          assert.equal(Object.keys(row).length, 12, `${e.id}: 12 properties carry the 14 columns`);
+          assert.equal(row.correlationId, correlation, e.id);
+          assert.equal(row.causationId, null, e.id);
+          assert.equal(row.source, 'test', e.id);
+          assert.equal(row.schemaVersion, 1, e.id);
+          // the scripted audit id is one of the scripted ids, and the audit time is a scripted clock reading
+          assert.ok(e.script.ids.includes(row.auditId), `${e.id}: audit id is scripted`);
+          assert.ok(e.script.clock.includes(row.occurredAt), `${e.id}: occurredAt is scripted`);
+        }
+      }
+      assert.equal(
+        e.persisted.auditTotal,
+        e.steps.reduce((n, s) => n + s.audit.length, 0),
+        e.id,
+      );
+    }
+  });
+
+  it('read expectations equal the S0-08 entity DTO fixtures they name', () => {
+    const fixtures = buildEntityFixtures();
+    const gu01 = WPC1_EXPECTATIONS.find((e) => e.id === 'GU-01')!;
+    assert.deepEqual(gu01.steps[0]!.payload, fixtures['uut.A']);
+    const la01 = WPC1_EXPECTATIONS.find((e) => e.id === 'LA-01')!;
+    const link = fixtures['case.A.after_A1'].links[0]!;
+    assert.deepEqual((la01.steps[0]!.payload as { link: unknown }).link, link);
+    assert.deepEqual(la01.persisted.links, [
+      {
+        caseId: link.caseId,
+        attemptId: link.attemptId,
+        uutId: link.uut.id,
+        role: link.role,
+        linkedAt: link.linkedAt,
+      },
+    ]);
+    assert.deepEqual(la01.persisted.caseVersions, {
+      [fixtures['case.A.after_A1'].id]: fixtures['case.A.after_A1'].version,
+    });
+  });
+
+  it('a perturbed expectation no longer agrees with S0-08 (the drift controls reach the real catalogue)', () => {
+    const drifted = WPC1_EXPECTATIONS.map((e) =>
+      e.id === 'LA-01'
+        ? { ...e, setup: ['case.A'] }
+        : e.id === 'OC-01'
+          ? { ...e, setup: [...e.setup, 'uut.B'] }
+          : e,
+    );
+    const found = setupDrift(drifted, scenarios);
+    assert.ok(found.some((x) => /LA-01: missing setup reference attempt.A1/.test(x)));
+    assert.ok(found.some((x) => /OC-01: setup reference uut.B is not/.test(x)));
   });
 });

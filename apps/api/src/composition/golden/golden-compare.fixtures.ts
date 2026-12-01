@@ -280,6 +280,8 @@ export function compareRace(expected: LinkRaceExpectation, observed: ObservedRac
 export interface DeclaredScenario {
   readonly id: string;
   readonly operation: string;
+  /** The S0-08 `givenEntities`: the symbolic references of the entities the scenario starts from. */
+  readonly givenEntities: readonly string[];
   readonly outcome:
     { readonly kind: 'success' } | { readonly kind: 'error'; readonly code: string };
   readonly audit: readonly string[];
@@ -457,4 +459,73 @@ function raceDrift(e: CatalogueEntry, s: DeclaredScenario, errors: string[]): vo
       );
     }
   }
+}
+
+/**
+ * The special setup markers a golden file may author besides S0-08 entity references, each tied to the S0-08
+ * `requires` prerequisite that authorizes it. `case_version_max` is the test-only SQL step of LA-11
+ * (`version_at_maximum`). A marker is not an entity reference and is never seeded as one; any other name that is not
+ * a declared entity reference is an unauthorized addition.
+ */
+export const AUTHORIZED_SETUP_MARKERS: Readonly<Record<string, string>> = Object.freeze({
+  case_version_max: 'version_at_maximum',
+});
+
+export interface SetupEntry {
+  readonly id: string;
+  readonly setup: readonly string[];
+}
+
+/**
+ * Drift between each authored `setup` and the S0-08 `givenEntities` (specification 5). The authored list is what the
+ * scenario asks for; the foreign-key parents that the seeding helper adds (the UUT of an attempt, the attempts of a
+ * linked case) are closure performed by the helper and are neither authored here nor required here. Reported: a
+ * missing reference, an extra reference (including a misspelled one), a duplicate, an authorized marker on a scenario
+ * that does not `require` it, and a required marker that is missing. An id with no S0-08 scenario is left to
+ * `catalogueDrift`.
+ */
+export function setupDrift(
+  entries: readonly SetupEntry[],
+  scenarios: readonly DeclaredScenario[],
+): string[] {
+  const errors: string[] = [];
+  const declared = new Map(scenarios.map((s) => [s.id, s]));
+  for (const entry of entries) {
+    const s = declared.get(entry.id);
+    if (s === undefined) continue;
+    const setup: unknown = entry.setup;
+    if (!Array.isArray(setup) || setup.some((item) => typeof item !== 'string')) {
+      errors.push(`${entry.id}: setup must be an array of text references`);
+      continue;
+    }
+    const list = setup as readonly string[];
+    const counts = new Map<string, number>();
+    for (const item of list) counts.set(item, (counts.get(item) ?? 0) + 1);
+    for (const [item, n] of counts) {
+      if (n > 1) errors.push(`${entry.id}: duplicate setup reference ${item}`);
+    }
+    const isMarker = (item: string): boolean => Object.hasOwn(AUTHORIZED_SETUP_MARKERS, item);
+    const references = [...counts.keys()].filter((item) => !isMarker(item));
+    const given = new Set(s.givenEntities);
+    for (const reference of given) {
+      if (!references.includes(reference))
+        errors.push(`${entry.id}: missing setup reference ${reference}`);
+    }
+    for (const reference of references) {
+      if (!given.has(reference)) {
+        errors.push(`${entry.id}: setup reference ${reference} is not in the S0-08 givenEntities`);
+      }
+    }
+    for (const marker of [...counts.keys()].filter(isMarker)) {
+      if (AUTHORIZED_SETUP_MARKERS[marker] !== s.requires) {
+        errors.push(`${entry.id}: unauthorized setup marker ${marker}`);
+      }
+    }
+    for (const [marker, requires] of Object.entries(AUTHORIZED_SETUP_MARKERS)) {
+      if (s.requires === requires && !counts.has(marker)) {
+        errors.push(`${entry.id}: missing required setup marker ${marker}`);
+      }
+    }
+  }
+  return errors;
 }
