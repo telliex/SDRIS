@@ -711,12 +711,192 @@ export const WPC2B1_EXPECTATIONS: readonly GoldenExpectation[] = [
   ),
 ];
 
+// ---- WP-C2b-2: the remaining link scenarios (new links, idempotence, version conflicts, invalid versions) ------------------
+//
+// Nine more Tier-D scenarios. The `invalid_expected_version` details are authored from `validateExpectedVersion`:
+// `{ reason, minimum, maximum, actualType }` and nothing else, and the raw input is never echoed. The conflict details
+// are `{ expectedVersion, actualVersion }`, the service-level shape (the repository shape of LA-12 has no
+// `actualVersion`). Both are confirmed or refuted by the run.
+
+export const WPC2B2_SCENARIO_IDS = [
+  'LA-02',
+  'LA-03',
+  'LA-04',
+  'LA-05',
+  'LA-07a',
+  'LA-07b',
+  'LA-07c',
+  'LA-07d',
+  'LA-07e',
+] as const;
+
+export const WPC2B2_CORRELATION: Readonly<Record<(typeof WPC2B2_SCENARIO_IDS)[number], string>> = {
+  'LA-02': '0190a5b2-0000-4000-8000-000000000021',
+  'LA-03': '0190a5b2-0000-4000-8000-000000000022',
+  'LA-04': '0190a5b2-0000-4000-8000-000000000023',
+  'LA-05': '0190a5b2-0000-4000-8000-000000000024',
+  'LA-07a': '0190a5b2-0000-4000-8000-000000000025',
+  'LA-07b': '0190a5b2-0000-4000-8000-000000000026',
+  'LA-07c': '0190a5b2-0000-4000-8000-000000000027',
+  'LA-07d': '0190a5b2-0000-4000-8000-000000000028',
+  'LA-07e': '0190a5b2-0000-4000-8000-000000000029',
+};
+
+const LINK_A1 = {
+  caseId: CASE_A,
+  attemptId: ATTEMPT_A1,
+  uutId: UUT_A,
+  role: 'INITIAL_FAILURE',
+  linkedAt: T30,
+} as const;
+const LINK_A2 = {
+  caseId: CASE_A,
+  attemptId: ATTEMPT_A2,
+  uutId: UUT_A,
+  role: 'RETEST',
+  linkedAt: T31,
+} as const;
+const LINK_A2_DTO = {
+  caseId: CASE_A,
+  attemptId: ATTEMPT_A2,
+  uut: { entityType: 'UUT', id: UUT_A },
+  role: 'RETEST',
+  linkedAt: T31,
+} as const;
+/** The state `case.A.linked` seeds: one UUT, two attempts, the case at version 3 with both links. */
+const LINKED_STATE = {
+  uutCount: 1,
+  attemptCount: 2,
+  caseCount: 1,
+  linkCount: 2,
+  caseVersions: { [CASE_A]: 3 },
+  links: [LINK_A1, LINK_A2],
+  auditTotal: 0,
+} as const;
+
+/** A version the service refuses after reading the clock and before any write: no id, one reading, nothing written. */
+const invalidVersion = (
+  id: (typeof WPC2B2_SCENARIO_IDS)[number],
+  reason: string,
+  actualType: string,
+): GoldenExpectation => ({
+  id,
+  setup: ['case.A', 'attempt.A1'],
+  script: { ids: [], clock: [T100] },
+  steps: [
+    {
+      outcome: { error: 'investigation.invalid_expected_version' },
+      payload: { reason, minimum: 1, maximum: 2147483647, actualType },
+      audit: [],
+      securityEvents: 0,
+    },
+  ],
+  persisted: CASE_AND_ATTEMPT,
+});
+
+export const WPC2B2_EXPECTATIONS: readonly GoldenExpectation[] = [
+  {
+    // A second attempt to a case at version 2: a new link, version 3. The clock reading (t31) is the new link's
+    // `linkedAt` and the audit time, so the final state is exactly the S0-08 `case.A.linked` state.
+    id: 'LA-02',
+    setup: ['case.A.after_A1', 'attempt.A1', 'attempt.A2'],
+    script: { ids: [AUDIT_1], clock: [T31] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: { version: 3, created: true, link: LINK_A2_DTO },
+        audit: [
+          {
+            auditId: AUDIT_1,
+            action: 'investigation.attempt_linked',
+            actor: { entityType: 'Actor', id: ENGINEER },
+            actorKind: 'HUMAN',
+            subject: { entityType: 'InvestigationCase', id: CASE_A },
+            caseId: CASE_A,
+            occurredAt: T31,
+            correlationId: WPC2B2_CORRELATION['LA-02'],
+            causationId: null,
+            source: 'test',
+            schemaVersion: 1,
+            details: {
+              attemptId: ATTEMPT_A2,
+              role: 'RETEST',
+              versionBefore: 2,
+              versionAfter: 3,
+            },
+          },
+        ],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...LINKED_STATE, auditTotal: 1 },
+  },
+  {
+    // The identical link at the current version: nothing is written and the version does not move. The clock is read
+    // (t100) but the result keeps the EXISTING link's `linkedAt` (t31), never the new reading.
+    id: 'LA-03',
+    setup: ['case.A.linked', 'attempt.A1', 'attempt.A2'],
+    script: { ids: [], clock: [T100] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: { version: 3, created: false, link: LINK_A2_DTO },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...LINKED_STATE },
+  },
+  {
+    // A new link with a version that is not the current one (7 against 1): a service concurrency conflict.
+    id: 'LA-04',
+    setup: ['case.A', 'attempt.A1'],
+    script: { ids: [], clock: [T100] },
+    steps: [
+      {
+        outcome: { error: 'investigation.concurrency_conflict' },
+        payload: { expectedVersion: 7, actualVersion: 1 },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: CASE_AND_ATTEMPT,
+  },
+  {
+    // The identical link, but the caller last saw version 1 and the case is at 3: the version comparison comes before
+    // idempotence, so this is a conflict and NOT a `created: false` success.
+    id: 'LA-05',
+    setup: ['case.A.linked', 'attempt.A1', 'attempt.A2'],
+    script: { ids: [], clock: [T100] },
+    steps: [
+      {
+        outcome: { error: 'investigation.concurrency_conflict' },
+        payload: { expectedVersion: 1, actualVersion: 3 },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...LINKED_STATE },
+  },
+  // `expectedVersion` omitted: `typeof undefined` is not a number.
+  invalidVersion('LA-07a', 'not_a_number', 'undefined'),
+  // The string '1' is not coerced.
+  invalidVersion('LA-07b', 'not_a_number', 'string'),
+  // 1.5 is a number but not a safe integer.
+  invalidVersion('LA-07c', 'not_a_safe_integer', 'number'),
+  // 0 is below the range 1..2147483647.
+  invalidVersion('LA-07d', 'out_of_range', 'number'),
+  // 2147483648 is above the range.
+  invalidVersion('LA-07e', 'out_of_range', 'number'),
+];
+
 // ---- everything authored so far ---------------------------------------------------------------------------------------
 
 export const GOLDEN_EXPECTATIONS: readonly GoldenExpectation[] = [
   ...WPC1_EXPECTATIONS,
   ...WPC2A_EXPECTATIONS,
   ...WPC2B1_EXPECTATIONS,
+  ...WPC2B2_EXPECTATIONS,
 ];
 
 /** The correlation id each scenario's request carries, and that the audit row must echo. */
@@ -724,4 +904,5 @@ export const GOLDEN_CORRELATION: Readonly<Record<string, string>> = {
   ...WPC1_CORRELATION,
   ...WPC2A_CORRELATION,
   ...WPC2B1_CORRELATION,
+  ...WPC2B2_CORRELATION,
 };

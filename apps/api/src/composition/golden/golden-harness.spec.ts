@@ -58,6 +58,7 @@ import {
   WPC1_SCENARIO_IDS,
   WPC2A_SCENARIO_IDS,
   WPC2B1_SCENARIO_IDS,
+  WPC2B2_SCENARIO_IDS,
 } from './golden-expectations.fixtures';
 import type { SeedFixtures } from './golden-seed.fixtures';
 
@@ -1382,23 +1383,25 @@ describe('S0-09 WP-C1 and WP-C2a authored expectations (database-free checks)', 
     ...WPC1_SCENARIO_IDS,
     ...WPC2A_SCENARIO_IDS,
     ...WPC2B1_SCENARIO_IDS,
+    ...WPC2B2_SCENARIO_IDS,
   ] as readonly string[];
   const others = scenarios.map((s) => s.id).filter((id) => !selected.includes(id));
   const byId = (id: string) => GOLDEN_EXPECTATIONS.find((e) => e.id === id)!;
 
-  it('are exactly the 32 selected scenarios, none duplicated and none a Tier C, V or race scenario', () => {
+  it('are exactly the 41 selected scenarios, none duplicated and none a Tier C, V or race scenario', () => {
     assert.deepEqual(
       GOLDEN_EXPECTATIONS.map((e) => e.id),
       [...selected],
     );
-    assert.equal(new Set(selected).size, 32);
+    assert.equal(new Set(selected).size, 41);
     for (const id of selected)
       assert.equal(scenarios.find((s) => s.id === id)!.requires, undefined, id);
     assert.deepEqual(setupDrift(GOLDEN_EXPECTATIONS, scenarios), []);
   });
 
-  it('agree with the S0-08 declarations: the only catalogue drift is the 14 scenarios not selected yet', () => {
-    assert.equal(others.length, 14);
+  it('agree with the S0-08 declarations: the only catalogue drift is the 5 scenarios not selected yet', () => {
+    assert.equal(others.length, 5);
+    assert.deepEqual(others.sort(), ['LA-11', 'LA-12', 'OC-04', 'RA-08', 'RU-07']);
     assert.deepEqual(
       catalogueDrift(GOLDEN_EXPECTATIONS, scenarios).sort(),
       others.map((id) => `${id}: no expectation`).sort(),
@@ -1636,5 +1639,134 @@ describe('S0-09 WP-C1 and WP-C2a authored expectations (database-free checks)', 
         steps: [{ ...gc03.steps[0]!, payload: missing as never }],
       }).mismatches.some((m) => /links\[1\]/.test(m.path)),
     );
+  });
+
+  it('the WP-C2b-2 requests are the S0-08 inputs the expectations were authored against', () => {
+    const scenario = (id: string) => scenarios.find((s) => s.id === id)!;
+    const request = (id: string) => scenario(id).request as unknown as Record<string, unknown>;
+    assert.deepEqual(scenario('LA-02').givenEntities, [
+      'case.A.after_A1',
+      'attempt.A1',
+      'attempt.A2',
+    ]);
+    assert.equal(request('LA-02')['expectedVersion'], 2);
+    assert.equal(request('LA-02')['role'], 'RETEST');
+    assert.equal(request('LA-03')['expectedVersion'], 3);
+    assert.equal(request('LA-04')['expectedVersion'], 7);
+    assert.equal(request('LA-05')['expectedVersion'], 1);
+    assert.equal(request('LA-05')['attemptId'], ENTITY_IDS['attempt.A2']);
+    // the invalid-by-type inputs: omitted (not undefined, not null) and a string
+    assert.equal('expectedVersion' in request('LA-07a'), false, 'omitted, not present');
+    assert.equal(request('LA-07b')['expectedVersion'], '1');
+    assert.equal(request('LA-07c')['expectedVersion'], 1.5);
+    assert.equal(request('LA-07d')['expectedVersion'], 0);
+    assert.equal(request('LA-07e')['expectedVersion'], 2147483648);
+    assert.deepEqual(
+      scenarios
+        .filter((s) => (s as { inputKind?: string }).inputKind === 'invalid_by_type')
+        .map((s) => s.id),
+      ['LA-07a', 'LA-07b'],
+    );
+  });
+
+  it('LA-02 ends in the S0-08 case.A.linked state, and its audit row is the second link', () => {
+    const fixtures = buildEntityFixtures();
+    const la02 = byId('LA-02');
+    const linked = fixtures['case.A.linked'];
+    assert.equal(la02.persisted.caseVersions[linked.id], linked.version);
+    assert.deepEqual(
+      la02.persisted.links.map((l) => [l.attemptId, l.role, l.linkedAt]),
+      linked.links.map((l) => [l.attemptId, l.role, l.linkedAt]),
+    );
+    assert.deepEqual(
+      (la02.steps[0]!.payload as unknown as { link: unknown }).link,
+      linked.links[1],
+    );
+    assert.deepEqual(la02.steps[0]!.audit[0]!.details, {
+      attemptId: linked.links[1]!.attemptId,
+      role: 'RETEST',
+      versionBefore: 2,
+      versionAfter: 3,
+    });
+    assert.equal(la02.steps[0]!.audit[0]!.occurredAt, la02.script.clock[0]);
+  });
+
+  it('LA-03 reports the existing link, not the new clock reading, and writes nothing', () => {
+    const fixtures = buildEntityFixtures();
+    const la03 = byId('LA-03');
+    const payload = la03.steps[0]!.payload as unknown as {
+      created: boolean;
+      version: number;
+      link: { linkedAt: string };
+    };
+    assert.equal(payload.created, false);
+    assert.equal(payload.version, 3);
+    assert.equal(payload.link.linkedAt, fixtures['link.A2'].linkedAt);
+    assert.notEqual(
+      payload.link.linkedAt,
+      la03.script.clock[0],
+      'the clock reading is consumed but not stored',
+    );
+    assert.deepEqual(la03.steps[0]!.audit, []);
+    assert.equal(la03.persisted.auditTotal, 0);
+    assert.equal(la03.persisted.caseVersions[fixtures['case.A.linked'].id], 3);
+  });
+
+  it('LA-04 and LA-05 are service conflicts naming both versions, and LA-05 is not an idempotent success', () => {
+    assert.deepEqual(byId('LA-04').steps[0]!.payload, { expectedVersion: 7, actualVersion: 1 });
+    assert.deepEqual(byId('LA-05').steps[0]!.payload, { expectedVersion: 1, actualVersion: 3 });
+    assert.deepEqual(byId('LA-05').steps[0]!.outcome, {
+      error: 'investigation.concurrency_conflict',
+    });
+    // The control: if the service treated LA-05 as an idempotent duplicate, the comparison must fail on L1 and L2.
+    const la05 = byId('LA-05');
+    const idempotent: ObservedScenario = {
+      consumption: la05.script,
+      steps: [
+        {
+          outcome: 'success',
+          payload: { version: 3, created: false, link: { attemptId: 'x' } },
+          audit: [],
+        },
+      ],
+      persisted: la05.persisted,
+    };
+    const layers = new Set(compareScenario(la05, idempotent).mismatches.map((m) => m.layer));
+    assert.ok(layers.has('L1') && layers.has('L2'), [...layers].join(','));
+    // and a conflict that names the wrong versions fails on L2
+    const wrongVersions: ObservedScenario = {
+      consumption: la05.script,
+      steps: [{ ...la05.steps[0]!, payload: { expectedVersion: 1, actualVersion: 2 } }],
+      persisted: la05.persisted,
+    };
+    assert.ok(
+      compareScenario(la05, wrongVersions).mismatches.some((m) => /actualVersion/.test(m.path)),
+    );
+  });
+
+  it('the invalid expectedVersion details are exactly reason, minimum, maximum and actualType', () => {
+    const expected = {
+      'LA-07a': ['not_a_number', 'undefined'],
+      'LA-07b': ['not_a_number', 'string'],
+      'LA-07c': ['not_a_safe_integer', 'number'],
+      'LA-07d': ['out_of_range', 'number'],
+      'LA-07e': ['out_of_range', 'number'],
+    } as const;
+    for (const [id, [reason, actualType]] of Object.entries(expected)) {
+      const step = byId(id).steps[0]!;
+      assert.deepEqual(step.outcome, { error: 'investigation.invalid_expected_version' }, id);
+      assert.deepEqual(step.payload, { reason, minimum: 1, maximum: 2147483647, actualType }, id);
+      assert.deepEqual(
+        Object.keys(step.payload as object).sort(),
+        ['actualType', 'maximum', 'minimum', 'reason'],
+        id,
+      );
+      assert.deepEqual([byId(id).script.ids.length, byId(id).script.clock.length], [0, 1], id);
+      assert.deepEqual(step.audit, [], id);
+      assert.deepEqual(byId(id).persisted.caseVersions, { [ENTITY_IDS['case.A']]: 1 }, id);
+    }
+    // the raw input is never echoed: no authored payload carries the value that was rejected
+    assert.ok(!JSON.stringify(byId('LA-07b').steps[0]!.payload).includes('"1"'));
+    assert.ok(!JSON.stringify(byId('LA-07e').steps[0]!.payload).includes('2147483648'));
   });
 });
