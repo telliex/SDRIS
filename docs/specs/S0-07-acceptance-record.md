@@ -1,6 +1,6 @@
-# S0-07 — Acceptance Record (DRAFT for Engineering Owner review)
+# S0-07 — Acceptance Record
 
-**Status: DRAFT. S0-07 is NOT accepted and NOT closed. Independent review (Codex) is pending. Engineering Owner sign-off is blank (section 11).** Nothing here is production readiness, an HTTP claim, or evidence of runtime validation or wire conformance.
+**Status: ACCEPTED WITH CONDITIONS by the Engineering Owner (2026-11-30, section 11), for the approved Option 1 (TypeScript exchange contracts) scope. S0-07 Implementation and Integration is CLOSED effective on the successful merge of PR #18 and the verification of that merge; this record is part of the merged change and is not edited afterwards.** Nothing here is production readiness, an HTTP claim, deployment, production authentication or audit activation, or evidence of runtime validation or wire conformance.
 
 - **Execution baseline:** `41cffaebc6338390bff446364ca8e3ea37dc9190` (PR #17 merge), approved by the Owner on 2026-11-30 (register, section 7).
 - **Tested implementation SHA:** `a628de8f855d000e26350e2e932442f37d243ad5` (branch `feat/s0-07-api-contracts`), after the P2 remediation (section 7a). Everything in sections 4 to 7a was run at this SHA; the commit after it changes documentation only (this record), checked by diff. The earlier tested SHA was `2d20d2bc45666600cfde0f0c0a4462e75196f49d` (Codex reviewed head `c200a042…` and found two P2 findings); the remediation changed only two test files.
@@ -98,7 +98,7 @@ All 14 were detected (they were re-run after the remediation together with the 1
 
 ## 7. Independent review
 
-Codex reviewed head `c200a042…` and reported two P2 findings (section 7a). Codex independent re-review of both findings at the remediated head: **pending.** Claude Code's own tests do not satisfy G2-07.
+Codex reviewed head `c200a042…` and reported two P2 findings (section 7a). After the remediation, Codex independently re-reviewed PR #18 at head `2fc849e128` and reported **no new findings and no unresolved findings** ("Didn't find any major issues"; review state: no findings, none unresolved). **Findings disposition:** P2-1 and P2-2 are REMEDIATED at `a628de8` and accepted by the Engineering Owner; the two inline review comments of `c200a04` remain visible on the PR as history. Claude Code's own tests do not satisfy G2-07; the independent evidence is Codex's.
 
 ## 7a. Codex review of PR #18 and the P2 remediation
 
@@ -146,8 +146,31 @@ OBL-AUD-1 OPEN; OBL-SEC-1 OPEN; Production Security Log retention OUTSTANDING; F
 
 No HTTP controller, `main.ts` wiring, OpenAPI, JSON Schema, runtime validator, serializer or mapper, real authentication, identity change, migration, checker change, deployment or audit activation was done. No merge was performed.
 
-## 11. Sign-off
+## 11. Owner acceptance and sign-off
 
-Closure decision: ☐ ACCEPTED ☐ ACCEPTED WITH CONDITIONS ☐ NOT ACCEPTED
+**Engineering Owner decision (2026-11-30), "SDRIS S0-07 — Formal Acceptance & Conditional Merge Authorization", quoted in the parts that grant acceptance:**
 
-Engineering Owner: ______________________ Date: ____________ (pending; not signed)
+> 我以 SDRIS Engineering Owner 身分，正式接受 S0-07 API Contract Packaging 的實作成果與驗證證據，核准範圍僅限已核准的 **Option 1 — TypeScript Exchange Contracts**。
+>
+> I accept the documented D9, PostgreSQL, fresh-clone and mutation-test evidence, including the 31 detected mutations, subject to the limitations recorded below.
+>
+> The Engineering Owner accepts the P2 remediation and the resulting verification evidence.
+>
+> No HTTP implementation or production activation is accepted or claimed.
+>
+> Only after successful merge verification may S0-07 Implementation and Integration be recorded as **ACCEPTED WITH CONDITIONS / CLOSED**. This does not establish production readiness and does not authorize deployment, production authentication, audit activation or the start of S0-08.
+
+| Item                           | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Approved execution baseline    | `41cffaebc6338390bff446364ca8e3ea37dc9190`                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Accepted tested implementation | `a628de8f855d000e26350e2e932442f37d243ad5`                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Reviewed PR head               | `2fc849e128f2677e0878443fc283b76194fbe453`; every later commit changes documentation only (this record, the register and the specification status line)                                                                                                                                                                                                                                                                                                           |
+| Accepted scope                 | seven Investigation request and response contracts; 37 public type exports; the 15 published error codes and the approved details allowlist; both `concurrency_conflict` variants; the transport-independent envelope; serialization and compatibility documentation; the contract drift and conformance tests; the public type surface verification through the existing analysis mechanism; the `@sdris/contracts` workspace dependency and its lockfile change |
+| Accepted limitations           | types are not runtime validation or wire-conformance evidence; no production serializer, mapper or HTTP binding exists; the repository-origin `concurrency_conflict` variant has type-level verification only; `@sdris/contracts` is pinned by a dedicated test and is not in the checker's own surface list; no CI exists (S0-10); the S0-06 security and operational limitations apply                                                                          |
+| Open obligations (none closed) | OBL-AUD-1, OBL-SEC-1, Production Security Log retention, FU-1, FU-2, FU-4, F2                                                                                                                                                                                                                                                                                                                                                                                     |
+
+Closure decision: ☐ ACCEPTED ☑ ACCEPTED WITH CONDITIONS ☐ NOT ACCEPTED
+
+S0-07 Implementation and Integration: **CLOSED effective on the successful merge of PR #18 and its verification** (reported separately; not edited into this record). PR #15 stays untouched.
+
+Engineering Owner: by explicit instruction in the project conversation. Date: 2026-11-30. Recorded in: this sign-off and the Owner Decision Register (section 8).

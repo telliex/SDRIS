@@ -1,6 +1,6 @@
 # S0-07 — API Contract Packaging: Scope Specification
 
-**Status: SCOPE APPROVED by the Engineering Owner (2026-11-29). IMPLEMENTATION NOT AUTHORIZED.** This document specifies the approved scope and the proposed implementation; it creates no code. The approval and every decision are recorded in [S0-07-owner-decision-register.md](S0-07-owner-decision-register.md).
+**Status: SCOPE APPROVED (2026-11-29); implementation authorized and accepted with conditions (2026-11-30, see the register sections 7 and 8; closed effective on the verified merge of PR #18).** This document specifies the approved scope and the proposed implementation; it creates no code. The approval and every decision are recorded in [S0-07-owner-decision-register.md](S0-07-owner-decision-register.md).
 
 - **Candidate execution baseline:** `5942bb7e0f9a64430949663fd1104b585f79e29e` (PR #16 merge), verified equal to remote `main` on the day of writing. It becomes an execution baseline only when the Owner approves it separately.
 - **Roles (proposed for the separate execution decision):** Claude Code (executor), Codex (independent reviewer), Engineering Owner (final acceptance).
