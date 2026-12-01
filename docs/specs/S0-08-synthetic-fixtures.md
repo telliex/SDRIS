@@ -97,7 +97,7 @@ Read from `modules/investigation/src/application/investigation-service.ts` at th
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `registerUut`         | none if rejected before the transaction (access); otherwise the UUT id, then the audit id (the audit id is consumed even if the add then fails with `uut_already_exists`)                                                                                                         |
 | `registerTestAttempt` | none for access or stage errors, or when the UUT is missing; otherwise the attempt id, then the audit id                                                                                                                                                                          |
-| `openCase`            | none if the UUT is missing; otherwise the case id, then the audit id                                                                                                                                                                                                              |
+| `openCase`            | none if the call is rejected before the transaction (authentication, correlation or permission, so OC-03 consumes nothing even though its UUT exists) or if the UUT is missing; otherwise the case id, then the audit id                                                          |
 | `linkAttempt`         | none for access, role, not-found, `uut_mismatch`, `invalid_expected_version`, conflict or duplicate outcomes and for `version_exhausted`; on the new-link path one audit id, built before the save (so it is consumed even if the repository then answers `concurrency_conflict`) |
 | reads                 | none                                                                                                                                                                                                                                                                              |
 
@@ -119,62 +119,62 @@ Principals: E = `fixture-engineer`, R = `fixture-reader`, A = `fixture-automatio
 
 ### getUut, getTestAttempt, getCase
 
-| Id    | Principal | Given           | Request           | Outcome           | Audit |
-| ----- | --------- | --------------- | ----------------- | ----------------- | ----- |
-| GU-01 | E         | `uut.A`         | `uut.A`           | success           | none  |
-| GU-02 | E         | none            | `missing.uut`     | success (absent)  | none  |
-| GU-03 | R         | `uut.A`         | `uut.A`           | success           | none  |
-| GU-04 | none      | none            | `uut.A`           | `unauthenticated` | none  |
-| GA-01 | E         | `attempt.A1`    | `attempt.A1`      | success           | none  |
-| GA-02 | E         | none            | `missing.attempt` | success (absent)  | none  |
-| GC-01 | E         | `case.A`        | `case.A`          | success           | none  |
-| GC-02 | E         | none            | `missing.case`    | success (absent)  | none  |
-| GC-03 | R         | `case.A.linked` | `case.A`          | success           | none  |
+| Id    | Principal | Given                                                        | Request           | Outcome           | Audit |
+| ----- | --------- | ------------------------------------------------------------ | ----------------- | ----------------- | ----- |
+| GU-01 | E         | `uut.A`                                                      | `uut.A`           | success           | none  |
+| GU-02 | E         | none                                                         | `missing.uut`     | success (absent)  | none  |
+| GU-03 | R         | `uut.A`                                                      | `uut.A`           | success           | none  |
+| GU-04 | none      | none                                                         | `uut.A`           | `unauthenticated` | none  |
+| GA-01 | E         | `attempt.A1`                                                 | `attempt.A1`      | success           | none  |
+| GA-02 | E         | none                                                         | `missing.attempt` | success (absent)  | none  |
+| GC-01 | E         | `case.A`                                                     | `case.A`          | success           | none  |
+| GC-02 | E         | none                                                         | `missing.case`    | success (absent)  | none  |
+| GC-03 | R         | `case.A.linked` with its `uut.A`, `attempt.A1`, `attempt.A2` | `case.A`          | success           | none  |
 
 ### registerTestAttempt
 
-| Id    | Principal | Given                                           | Request                                   | Outcome                  | Audit                     | Requires       |
-| ----- | --------- | ----------------------------------------------- | ----------------------------------------- | ------------------------ | ------------------------- | -------------- |
-| RA-01 | E         | `uut.A`                                         | A, stage `IST`                            | success                  | `test_attempt_registered` |                |
-| RA-02 | E         | `uut.A`                                         | A, `SAT`, reference `SYNTH-RUN-0002`      | success                  | `test_attempt_registered` |                |
-| RA-03 | A         | `uut.A`                                         | A, `IST`                                  | success                  | `test_attempt_registered` |                |
-| RA-04 | E         | `uut.A`                                         | stage `FCT`                               | `invalid_test_stage`     | none                      |                |
-| RA-05 | E         | `uut.A`                                         | stage `ist` (the match is case-sensitive) | `invalid_test_stage`     | none                      |                |
-| RA-06 | E         | none                                            | `missing.uut`, `IST`                      | `uut_not_found`          | none                      |                |
-| RA-07 | R         | `uut.A`                                         | A, `IST`                                  | `permission_denied`      | none                      |                |
-| RA-08 | E         | an attempt with the colliding id already stored | A, `IST`                                  | `attempt_already_exists` | none                      | `id_collision` |
+| Id    | Principal | Given                                                       | Request                                   | Outcome                  | Audit                     | Requires       |
+| ----- | --------- | ----------------------------------------------------------- | ----------------------------------------- | ------------------------ | ------------------------- | -------------- |
+| RA-01 | E         | `uut.A`                                                     | A, stage `IST`                            | success                  | `test_attempt_registered` |                |
+| RA-02 | E         | `uut.A`                                                     | A, `SAT`, reference `SYNTH-RUN-0002`      | success                  | `test_attempt_registered` |                |
+| RA-03 | A         | `uut.A`                                                     | A, `IST`                                  | success                  | `test_attempt_registered` |                |
+| RA-04 | E         | `uut.A`                                                     | stage `FCT`                               | `invalid_test_stage`     | none                      |                |
+| RA-05 | E         | `uut.A`                                                     | stage `ist` (the match is case-sensitive) | `invalid_test_stage`     | none                      |                |
+| RA-06 | E         | none                                                        | `missing.uut`, `IST`                      | `uut_not_found`          | none                      |                |
+| RA-07 | R         | `uut.A`                                                     | A, `IST`                                  | `permission_denied`      | none                      |                |
+| RA-08 | E         | `uut.A` and an attempt with the colliding id already stored | A, `IST`                                  | `attempt_already_exists` | none                      | `id_collision` |
 
 ### openCase
 
-| Id    | Principal | Given                                       | Request           | Outcome               | Audit         | Requires       |
-| ----- | --------- | ------------------------------------------- | ----------------- | --------------------- | ------------- | -------------- |
-| OC-01 | E         | `uut.A`                                     | UUT ref A         | success               | `case_opened` |                |
-| OC-02 | E         | none                                        | ref `missing.uut` | `uut_not_found`       | none          |                |
-| OC-03 | A         | `uut.A`                                     | ref A             | `permission_denied`   | none          |                |
-| OC-04 | E         | a case with the colliding id already stored | ref A             | `case_already_exists` | none          | `id_collision` |
+| Id    | Principal | Given                                                   | Request           | Outcome               | Audit         | Requires       |
+| ----- | --------- | ------------------------------------------------------- | ----------------- | --------------------- | ------------- | -------------- |
+| OC-01 | E         | `uut.A`                                                 | UUT ref A         | success               | `case_opened` |                |
+| OC-02 | E         | none                                                    | ref `missing.uut` | `uut_not_found`       | none          |                |
+| OC-03 | A         | `uut.A`                                                 | ref A             | `permission_denied`   | none          |                |
+| OC-04 | E         | `uut.A` and a case with the colliding id already stored | ref A             | `case_already_exists` | none          | `id_collision` |
 
 ### linkAttempt
 
-| Id     | Principal | Given                                            | Request                                               | Outcome                                                            | Audit                | Requires             |
-| ------ | --------- | ------------------------------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------ | -------------------- | -------------------- |
-| LA-01  | E         | `case.A`, `attempt.A1`                           | `INITIAL_FAILURE`, expected 1                         | success                                                            | `attempt_linked`     |                      |
-| LA-02  | E         | `case.A` with link A1, `attempt.A2`              | `RETEST`, expected 2                                  | success                                                            | `attempt_linked`     |                      |
-| LA-03  | E         | `case.A.linked` (version 3)                      | the identical link `A2` `RETEST`, expected 3          | success (`created: false`)                                         | none                 |                      |
-| LA-04  | E         | `case.A` (version 1)                             | expected 7                                            | `concurrency_conflict` (service variant)                           | none                 |                      |
-| LA-05  | E         | `case.A.linked`                                  | the identical link, expected 1 (stale)                | `concurrency_conflict` (version takes precedence over idempotency) | none                 |                      |
-| LA-06  | E         | `case.A`, `attempt.A1`                           | role `ROOT_CAUSE`                                     | `invalid_link_role`                                                | none                 |                      |
-| LA-07a | E         | `case.A`, `attempt.A1`                           | `expectedVersion` omitted (**invalid by type**)       | `invalid_expected_version`                                         | none                 |                      |
-| LA-07b | E         | same                                             | `expectedVersion: '1'` (**invalid by type**)          | `invalid_expected_version`                                         | none                 |                      |
-| LA-07c | E         | same                                             | `1.5`                                                 | `invalid_expected_version`                                         | none                 |                      |
-| LA-07d | E         | same                                             | `0`                                                   | `invalid_expected_version`                                         | none                 |                      |
-| LA-07e | E         | same                                             | `2147483648`                                          | `invalid_expected_version`                                         | none                 |                      |
-| LA-08  | E         | `attempt.A1`                                     | `missing.case`                                        | `case_not_found`                                                   | none                 |                      |
-| LA-09  | E         | `case.A`                                         | `missing.attempt`                                     | `attempt_not_found`                                                | none                 |                      |
-| LA-10  | E         | `case.A`, `attempt.B1`                           | link B1 to a case of A                                | `uut_mismatch` (class `cross_uut`)                                 | none                 |                      |
-| LA-11  | E         | `case.A` set to version 2147483647, `attempt.A1` | a new link, expected 2147483647                       | `version_exhausted`                                                | none                 | `version_at_maximum` |
-| LA-12  | E         | `case.A`, two attempts                           | two concurrent new links at the same expected version | one success and one `concurrency_conflict` (repository variant)    | one `attempt_linked` | `concurrent_race`    |
-| LA-13  | R         | `case.A`, `attempt.A1`                           | valid link                                            | `permission_denied`                                                | none                 |                      |
-| LA-14  | none      | `case.A`, `attempt.A1`                           | valid link                                            | `unauthenticated`                                                  | none                 |                      |
+| Id     | Principal | Given                                                                                         | Request                                               | Outcome                                                            | Audit                | Requires             |
+| ------ | --------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------ | -------------------- | -------------------- |
+| LA-01  | E         | `case.A`, `attempt.A1`                                                                        | `INITIAL_FAILURE`, expected 1                         | success                                                            | `attempt_linked`     |                      |
+| LA-02  | E         | `case.A` with link A1 (version 2), `attempt.A1`, `attempt.A2`                                 | `RETEST`, expected 2                                  | success                                                            | `attempt_linked`     |                      |
+| LA-03  | E         | `case.A.linked` (version 3) with `attempt.A1`, `attempt.A2`                                   | the identical link `A2` `RETEST`, expected 3          | success (`created: false`)                                         | none                 |                      |
+| LA-04  | E         | `case.A` (version 1) and `attempt.A1` (an existing attempt of the same UUT A, not yet linked) | link `attempt.A1`, `INITIAL_FAILURE`, expected 7      | `concurrency_conflict` (service variant)                           | none                 |                      |
+| LA-05  | E         | `case.A.linked` (version 3) with `attempt.A1`, `attempt.A2`                                   | the identical link, expected 1 (stale)                | `concurrency_conflict` (version takes precedence over idempotency) | none                 |                      |
+| LA-06  | E         | `case.A`, `attempt.A1`                                                                        | role `ROOT_CAUSE`                                     | `invalid_link_role`                                                | none                 |                      |
+| LA-07a | E         | `case.A`, `attempt.A1`                                                                        | `expectedVersion` omitted (**invalid by type**)       | `invalid_expected_version`                                         | none                 |                      |
+| LA-07b | E         | same                                                                                          | `expectedVersion: '1'` (**invalid by type**)          | `invalid_expected_version`                                         | none                 |                      |
+| LA-07c | E         | same                                                                                          | `1.5`                                                 | `invalid_expected_version`                                         | none                 |                      |
+| LA-07d | E         | same                                                                                          | `0`                                                   | `invalid_expected_version`                                         | none                 |                      |
+| LA-07e | E         | same                                                                                          | `2147483648`                                          | `invalid_expected_version`                                         | none                 |                      |
+| LA-08  | E         | `attempt.A1`                                                                                  | `missing.case`                                        | `case_not_found`                                                   | none                 |                      |
+| LA-09  | E         | `case.A`                                                                                      | `missing.attempt`                                     | `attempt_not_found`                                                | none                 |                      |
+| LA-10  | E         | `case.A`, `attempt.B1`                                                                        | link B1 to a case of A                                | `uut_mismatch` (class `cross_uut`)                                 | none                 |                      |
+| LA-11  | E         | `case.A` set to version 2147483647, `attempt.A1`                                              | a new link, expected 2147483647                       | `version_exhausted`                                                | none                 | `version_at_maximum` |
+| LA-12  | E         | `case.A` (version 1), `attempt.A1`, `attempt.A2`                                              | two concurrent new links at the same expected version | one success and one `concurrency_conflict` (repository variant)    | one `attempt_linked` | `concurrent_race`    |
+| LA-13  | R         | `case.A`, `attempt.A1`                                                                        | valid link                                            | `permission_denied`                                                | none                 |                      |
+| LA-14  | none      | `case.A`, `attempt.A1`                                                                        | valid link                                            | `unauthenticated`                                                  | none                 |                      |
 
 **Corrections kept from the review:** RU-07 (not OC-05) carries the duplicate UUT id; OC-05 is not part of this catalogue.
 
@@ -199,10 +199,10 @@ Setup, execution, replay and behavior assertions for the tagged scenarios belong
 1. Building the fixtures twice yields deeply equal results; nothing depends on the system clock, randomness, the environment, an external service or shared mutable state.
 2. Every identifier is a valid lowercase UUIDv7 and unique across all fixtures; the `missing.*` ids resolve to nothing.
 3. Timestamps are ISO UTC strings and strictly increase along each chain (4.3).
-4. Every `givenEntities` reference resolves; every attempt, case and link names an existing UUT; a success link joins entities of one UUT.
+4. Every `givenEntities` reference resolves; every attempt, case and link names an existing UUT; a success link joins entities of one UUT. **Reachability closure for `linkAttempt` scenarios:** `givenEntities` must contain the case and every attempt that the request names, unless the declared outcome is the not-found code for exactly that entity, and each named attempt must belong to the case's UUT unless the declared outcome is `uut_mismatch`. A case with links implies its attempts and UUT; the tables list them explicitly. The service reads the case, then the attempt, then checks the UUT, and only then compares versions, so a conflict scenario without its attempt would answer `attempt_not_found`.
 5. Cross-UUT scenarios are explicitly classified `cross_uut` and are never counted as valid.
 6. A scenario's outcome agrees with its principal's permission for the operation (checked in `apps/api` against the private identity fixtures).
-7. Every `requires` tag matches the outcome that needs it; scenarios without a tag need no setup beyond their `givenEntities`.
+7. Every `requires` tag matches the outcome that needs it; scenarios without a tag need no setup beyond their `givenEntities` (as closed by rule 4).
 8. Sequence sources are created per scenario or test context and are never module-global.
 
 ## 8. S0-08 and S0-09 boundary
@@ -221,11 +221,21 @@ Nothing in S0-08 may be described as a golden test or as completed runtime behav
 
 - **Dependency direction:** `pnpm check:architecture` passes with the checker and matrix unchanged. Whether `apps/api` test files may import `@sdris/testing` without a new matrix entry should follow from the existing rule that test files of apps and modules may import `testing`; **this has not been run and is the first implementation check.** If the checker rejects it, implementation stops and reports.
 - **Workspace links only:** `packages/testing/package.json` gains `@sdris/contracts` and `@sdris/shared-kernel` as workspace dependencies; `apps/api/package.json` gains `@sdris/testing` as a **devDependency** (F10); the lockfile changes by those importer entries only. No third-party package is added. The production build must not import or bundle `@sdris/testing`, verified by a command on the built output, not assumed.
-- **Public type surface:** one new independent test in `tests/architecture/type-surface.test.mjs` reuses `analyzeEntrypoint` to pin the exact exports of `@sdris/testing` and assert that no identity, module or persistence type is reachable. The checker's own surface list is not changed.
+- **Public type surface:** a **new, independent test file** `tests/architecture/testing-surface.test.mjs` imports the existing `createSurfaceProgram` and `analyzeEntrypoint` from `scripts/architecture/type-surface.mjs` (and `workspaceSourcePaths`, `loadWorkspace` as the existing surface test does) to pin the exact exports of `@sdris/testing` and assert that no identity, module or persistence type is reachable. It does not modify the existing `type-surface.test.mjs` or any other existing regression test (F8), the checker, or the checker's own surface list. The existing test runner picks it up through its current `tests/architecture/*.test.mjs` pattern, so no script changes.
 - **Drift checks (new spec files in `apps/api`, F4):** audit category literals against the public `InvestigationAuditAction` (F6); principal keys against the identity fixtures and outcome-versus-permission consistency (F7); outcome codes against `InvestigationErrorCode`.
-- **Determinism, integrity and safety tests:** sections 7 and 3. The safety scan requires the synthetic markers `SYNTH-` or `synth-` in string data and rejects `@`, URLs, IP addresses, credential-like text and forbidden keys (`actor`, `handle`, `credential`, `token`, `permissions`, `secret`, `password`).
-- **Mutation checks (all executed and recorded at implementation):** break a reference; duplicate an id; make a timestamp non-increasing; introduce a forbidden key and a real-looking value; add and drop an export; drift an audit category and a principal key; mismatch an outcome code; drop a `requires` tag; use the invalid-by-type escape in an ordinary scenario.
+- **Determinism, integrity and safety tests:** sections 7 and 3. The safety scan follows the marker policy of 9.1.
+- **Mutation checks (all executed and recorded at implementation):** break a reference; duplicate an id; make a timestamp non-increasing; introduce a forbidden key and a real-looking value; add and drop an export (in the new surface test); drift an audit category and a principal key; mismatch an outcome code; drop a `requires` tag; use the invalid-by-type escape in an ordinary scenario.
 - **Regression:** the full D9 verification locally and in a frozen-lockfile fresh clone, with every existing test unchanged (F8).
+
+### 9.1 Synthetic-marker and safety-scan policy
+
+The scan is field-based and must pass on every approved fixture.
+
+- **Mandatory marker, only in the three human-readable free-text fields:** a non-empty `serialNumber`, `hostname` and `externalExecutionReference` must start with `SYNTH-` (for serial and reference values) or `synth-` (for host names). The single documented exception is the empty string of `uut.C.serialNumber` (RU-03), which is permitted because the empty-versus-absent distinction is the purpose of that fixture.
+- **Permitted without a marker (validated by their own form instead):** UUIDv7 identifiers (the lowercase UUIDv7 pattern and the fixture namespace), ISO UTC timestamps (the ISO pattern), closed vocabulary literals (`IST`, `SAT`, the four link roles), entity-type literals, principal keys (`fixture-engineer`, `fixture-reader`, `fixture-automation`), error codes and audit action categories (members of their closed sets), integer versions, symbolic references (`uut.A`, `missing.case`) and scenario ids.
+- **Every string in a fixture must belong to exactly one of the classes above or to prose in a `description`;** an unclassified string fails the scan, so a new field cannot silently escape it. Prose descriptions are free text that must not contain any prohibited item.
+- **Prohibited everywhere:** real customer data, real server serial numbers, credentials and tokens, production hostnames or infrastructure identifiers, `@` addresses, URLs, IP addresses, credential-like text, and identity capabilities (the forbidden keys `actor`, `handle`, `credential`, `token`, `permissions`, `secret`, `password`).
+- The scan is test-local code. It shows that the fixtures conform to this policy; it does not show that a value is not real, which is why the marker is required on the free-text fields.
 
 ## 10. Proposed acceptance criteria
 
@@ -233,10 +243,10 @@ Nothing in S0-08 may be described as a golden test or as completed runtime behav
 2. Determinism holds as in section 7 (1, 2, 3, 8).
 3. Referential integrity holds (section 7: 4 to 7).
 4. Drift checks hold for audit categories, principal keys, outcome codes and permission consistency.
-5. The safety scan passes, and no identity capability is reachable.
-6. The `@sdris/testing` export surface is pinned; the checker rules and the matrix are unchanged; the production build does not reference `@sdris/testing`.
+5. The safety scan of 9.1 passes on every approved fixture (including the documented empty serial), and no identity capability is reachable.
+6. The `@sdris/testing` export surface is pinned by the new independent file `tests/architecture/testing-surface.test.mjs`; no existing test file, the checker rules or the matrix is changed; the production build does not reference `@sdris/testing`.
 7. Manifests and the lockfile change only by the workspace links of section 9; no third-party dependency is added.
-8. Existing tests are unmodified and still pass.
+8. Existing tests are unmodified (including `tests/architecture/type-surface.test.mjs`) and still pass.
 9. The full D9 verification passes locally and in a fresh clone; every mutation check is detected.
 10. No scenario is executed, no golden snapshot, replay or comparison exists, and no S0-09, HTTP, serializer, SQL-seed or runtime-validation claim is made.
 
@@ -245,7 +255,7 @@ Nothing in S0-08 may be described as a golden test or as completed runtime behav
 - `packages/testing/package.json`; `packages/testing/src/{index,types,ids,time,entities,scenarios}.ts`.
 - `apps/api/package.json` (a `devDependencies` workspace link); `pnpm-lock.yaml`.
 - New `apps/api/src/fixtures/*.spec.ts`: determinism, integrity, drift, safety.
-- One new test in `tests/architecture/type-surface.test.mjs`.
+- One **new** file `tests/architecture/testing-surface.test.mjs` (no existing test file is edited).
 - Documentation: an S0-08 acceptance record draft and a short fixture guide.
 
 Not touched: modules, infrastructure, migrations and seeds, scripts, the checker, the matrix, existing tests, `main.ts`.

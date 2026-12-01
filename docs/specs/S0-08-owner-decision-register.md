@@ -171,3 +171,72 @@ Implementation of fixtures or tests; any production or existing-test change; man
 ## 5. Obligations preserved (none closed)
 
 OBL-AUD-1 **OPEN**; OBL-SEC-1 **OPEN**; Production Security Log retention **OUTSTANDING**; FU-1, FU-2 and FU-4 **TRACKED**; F2 not implemented; CI assigned to S0-10. The S0-06 and S0-07 limitations remain in force: types are not runtime validation, no production serializer, mapper or HTTP binding exists, and there is no process-startup claim.
+
+## 6. Specification review remediation (recorded 2026-11-30)
+
+This section is appended and does not overwrite or change any approved decision (F1 to F12) above.
+
+**Owner decision (Engineering Owner, quoted verbatim): "SDRIS S0-08 — Engineering Owner Authorization for Specification Review Remediation"**
+
+> I, as SDRIS Engineering Owner, authorize focused documentation remediation of the four Codex findings on PR #19.
+>
+> This authorization is limited to correcting the already approved S0-08 Specification Package. It does not authorize implementation, merge or changes to the approved F1–F12 decisions.
+>
+> ## 2. Required Remediation
+>
+> **P2-1 — LA-04 Scenario Reachability**
+>
+> Update LA-04 so its prerequisites and `Given` entities explicitly include the referenced existing same-UUT Attempt.
+>
+> Confirm the Case Version, request's `expectedVersion`, Attempt reference and expected `concurrency_conflict` outcome are mutually consistent.
+>
+> Review LA-05 and other conflict scenarios for the same prerequisite omission.
+>
+> **P2-2 — Preserve F8 Existing-Test Boundary**
+>
+> Remove the proposal to modify `tests/architecture/type-surface.test.mjs`.
+>
+> Specify a new independent test file that reuses the approved `analyzeEntrypoint` mechanism without modifying an existing regression test, the checker or the dependency matrix.
+>
+> Update the implementation file-scope and acceptance criteria consistently.
+>
+> **P2-3 — Synthetic Marker Policy**
+>
+> Limit mandatory synthetic markers to appropriate human-readable free-text fields.
+>
+> Explicitly permit documented empty-string cases, UUIDv7 identifiers, ISO UTC timestamps, closed vocabulary literals, principal keys, error codes and structural references.
+>
+> Retain prohibitions on real customer data, credentials, tokens, production infrastructure identifiers and identity capabilities.
+>
+> Ensure the safety-scan rules are implementable without rejecting approved fixtures.
+>
+> **P3-1 — openCase ID Consumption**
+>
+> Update the observed ID Consumption Table to state that an authorization rejection consumes no Case ID or Audit ID.
+>
+> Retain the distinction between documented observed implementation behavior and a public contract.
+>
+> ## 3. Authorized Changes
+>
+> Only these existing documents may be edited: `docs/specs/S0-08-synthetic-fixtures.md`, `docs/specs/S0-08-owner-decision-register.md`. Record this remediation authorization and findings disposition in the register without overwriting existing Owner decisions.
+>
+> ## 5. Independent Re-review
+>
+> Request Codex Independent Re-review at the final PR HEAD. Ask Codex to verify all four corrections and identify any new contradictions. Report the exact reviewed SHA and the disposition of each original Finding. Do not mark a Finding resolved solely because its text was changed; retain the review history and evidence.
+>
+> ## 6. Strict Exclusions
+>
+> No fixture implementation, test implementation, package changes, lockfile changes, architecture checker modifications, migration, database operations, production behavior changes, deployment, PR merge or S0-08 closure. Do not touch PR #15 or the untracked Codex reference report. Preserve all open obligations and S0-06/S0-07 limitations.
+>
+> Final Specification Acceptance and Merge require separate Engineering Owner authorization.
+
+**Findings disposition.** The original Codex review of PR #19 head `42b49ab2d748ceeb9dbb6b62607dbf504a542c1c` stays on the PR as history (inline comments 4749152555, 4749152559, 4749152562, 4749152567). A finding is **not** marked resolved by this table: the specification text was corrected, and the status below stays `CORRECTED IN TEXT, INDEPENDENT RE-REVIEW PENDING` until Codex re-reviews the corrected head.
+
+| Finding                                                       | Where                                  | Correction in `S0-08-synthetic-fixtures.md`                                                                                                                                                                                                                                                                                                                                                         | Status                               |
+| ------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| P2-1 LA-04 cannot reach the conflict without an attempt       | section 5, LA-04                       | LA-04 now gives `case.A` (version 1) and `attempt.A1` (an existing attempt of the same UUT, not yet linked) and a request that names `attempt.A1` with expected version 7; LA-05 and the other `linkAttempt` rows (LA-02, LA-03, LA-12) and the rows that need `uut.A` (GC-03, RA-08, OC-04) list their implied entities; section 7 rule 4 adds a reachability closure rule and rule 7 refers to it | CORRECTED IN TEXT; re-review pending |
+| P2-2 a new test in an existing regression file contradicts F8 | sections 9 and 11, criteria 6 and 8    | the surface verification is a new independent file `tests/architecture/testing-surface.test.mjs` that imports the existing `analyzeEntrypoint`; no existing test file, the checker or the matrix is touched; the file scope and the acceptance criteria say so                                                                                                                                      | CORRECTED IN TEXT; re-review pending |
+| P2-3 the synthetic-marker rule rejects approved fixtures      | section 9 and the new 9.1, criterion 5 | markers are required only on the non-empty free-text fields (`serialNumber`, `hostname`, `externalExecutionReference`); the documented empty serial and every structural literal are permitted and validated by their own form; every string must be classified; the prohibitions stay                                                                                                              | CORRECTED IN TEXT; re-review pending |
+| P3-1 `openCase` consumption omits access rejections           | section 4.6                            | the `openCase` row now states that an authentication, correlation or permission rejection consumes no case or audit id, and says OC-03 consumes nothing although its UUT exists; the table remains observed behavior, not a contract                                                                                                                                                                | CORRECTED IN TEXT; re-review pending |
+
+The scenario reachability of every row was rechecked against `investigation-service.ts` (the read order of case, attempt and UUT before the version comparison) and the existing tests, as in specification section 6.
