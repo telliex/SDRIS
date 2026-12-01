@@ -519,15 +519,209 @@ export const WPC2A_EXPECTATIONS: readonly GoldenExpectation[] = [
   ),
 ];
 
+// ---- WP-C2b-1: case reads, case-opening failures and the link failures that need no richer state --------------------------
+//
+// Eleven more Tier-D scenarios, authored the same way. The `details` shapes of the domain errors are read from the
+// `createError` calls of `parseLinkRole` and `linkTestAttempt` and are confirmed or refuted by the run.
+
+export const WPC2B1_SCENARIO_IDS = [
+  'GC-01',
+  'GC-02',
+  'GC-03',
+  'OC-02',
+  'OC-03',
+  'LA-06',
+  'LA-08',
+  'LA-09',
+  'LA-10',
+  'LA-13',
+  'LA-14',
+] as const;
+
+export const WPC2B1_CORRELATION: Readonly<Record<(typeof WPC2B1_SCENARIO_IDS)[number], string>> = {
+  'GC-01': '0190a5b2-0000-4000-8000-000000000016',
+  'GC-02': '0190a5b2-0000-4000-8000-000000000017',
+  'GC-03': '0190a5b2-0000-4000-8000-000000000018',
+  'OC-02': '0190a5b2-0000-4000-8000-000000000019',
+  'OC-03': '0190a5b2-0000-4000-8000-00000000001a',
+  'LA-06': '0190a5b2-0000-4000-8000-00000000001b',
+  'LA-08': '0190a5b2-0000-4000-8000-00000000001c',
+  'LA-09': '0190a5b2-0000-4000-8000-00000000001d',
+  'LA-10': '0190a5b2-0000-4000-8000-00000000001e',
+  'LA-13': '0190a5b2-0000-4000-8000-00000000001f',
+  'LA-14': '0190a5b2-0000-4000-8000-000000000020',
+};
+
+const UUT_B = '0190a5b1-0000-7000-8000-100000000002';
+const ATTEMPT_A2 = '0190a5b1-0000-7000-8000-200000000002';
+const MISSING_ATTEMPT = '0190a5b1-0000-7000-8000-200000000900';
+const MISSING_CASE = '0190a5b1-0000-7000-8000-300000000900';
+const T20 = '2026-01-01T00:00:20.000Z';
+const T31 = '2026-01-01T00:00:31.000Z';
+
+/** One UUT, one case at version 1 and nothing else: the state `case.A` seeds. */
+const CASE_V1 = { ...NO_STATE, uutCount: 1, caseCount: 1, caseVersions: { [CASE_A]: 1 } };
+/** `case.A` and `attempt.A1`: the state of the link scenarios that change nothing. */
+const CASE_AND_ATTEMPT = { ...CASE_V1, attemptCount: 1 };
+
+export const WPC2B1_EXPECTATIONS: readonly GoldenExpectation[] = [
+  {
+    // Read a freshly opened case: the S0-08 `case.A` fixture, version 1, an empty link list (present, not absent).
+    id: 'GC-01',
+    setup: ['case.A'],
+    script: { ids: [], clock: [] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: {
+          id: CASE_A,
+          uut: { entityType: 'UUT', id: UUT_A },
+          openedAt: T20,
+          version: 1,
+          links: [],
+        },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: CASE_V1,
+  },
+  {
+    id: 'GC-02',
+    setup: [],
+    script: { ids: [], clock: [] },
+    steps: [{ outcome: 'success', payload: { absent: true }, audit: [], securityEvents: 0 }],
+    persisted: { ...NO_STATE },
+  },
+  {
+    // A reader reads the case with two links: the S0-08 `case.A.linked` fixture, version 3, and the links in the
+    // rule order (linkedAt ascending): the INITIAL_FAILURE link to A1 at t30, then the RETEST link to A2 at t31.
+    id: 'GC-03',
+    setup: ['case.A.linked', 'uut.A', 'attempt.A1', 'attempt.A2'],
+    script: { ids: [], clock: [] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: {
+          id: CASE_A,
+          uut: { entityType: 'UUT', id: UUT_A },
+          openedAt: T20,
+          version: 3,
+          links: [
+            {
+              caseId: CASE_A,
+              attemptId: ATTEMPT_A1,
+              uut: { entityType: 'UUT', id: UUT_A },
+              role: 'INITIAL_FAILURE',
+              linkedAt: T30,
+            },
+            {
+              caseId: CASE_A,
+              attemptId: ATTEMPT_A2,
+              uut: { entityType: 'UUT', id: UUT_A },
+              role: 'RETEST',
+              linkedAt: T31,
+            },
+          ],
+        },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: {
+      uutCount: 1,
+      attemptCount: 2,
+      caseCount: 1,
+      linkCount: 2,
+      caseVersions: { [CASE_A]: 3 },
+      links: [
+        {
+          caseId: CASE_A,
+          attemptId: ATTEMPT_A1,
+          uutId: UUT_A,
+          role: 'INITIAL_FAILURE',
+          linkedAt: T30,
+        },
+        { caseId: CASE_A, attemptId: ATTEMPT_A2, uutId: UUT_A, role: 'RETEST', linkedAt: T31 },
+      ],
+      auditTotal: 0,
+    },
+  },
+  // The UUT does not exist: found inside the transaction, before any id or clock reading.
+  rejected('OC-02', [], 'investigation.uut_not_found', { actual: MISSING_UUT }, { ...NO_STATE }),
+  // The automation principal does not hold `investigation.case.open`.
+  refused(
+    'OC-03',
+    ['uut.A'],
+    'investigation.permission_denied',
+    { requiredPermission: 'investigation.case.open' },
+    UUT_ONLY,
+  ),
+  // `ROOT_CAUSE` is not in the role vocabulary: refused before the transaction, nothing read or written.
+  rejected(
+    'LA-06',
+    ['case.A', 'attempt.A1'],
+    'investigation.invalid_link_role',
+    { actual: 'ROOT_CAUSE' },
+    CASE_AND_ATTEMPT,
+  ),
+  rejected(
+    'LA-08',
+    ['attempt.A1'],
+    'investigation.case_not_found',
+    { actual: MISSING_CASE },
+    { ...NO_STATE, uutCount: 1, attemptCount: 1 },
+  ),
+  rejected(
+    'LA-09',
+    ['case.A'],
+    'investigation.attempt_not_found',
+    { actual: MISSING_ATTEMPT },
+    CASE_V1,
+  ),
+  {
+    // The attempt belongs to UUT B, the case to UUT A. The clock is read before the domain check refuses, so one
+    // reading is consumed although nothing is written (observed, non-contractual).
+    id: 'LA-10',
+    setup: ['case.A', 'attempt.B1'],
+    script: { ids: [], clock: [T100] },
+    steps: [
+      {
+        outcome: { error: 'investigation.uut_mismatch' },
+        payload: { expected: UUT_A, actual: UUT_B },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...CASE_V1, uutCount: 2, attemptCount: 1 },
+  },
+  refused(
+    'LA-13',
+    ['case.A', 'attempt.A1'],
+    'investigation.permission_denied',
+    { requiredPermission: 'investigation.case.link_attempt' },
+    CASE_AND_ATTEMPT,
+  ),
+  refused(
+    'LA-14',
+    ['case.A', 'attempt.A1'],
+    'investigation.unauthenticated',
+    undefined,
+    CASE_AND_ATTEMPT,
+  ),
+];
+
 // ---- everything authored so far ---------------------------------------------------------------------------------------
 
 export const GOLDEN_EXPECTATIONS: readonly GoldenExpectation[] = [
   ...WPC1_EXPECTATIONS,
   ...WPC2A_EXPECTATIONS,
+  ...WPC2B1_EXPECTATIONS,
 ];
 
 /** The correlation id each scenario's request carries, and that the audit row must echo. */
 export const GOLDEN_CORRELATION: Readonly<Record<string, string>> = {
   ...WPC1_CORRELATION,
   ...WPC2A_CORRELATION,
+  ...WPC2B1_CORRELATION,
 };

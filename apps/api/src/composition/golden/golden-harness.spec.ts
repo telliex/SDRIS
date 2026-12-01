@@ -57,6 +57,7 @@ import {
   GOLDEN_EXPECTATIONS,
   WPC1_SCENARIO_IDS,
   WPC2A_SCENARIO_IDS,
+  WPC2B1_SCENARIO_IDS,
 } from './golden-expectations.fixtures';
 import type { SeedFixtures } from './golden-seed.fixtures';
 
@@ -1377,23 +1378,27 @@ describe('S0-09 WP-C1 setup drift control', () => {
 
 describe('S0-09 WP-C1 and WP-C2a authored expectations (database-free checks)', () => {
   const scenarios = buildScenarios();
-  const selected = [...WPC1_SCENARIO_IDS, ...WPC2A_SCENARIO_IDS] as readonly string[];
+  const selected = [
+    ...WPC1_SCENARIO_IDS,
+    ...WPC2A_SCENARIO_IDS,
+    ...WPC2B1_SCENARIO_IDS,
+  ] as readonly string[];
   const others = scenarios.map((s) => s.id).filter((id) => !selected.includes(id));
   const byId = (id: string) => GOLDEN_EXPECTATIONS.find((e) => e.id === id)!;
 
-  it('are exactly the 21 selected scenarios, none duplicated and none a Tier C, V or race scenario', () => {
+  it('are exactly the 32 selected scenarios, none duplicated and none a Tier C, V or race scenario', () => {
     assert.deepEqual(
       GOLDEN_EXPECTATIONS.map((e) => e.id),
       [...selected],
     );
-    assert.equal(new Set(selected).size, 21);
+    assert.equal(new Set(selected).size, 32);
     for (const id of selected)
       assert.equal(scenarios.find((s) => s.id === id)!.requires, undefined, id);
     assert.deepEqual(setupDrift(GOLDEN_EXPECTATIONS, scenarios), []);
   });
 
-  it('agree with the S0-08 declarations: the only catalogue drift is the 25 scenarios not selected yet', () => {
-    assert.equal(others.length, 25);
+  it('agree with the S0-08 declarations: the only catalogue drift is the 14 scenarios not selected yet', () => {
+    assert.equal(others.length, 14);
     assert.deepEqual(
       catalogueDrift(GOLDEN_EXPECTATIONS, scenarios).sort(),
       others.map((id) => `${id}: no expectation`).sort(),
@@ -1436,11 +1441,27 @@ describe('S0-09 WP-C1 and WP-C2a authored expectations (database-free checks)', 
   });
 
   it('the refusals consume a clock reading and no id, the rejections neither, and a success two ids or one', () => {
-    for (const id of ['RU-04', 'RU-05', 'RU-06', 'GU-04', 'RA-07']) {
+    for (const id of ['RU-04', 'RU-05', 'RU-06', 'GU-04', 'RA-07', 'OC-03', 'LA-13', 'LA-14']) {
       assert.deepEqual([byId(id).script.ids.length, byId(id).script.clock.length], [0, 1], id);
       assert.equal(byId(id).steps[0]!.securityEvents, 1, id);
     }
-    for (const id of ['RA-04', 'RA-05', 'RA-06', 'GU-01', 'GU-02', 'GU-03', 'GA-01', 'GA-02']) {
+    for (const id of [
+      'RA-04',
+      'RA-05',
+      'RA-06',
+      'GU-01',
+      'GU-02',
+      'GU-03',
+      'GA-01',
+      'GA-02',
+      'GC-01',
+      'GC-02',
+      'GC-03',
+      'OC-02',
+      'LA-06',
+      'LA-08',
+      'LA-09',
+    ]) {
       assert.deepEqual([byId(id).script.ids.length, byId(id).script.clock.length], [0, 0], id);
     }
     for (const id of ['RU-01', 'RU-02', 'RU-03', 'RA-01', 'RA-02', 'RA-03', 'OC-01']) {
@@ -1515,5 +1536,105 @@ describe('S0-09 WP-C1 and WP-C2a authored expectations (database-free checks)', 
     assert.ok(found.some((x) => /LA-01: missing setup reference attempt.A1/.test(x)));
     assert.ok(found.some((x) => /OC-01: setup reference uut.B is not/.test(x)));
     assert.ok(found.some((x) => /RA-04: missing setup reference uut.A/.test(x)));
+  });
+
+  it('LA-10 reads the clock before the domain check refuses, so it consumes one reading and no id', () => {
+    assert.deepEqual([byId('LA-10').script.ids.length, byId('LA-10').script.clock.length], [0, 1]);
+    assert.equal(byId('LA-10').steps[0]!.securityEvents, 0);
+  });
+
+  it('the WP-C2b-1 requests and principals are the S0-08 inputs the expectations were authored against', () => {
+    const scenario = (id: string) => scenarios.find((s) => s.id === id)!;
+    assert.equal(scenario('GC-03').principal, 'fixture-reader');
+    assert.deepEqual(scenario('GC-03').givenEntities, [
+      'case.A.linked',
+      'uut.A',
+      'attempt.A1',
+      'attempt.A2',
+    ]);
+    assert.equal(scenario('OC-03').principal, 'fixture-automation');
+    assert.equal((scenario('LA-06').request as { role: string }).role, 'ROOT_CAUSE');
+    assert.equal(scenario('LA-13').principal, 'fixture-reader');
+    assert.equal(scenario('LA-14').principal, 'none');
+    assert.equal(
+      (scenario('LA-10').request as { attemptId: string }).attemptId,
+      ENTITY_IDS['attempt.B1'],
+    );
+    assert.equal(
+      (scenario('LA-08').request as { caseId: string }).caseId,
+      ENTITY_IDS['missing.case'],
+    );
+    assert.equal(
+      (scenario('LA-09').request as { attemptId: string }).attemptId,
+      ENTITY_IDS['missing.attempt'],
+    );
+  });
+
+  it('GC-03 equals the S0-08 case.A.linked fixture, with the two links in the approved order', () => {
+    const fixtures = buildEntityFixtures();
+    const gc03 = byId('GC-03');
+    assert.deepEqual(gc03.steps[0]!.payload, fixtures['case.A.linked']);
+    const links = (
+      gc03.steps[0]!.payload as unknown as {
+        links: { attemptId: string; role: string; linkedAt: string }[];
+      }
+    ).links;
+    assert.deepEqual(
+      links.map((l) => [l.attemptId, l.role]),
+      [
+        [ENTITY_IDS['attempt.A1'], 'INITIAL_FAILURE'],
+        [ENTITY_IDS['attempt.A2'], 'RETEST'],
+      ],
+    );
+    // the order is the link rule order (linkedAt ascending), and L4 lists the same links in the same order
+    assert.ok(links[0]!.linkedAt < links[1]!.linkedAt);
+    assert.deepEqual(
+      gc03.persisted.links.map((l) => l.attemptId),
+      links.map((l) => l.attemptId),
+    );
+    assert.deepEqual(linkOrderViolations(gc03.persisted.links), []);
+    assert.equal(
+      gc03.persisted.caseVersions[ENTITY_IDS['case.A']],
+      fixtures['case.A.linked'].version,
+    );
+  });
+
+  it('a read of the case with its links in the wrong order fails on L2 and on L4', () => {
+    const gc03 = byId('GC-03');
+    const swap = <T>(list: readonly T[]): T[] => [list[1]!, list[0]!];
+    const payload = gc03.steps[0]!.payload as { links: unknown[] };
+    const wrongPayload = { ...payload, links: swap(payload.links) };
+    const observedWrongL2: ObservedScenario = {
+      consumption: gc03.script,
+      steps: [{ ...gc03.steps[0]!, payload: wrongPayload as never }],
+      persisted: gc03.persisted,
+    };
+    const l2 = compareScenario(gc03, observedWrongL2).mismatches;
+    assert.ok(
+      l2.some((m) => m.layer === 'L2' && /links\[0\]/.test(m.path)),
+      JSON.stringify(paths(l2)),
+    );
+    const observedWrongL4: ObservedScenario = {
+      consumption: gc03.script,
+      steps: [gc03.steps[0]!],
+      persisted: { ...gc03.persisted, links: swap(gc03.persisted.links) },
+    };
+    const l4 = compareScenario(gc03, observedWrongL4).mismatches;
+    assert.ok(
+      l4.some((m) => m.layer === 'L4' && /links\[0\]/.test(m.path)),
+      JSON.stringify(paths(l4)),
+    );
+    // and an authored list in the wrong order is caught before it can be used
+    assert.deepEqual(linkOrderViolations(swap(gc03.persisted.links)), [
+      'links[0] sorts after links[1]',
+    ]);
+    // a missing second link and an extra link are caught as well
+    const missing = { ...payload, links: payload.links.slice(0, 1) };
+    assert.ok(
+      compareScenario(gc03, {
+        ...observedWrongL2,
+        steps: [{ ...gc03.steps[0]!, payload: missing as never }],
+      }).mismatches.some((m) => /links\[1\]/.test(m.path)),
+    );
   });
 });

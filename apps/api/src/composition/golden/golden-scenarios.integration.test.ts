@@ -22,6 +22,7 @@ import {
   GOLDEN_EXPECTATIONS,
   WPC1_SCENARIO_IDS,
   WPC2A_SCENARIO_IDS,
+  WPC2B1_SCENARIO_IDS,
 } from './golden-expectations.fixtures';
 import { createGoldenRun, type GoldenDefaults } from './golden-executor.fixtures';
 import { auditDelta, readAuditRows, readPersistedState } from './golden-observer.fixtures';
@@ -29,7 +30,7 @@ import { projectOutcome } from './golden-projection.fixtures';
 import { seedEntities } from './golden-seed.fixtures';
 
 /**
- * S0-09 WP-C1 and WP-C2a: representative Tier-D scenarios (six, then fifteen more), executed against the real Investigation Service on real
+ * S0-09 WP-C1, WP-C2a and WP-C2b-1: Tier-D scenarios (six, then fifteen, then eleven more), executed against the real Investigation Service on real
  * PostgreSQL, one fresh migrated database each, and compared on L1 to L4 with independently authored expectations.
  * The S0-08 scenario supplies only the input (principal, correlation kind, request, given entities); the expected
  * values come from `golden-expectations.fixtures.ts`, never from the run. This is a test entry file, so it owns the
@@ -184,13 +185,13 @@ async function execute(scenario: Scenario, expectation: GoldenExpectation): Prom
   });
 }
 
-describe('S0-09 WP-C1 and WP-C2a golden scenarios (real PostgreSQL, one database each)', () => {
+describe('S0-09 WP-C1, WP-C2a and WP-C2b-1 golden scenarios (real PostgreSQL, one database each)', () => {
   it('selects exactly the authorized scenarios, each a Tier-D scenario that S0-08 declares', () => {
     assert.deepEqual(
       GOLDEN_EXPECTATIONS.map((e) => e.id),
-      [...WPC1_SCENARIO_IDS, ...WPC2A_SCENARIO_IDS],
+      [...WPC1_SCENARIO_IDS, ...WPC2A_SCENARIO_IDS, ...WPC2B1_SCENARIO_IDS],
     );
-    assert.equal(new Set(GOLDEN_EXPECTATIONS.map((e) => e.id)).size, 21);
+    assert.equal(new Set(GOLDEN_EXPECTATIONS.map((e) => e.id)).size, 32);
     for (const expectation of GOLDEN_EXPECTATIONS) {
       const scenario = scenarios.find((s) => s.id === expectation.id);
       assert.ok(scenario, `${expectation.id} is an S0-08 scenario`);
