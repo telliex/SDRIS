@@ -206,6 +206,9 @@ jobs:
           fi
           echo "the service container and postgres:16 are the same pinned image (${pinned_digest})"
 
+      - name: hold the db-tests job open so the run can be cancelled
+        run: sleep 900
+
       - name: PostgreSQL readiness (a successful SQL query is required)
         run: |
           pnpm --filter @sdris/database exec node - <<'EOF'
