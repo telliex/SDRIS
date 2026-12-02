@@ -1,15 +1,15 @@
 # S0-09 Golden Test Harness: Acceptance Evidence (DRAFT)
 
-**Status: DRAFT. This is an evidence record for the Engineering Owner's review. It is NOT a final S0-09 acceptance, and it does not claim that an independent Codex review of the implementation has taken place (none has).** The results below are reported by the implementation executor from actual runs. Final acceptance, any PR and any merge are Engineering Owner decisions.
+**Status: DRAFT. This is an evidence record for the Engineering Owner's review. It is NOT a final S0-09 acceptance.** An independent Codex review of the implementation head `378159f` (PR #22) found two P2 findings; both were remediated in `07a390f` (section 14). **An independent re-review of the remediated head has not taken place at the time of writing and is not claimed.** The results below are reported by the implementation executor from actual runs. Final acceptance and any merge are Engineering Owner decisions.
 
 - **Specification:** [S0-09-golden-test-harness.md](S0-09-golden-test-harness.md), decisions in [S0-09-owner-decision-register.md](S0-09-owner-decision-register.md). Guide: [../fixtures/S0-09-golden-harness-guide.md](../fixtures/S0-09-golden-harness-guide.md).
 - **Specification baseline:** `main` at `76ba37a94d5ac72636676ab2a6c903efc7616fb3` (the merge of the S0-09 specification, PR #21).
-- **Implementation branch:** `feat/s0-09-golden-harness`. **Verified implementation head: `c6cde5b2b3202a41e02f2dca1c133592a146eb21`.** This evidence and the guide were added in a documentation-only commit on top of it; no source file changed after the verification below.
+- **Implementation branch:** `feat/s0-09-golden-harness`. **Fresh-clone verified head: `c6cde5b2b3202a41e02f2dca1c133592a146eb21`** (sections 3 and 4). This evidence and the guide were added in the documentation-only commit `378159f`. **Remediation head: `07a390f`** (WP-G3-F1, test files only), verified in the development tree (section 14); the fresh-clone run was not repeated for it.
 - **The Sprint 0 Blueprint is not in the repository; nothing here is claimed as Blueprint-approved.** Historical PR #15 stays unmerged, unmodified and unclosed; the untracked Codex reference report is untouched.
 
 ## 1. What was implemented
 
-A test-only harness under `apps/api/src/composition/golden/` (14 files, no production file changed) that runs the 46 S0-08 scenarios against the real Investigation Service on real PostgreSQL, each in its own fresh migrated database, and compares them with independently authored expectations on L1, L2, L3 (all 14 committed audit columns), L4 and the scripted ids and clock. It adds replay, a recorded seeded shuffle, the LA-12 concurrency scenario with its G5 feasibility entry, and the D10 deviating-executor controls. Commits on top of the baseline, oldest first:
+A test-only harness under `apps/api/src/composition/golden/` (15 files after WP-G3-F1, no production file changed) that runs the 46 S0-08 scenarios against the real Investigation Service on real PostgreSQL, each in its own fresh migrated database, and compares them with independently authored expectations on L1, L2, L3 (all 14 committed audit columns), L4 and the scripted ids and clock. It adds replay, a recorded seeded shuffle, the LA-12 concurrency scenario with its G5 feasibility entry, and the D10 deviating-executor controls. Commits on top of the baseline, oldest first:
 
 | Commit    | Work package and content                                                     |
 | --------- | ---------------------------------------------------------------------------- |
@@ -25,6 +25,8 @@ A test-only harness under `apps/api/src/composition/golden/` (14 files, no produ
 | `0cc4dfa` | WP-E2: LA-12 as the 46th scenario; identified barrier; gated 20-run G5 entry |
 | `a235f8a` | WP-F2: deterministic replay and seeded shuffle                               |
 | `c6cde5b` | WP-G1: D10 deviating-executor negative controls                              |
+| `378159f` | WP-G2: this evidence draft and the harness guide (documentation only)        |
+| `07a390f` | WP-G3-F1: remediation of the two Codex findings (section 14)                 |
 
 ## 2. Verification environment
 
@@ -99,7 +101,7 @@ The runtime stage passed its five tests (clean build order, no identity fixtures
 | G3   | No declared-versus-executed divergence in any of the 46 scenarios, in the ordinary entry, the replay and the shuffle.                                                                                                                                                  |
 | G4   | Decided by the Engineering Owner after the WP-F1 measurement; replay and shuffle implemented and passing (section 8).                                                                                                                                                  |
 | G5   | Twenty consecutive isolated LA-12 runs passed, each matching exactly one complete winner branch (section 7). Evidence conditionally accepted by the Owner pending final review; not rerun for this draft.                                                              |
-| G6   | The work changed only the authorized test files and, in this step, these two documents. No production, contract, S0-08 fixture, schema, dependency, script, checker or matrix change.                                                                                  |
+| G6   | The work changed only the authorized test files and these two documents; WP-G3-F1 changed only the five files it authorized and added one test-only timeout entry. No production, contract, S0-08 fixture, schema, dependency, script, checker or matrix change.       |
 
 ## 6. The 46 scenarios
 
@@ -153,7 +155,7 @@ A pass-through deviation is not rejected. As a mutation check (not committed), r
 
 ## 10. Database-free negative controls
 
-The golden spec (127 tests) covers: every L1 to L4 and script mismatch; one control per audit column and per `details` key; missing, extra and reordered audit rows; the LA-12 branch selection and ten kinds of mixed-branch result; the catalogue and setup drift controls on the real catalogue; the barrier identification; the seeded shuffle (permutation, reproducibility, pinned reference orders, invalid seeds); the replay comparison (nine kinds of change, by scenario id); and the D10 control table with predictions cross-checked against the comparator. Source-level mutations of the comparator and projector were each detected during development.
+The golden spec (127 tests at `c6cde5b`; 148 after WP-G3-F1, see section 14) covers: every L1 to L4 and script mismatch; one control per audit column and per `details` key; missing, extra and reordered audit rows; the LA-12 branch selection and ten kinds of mixed-branch result; the catalogue and setup drift controls on the real catalogue; the barrier identification; the seeded shuffle (permutation, reproducibility, pinned reference orders, invalid seeds); the replay comparison (nine kinds of change, by scenario id); and the D10 control table with predictions cross-checked against the comparator. Source-level mutations of the comparator and projector were each detected during development.
 
 ## 11. Known limitations and unverified behavior
 
@@ -164,7 +166,8 @@ The golden spec (127 tests) covers: every L1 to L4 and script mismatch; one cont
 - **SQL NULL versus JSON null** of `details` cannot be told apart by the driver; the table checks make this unambiguous for valid rows.
 - **Errors beyond the declared codes:** error payload shapes were authored from the error constructors and confirmed by running; message texts are not compared.
 - **Not claimed:** types are not runtime validation (S0-07); there is no HTTP, production authentication or deployment; no real BMC, IPMI, Redfish, SSH or SFCS system was touched.
-- **Independent review:** no independent Codex review of the implementation has been performed or is claimed.
+- **Independent review:** Codex reviewed `378159f` and found two P2 findings (section 14). No independent review of the remediated head `07a390f` is claimed.
+- **WP-E1 characterization mode:** the characterization entry (gated, not rerun) calls the race helper without writer names; on a timeout its termination is limited to the sessions seen waiting at the barrier, and its writer pools have no error recorder. Only the named-writer mode used by LA-12 and G5 has the database-backed timeout test.
 
 ## 12. Open obligations preserved
 
@@ -175,3 +178,35 @@ OBL-AUD-1 (audit verification here compares committed rows only), OBL-SEC-1 (sec
 - `pnpm db:test` already discovers every Golden entry; the two gated entries stay opt-in by environment variable.
 - The Golden entries need a local disposable PostgreSQL and take roughly 15 to 18 s of the 52 s measured on the reference machine; a slower runner will cost more, and a pre-migrated template database is the obvious (separately approvable) saving.
 - A wall-clock budget should be set from a measurement on the real CI hardware.
+
+## 14. Independent review findings and WP-G3-F1 remediation
+
+Codex reviewed PR #22 at head `378159fc59bfd3ab79507c86619860afaf9e7c07` (review 6144707758) and reported two P2 findings. The Engineering Owner classified F1 as MINOR (mandatory for specification fidelity) and F2 as MAJOR (a merge blocker). Both are remediated in `07a390f`. Their review threads stay open until an independent re-review confirms the fixes.
+
+**F1, Codex comment 4764693234: informational security-event counts were fatal.** The comparator returned a security-event count difference as `informational`, but the Golden entry asserted that the list was empty, the replay pass added it to its failures, and the D10 normal-executor control asserted it empty too. That contradicted specification 10. **Correction:** one shared acceptance decision, `judgeRun` in the scenario runner, is now used by all three paths. Comparison mismatches (L1 to L4, SCRIPT), database integrity findings and a version-maximum setup that was not reached fail the run. Informational differences are printed as `informational (not a failure)` and never fail it. The comparator, the projection and the expectations are unchanged. A count difference that varied between passes would still be a byte difference in replay, because the observation is compared whole (G4).
+
+**F2, Codex comment 4764693244: unsafe pool errors on the results-timeout path.** After a results timeout the helper terminated every other session of the database, including idle clients of the holder, seeding and observer pools, and none of these pools had an `error` listener.
+
+- **Reproduced dynamically** before the fix, by running the new timeout test against the original helper with plain pools in an uncommitted temporary file: the test failed with `failureType: 'uncaughtException'` ("terminating connection due to administrator command"), followed by three uncaught "Connection terminated unexpectedly" errors. The original helper terminated 5 backends instead of the 2 writers.
+- **Correction (`golden-race.fixtures.ts`):**
+  - On a results timeout the helper ends only busy (non-`idle`) sessions of the current database, other than its own, that are writer sessions. A writer session is identified by the backend id seen waiting at the barrier, or by a writer `application_name` within that database.
+  - A failure to end them is recorded as `cleanupError` next to the timeout, never instead of it.
+  - The writer pools are wrapped in a recorder that keeps every `error` event of the pool and of its checked-out clients for the pool's whole life. Its listeners are removed only after the pool has closed.
+  - A race with a recorded pool error, a cleanup error or any terminated backend is not a pass.
+
+**New verification (development tree, at `07a390f`, local PostgreSQL 16.14):**
+
+| Check                                                                 | Result                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1 database-free controls (15 new spec tests)                         | PASS. Count-only difference: informational, no failure, still reported, in the Golden, replay and D10-normal paths. L1, L2, L3, L4 and SCRIPT mismatches and integrity findings still fail. Re-adding `informational` to the failures (not committed) made 6 controls fail.                                                                                                      |
+| F2 database-free controls (6 new spec tests)                          | PASS: termination SQL restricted to the database and busy writers, writer identification, recorder behavior, race problems for a timeout, a cleanup error and pool errors.                                                                                                                                                                                                       |
+| Timeout-path test (`golden-race-timeout.integration.test.ts`)         | PASS: barrier reached by both named writers, `timedOut = results`, exactly the 2 writer backends terminated (`57P01` for both writers), 2 writer pool errors recorded and no process crash, holder ended and released, no busy session left, observer, holder, blocker and seeding pools without error, target database dropped, a separate database and its session unaffected. |
+| 46-scenario Golden entry                                              | 48 of 48 PASS, no informational line                                                                                                                                                                                                                                                                                                                                             |
+| Replay and seeded shuffle                                             | 5 of 5 PASS (138 databases; LA-12 winners A, B, A)                                                                                                                                                                                                                                                                                                                               |
+| D10 controls                                                          | 12 of 12 PASS                                                                                                                                                                                                                                                                                                                                                                    |
+| `check:structure`, `check:architecture`, `typecheck`, `lint`, `build` | exit 0                                                                                                                                                                                                                                                                                                                                                                           |
+| Formatting                                                            | Prettier check of every tracked file plus the new file: exit 0. `pnpm format:check` exits 1 only for the untracked Codex reference report, which is preserved untouched.                                                                                                                                                                                                         |
+| `pnpm test`                                                           | exit 0, 963 tests, 0 failures (942 previously accepted plus 21 new; `@sdris/api` 354, golden spec 148)                                                                                                                                                                                                                                                                           |
+| `pnpm db:test`                                                        | exit 0 in 54 s, 300 tests, 0 failures (database 53, investigation 91, api 151, runtime 5; 299 previously plus the timeout test); the two gated entries SKIP                                                                                                                                                                                                                      |
+
+G5 was not rerun. The change adds two checks to a race record. A cleanup error can arise only after a timeout, and none of the 20 earlier runs timed out. An unrecorded pool error would have ended the process, and none did. The normal path (barrier, release, results) is unchanged, and LA-12 passed again in the Golden entry and in all three replay passes. The WP-E1 characterization was not rerun.
