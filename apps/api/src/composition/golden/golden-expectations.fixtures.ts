@@ -890,6 +890,135 @@ export const WPC2B2_EXPECTATIONS: readonly GoldenExpectation[] = [
   invalidVersion('LA-07e', 'out_of_range', 'number'),
 ];
 
+// ---- WP-D: the three id-collision scenarios (Tier C) and the version-exhaustion scenario (Tier V) ------------------------
+//
+// A Tier-C scenario is the S0-08 command called twice, the second time with the id of the first call: the scripted id
+// source returns the stored entity id again. Step 1 succeeds and commits its row; step 2 is the declared failure and
+// commits nothing. The second call still reads a clock reading and still draws two ids (observed, non-contractual).
+// The collision errors carry no `details`. Tier V sets the seeded case to the largest storable version by test-only SQL.
+
+export const WPD_SCENARIO_IDS = ['RU-07', 'RA-08', 'OC-04', 'LA-11'] as const;
+
+export const WPD_CORRELATION: Readonly<Record<(typeof WPD_SCENARIO_IDS)[number], string>> = {
+  'RU-07': '0190a5b2-0000-4000-8000-00000000002a',
+  'RA-08': '0190a5b2-0000-4000-8000-00000000002b',
+  'OC-04': '0190a5b2-0000-4000-8000-00000000002c',
+  'LA-11': '0190a5b2-0000-4000-8000-00000000002d',
+};
+
+/** The audit id the colliding second call draws; it is never stored, because that call is rolled back. */
+const AUDIT_2 = '0190a5b1-0000-7000-8000-100000000102';
+/** The clock reading of the colliding second call; it is read and discarded. */
+const T101 = '2026-01-01T00:01:41.000Z';
+const MAX_VERSION = 2147483647;
+
+export const WPD_EXPECTATIONS: readonly GoldenExpectation[] = [
+  {
+    // Register a UUT twice with the same id: the first call commits, the second answers `uut_already_exists`.
+    id: 'RU-07',
+    setup: [],
+    script: { ids: [NEW_UUT, AUDIT_1, NEW_UUT, AUDIT_2], clock: [T100, T101] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: { id: NEW_UUT, createdAt: T100 },
+        audit: [uutRegisteredRow(WPD_CORRELATION['RU-07'], NEW_UUT)],
+        securityEvents: 0,
+      },
+      {
+        outcome: { error: 'investigation.uut_already_exists' },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...NO_STATE, uutCount: 1, auditTotal: 1 },
+  },
+  {
+    // Register the same attempt id twice for `uut.A`: the second call answers `attempt_already_exists`.
+    id: 'RA-08',
+    setup: ['uut.A'],
+    script: { ids: [NEW_ATTEMPT, AUDIT_1, NEW_ATTEMPT, AUDIT_2], clock: [T100, T101] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: registeredAttempt('IST'),
+        audit: [
+          attemptRegisteredRow(WPD_CORRELATION['RA-08'], 'IST', { id: ENGINEER, kind: 'HUMAN' }),
+        ],
+        securityEvents: 0,
+      },
+      {
+        outcome: { error: 'investigation.attempt_already_exists' },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...UUT_ONLY, attemptCount: 1, auditTotal: 1 },
+  },
+  {
+    // Open the same case id twice for `uut.A`: the second call answers `case_already_exists`.
+    id: 'OC-04',
+    setup: ['uut.A'],
+    script: { ids: [NEW_CASE, AUDIT_1, NEW_CASE, AUDIT_2], clock: [T100, T101] },
+    steps: [
+      {
+        outcome: 'success',
+        payload: {
+          id: NEW_CASE,
+          uut: { entityType: 'UUT', id: UUT_A },
+          openedAt: T100,
+          version: 1,
+          links: [],
+        },
+        audit: [
+          {
+            auditId: AUDIT_1,
+            action: 'investigation.case_opened',
+            actor: { entityType: 'Actor', id: ENGINEER },
+            actorKind: 'HUMAN',
+            subject: { entityType: 'InvestigationCase', id: NEW_CASE },
+            caseId: NEW_CASE,
+            occurredAt: T100,
+            correlationId: WPD_CORRELATION['OC-04'],
+            causationId: null,
+            source: 'test',
+            schemaVersion: 1,
+            details: { uutId: UUT_A },
+          },
+        ],
+        securityEvents: 0,
+      },
+      {
+        outcome: { error: 'investigation.case_already_exists' },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: {
+      ...UUT_ONLY,
+      caseCount: 1,
+      caseVersions: { [NEW_CASE]: 1 },
+      auditTotal: 1,
+    },
+  },
+  {
+    // The case is at the largest storable version (set by test-only SQL), so a NEW link cannot raise it:
+    // `version_exhausted`, after the clock is read and before anything is written. The version stays at the maximum.
+    id: 'LA-11',
+    setup: ['case.A', 'attempt.A1', 'case_version_max'],
+    script: { ids: [], clock: [T100] },
+    steps: [
+      {
+        outcome: { error: 'investigation.version_exhausted' },
+        payload: { actualVersion: MAX_VERSION, maximumVersion: MAX_VERSION },
+        audit: [],
+        securityEvents: 0,
+      },
+    ],
+    persisted: { ...CASE_AND_ATTEMPT, caseVersions: { [CASE_A]: MAX_VERSION } },
+  },
+];
+
 // ---- everything authored so far ---------------------------------------------------------------------------------------
 
 export const GOLDEN_EXPECTATIONS: readonly GoldenExpectation[] = [
@@ -897,6 +1026,7 @@ export const GOLDEN_EXPECTATIONS: readonly GoldenExpectation[] = [
   ...WPC2A_EXPECTATIONS,
   ...WPC2B1_EXPECTATIONS,
   ...WPC2B2_EXPECTATIONS,
+  ...WPD_EXPECTATIONS,
 ];
 
 /** The correlation id each scenario's request carries, and that the audit row must echo. */
@@ -905,4 +1035,5 @@ export const GOLDEN_CORRELATION: Readonly<Record<string, string>> = {
   ...WPC2A_CORRELATION,
   ...WPC2B1_CORRELATION,
   ...WPC2B2_CORRELATION,
+  ...WPD_CORRELATION,
 };

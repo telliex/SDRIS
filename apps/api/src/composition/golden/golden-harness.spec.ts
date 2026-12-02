@@ -59,7 +59,9 @@ import {
   WPC2A_SCENARIO_IDS,
   WPC2B1_SCENARIO_IDS,
   WPC2B2_SCENARIO_IDS,
+  WPD_SCENARIO_IDS,
 } from './golden-expectations.fixtures';
+import { auditDelta } from './golden-observer.fixtures';
 import type { SeedFixtures } from './golden-seed.fixtures';
 
 /**
@@ -1377,31 +1379,38 @@ describe('S0-09 WP-C1 setup drift control', () => {
   });
 });
 
-describe('S0-09 WP-C1 and WP-C2a authored expectations (database-free checks)', () => {
+describe('S0-09 authored expectations (database-free checks)', () => {
   const scenarios = buildScenarios();
   const selected = [
     ...WPC1_SCENARIO_IDS,
     ...WPC2A_SCENARIO_IDS,
     ...WPC2B1_SCENARIO_IDS,
     ...WPC2B2_SCENARIO_IDS,
+    ...WPD_SCENARIO_IDS,
   ] as readonly string[];
   const others = scenarios.map((s) => s.id).filter((id) => !selected.includes(id));
   const byId = (id: string) => GOLDEN_EXPECTATIONS.find((e) => e.id === id)!;
 
-  it('are exactly the 41 selected scenarios, none duplicated and none a Tier C, V or race scenario', () => {
+  it('are exactly the 45 selected scenarios: 41 Tier D, the three collisions, LA-11, and never the race', () => {
     assert.deepEqual(
       GOLDEN_EXPECTATIONS.map((e) => e.id),
       [...selected],
     );
-    assert.equal(new Set(selected).size, 41);
-    for (const id of selected)
-      assert.equal(scenarios.find((s) => s.id === id)!.requires, undefined, id);
+    assert.equal(new Set(selected).size, 45);
+    const requires = (id: string) => scenarios.find((s) => s.id === id)!.requires;
+    for (const id of selected.slice(0, 41)) assert.equal(requires(id), undefined, id);
+    assert.deepEqual(['RU-07', 'RA-08', 'OC-04'].map(requires), [
+      'id_collision',
+      'id_collision',
+      'id_collision',
+    ]);
+    assert.equal(requires('LA-11'), 'version_at_maximum');
+    assert.ok(!selected.includes('LA-12'));
     assert.deepEqual(setupDrift(GOLDEN_EXPECTATIONS, scenarios), []);
   });
 
-  it('agree with the S0-08 declarations: the only catalogue drift is the 5 scenarios not selected yet', () => {
-    assert.equal(others.length, 5);
-    assert.deepEqual(others.sort(), ['LA-11', 'LA-12', 'OC-04', 'RA-08', 'RU-07']);
+  it('agree with the S0-08 declarations: the only catalogue drift is LA-12, the race that is not selected yet', () => {
+    assert.deepEqual([...others], ['LA-12']);
     assert.deepEqual(
       catalogueDrift(GOLDEN_EXPECTATIONS, scenarios).sort(),
       others.map((id) => `${id}: no expectation`).sort(),
@@ -1768,5 +1777,116 @@ describe('S0-09 WP-C1 and WP-C2a authored expectations (database-free checks)', 
     // the raw input is never echoed: no authored payload carries the value that was rejected
     assert.ok(!JSON.stringify(byId('LA-07b').steps[0]!.payload).includes('"1"'));
     assert.ok(!JSON.stringify(byId('LA-07e').steps[0]!.payload).includes('2147483648'));
+  });
+
+  it('each id-collision scenario is the S0-08 command twice with the same entity id, two steps and four ids', () => {
+    for (const id of ['RU-07', 'RA-08', 'OC-04']) {
+      const e = byId(id);
+      assert.equal(e.steps.length, 2, id);
+      assert.deepEqual([e.script.ids.length, e.script.clock.length], [4, 2], id);
+      // the colliding second call draws the first call's entity id again, and a new audit id
+      assert.equal(e.script.ids[2], e.script.ids[0], `${id}: the entity id is reused`);
+      assert.notEqual(e.script.ids[3], e.script.ids[1], `${id}: the audit ids differ`);
+      assert.equal(new Set(e.script.ids).size, 3, id);
+      // step 1 commits exactly one row that uses the scripted entity id and the first audit id
+      assert.equal(e.steps[0]!.outcome, 'success', id);
+      assert.equal(e.steps[0]!.audit.length, 1, id);
+      assert.equal(e.steps[0]!.audit[0]!.auditId, e.script.ids[1], id);
+      assert.equal(e.steps[0]!.audit[0]!.subject.id, e.script.ids[0], id);
+      // step 2 is the declared failure: no payload (the repository error has no details) and no row
+      const declared = scenarios.find((s) => s.id === id)!.outcome;
+      assert.deepEqual(e.steps[1]!.outcome, { error: (declared as { code: string }).code }, id);
+      assert.equal(e.steps[1]!.payload, undefined, id);
+      assert.deepEqual(e.steps[1]!.audit, [], id);
+      // the final state holds one entity and one audit row: the second call changed nothing
+      assert.equal(e.persisted.auditTotal, 1, id);
+    }
+  });
+
+  it('the Audit Delta of a step is measured from the rows before that step, never from the first call', () => {
+    const e = byId('RU-07');
+    const first = e.steps[0]!.audit[0]!;
+    // a runner that measured step 2 from the start would see the first row as the second call's delta
+    assert.deepEqual(auditDelta([], [first]), [first]);
+    assert.deepEqual(auditDelta([first], [first]), [], 'measured from after step 1: nothing');
+    assert.throws(() => auditDelta([first], []), /disappeared/);
+    // and the comparator rejects a second step that claims the first call's row
+    const combined: ObservedScenario = {
+      consumption: e.script,
+      steps: [e.steps[0]!, { ...e.steps[1]!, audit: [first] }],
+      persisted: e.persisted,
+    };
+    assert.ok(
+      compareScenario(e, combined).mismatches.some(
+        (m) => m.layer === 'L3' && /steps\[1\]\.audit/.test(m.path),
+      ),
+    );
+    // a second step that wrote a row of its own is rejected too, and so is a second step that succeeded
+    const extraRow: ObservedScenario = {
+      consumption: e.script,
+      steps: [e.steps[0]!, { ...e.steps[1]!, audit: [{ ...first, auditId: e.script.ids[3]! }] }],
+      persisted: { ...e.persisted, auditTotal: 2 },
+    };
+    assert.ok(compareScenario(e, extraRow).mismatches.length >= 2);
+    const succeeded: ObservedScenario = {
+      consumption: e.script,
+      steps: [e.steps[0]!, { outcome: 'success', audit: [] }],
+      persisted: e.persisted,
+    };
+    assert.ok(compareScenario(e, succeeded).mismatches.some((m) => m.layer === 'L1'));
+    // wrong id or clock consumption of the second call is detected
+    const reread: ObservedScenario = {
+      consumption: { ids: e.script.ids.slice(0, 3), clock: e.script.clock },
+      steps: [...e.steps],
+      persisted: e.persisted,
+    };
+    assert.ok(compareScenario(e, reread).mismatches.some((m) => m.layer === 'SCRIPT'));
+  });
+
+  it('LA-11 starts from the maximum version and keeps it: version_exhausted, no row, no new link', () => {
+    const e = byId('LA-11');
+    const scenario = scenarios.find((s) => s.id === 'LA-11')!;
+    assert.deepEqual(e.setup, [...scenario.givenEntities, 'case_version_max']);
+    assert.equal(
+      (scenario.request as unknown as { expectedVersion: number }).expectedVersion,
+      2147483647,
+    );
+    assert.deepEqual(e.steps[0]!.outcome, { error: 'investigation.version_exhausted' });
+    assert.deepEqual(e.steps[0]!.payload, {
+      actualVersion: 2147483647,
+      maximumVersion: 2147483647,
+    });
+    assert.deepEqual(e.steps[0]!.audit, []);
+    assert.deepEqual([e.script.ids.length, e.script.clock.length], [0, 1]);
+    assert.deepEqual(e.persisted.caseVersions, { [ENTITY_IDS['case.A']]: 2147483647 });
+    assert.equal(e.persisted.linkCount, 0);
+    assert.deepEqual(e.persisted.links, []);
+    assert.equal(e.persisted.auditTotal, 0);
+    // a service that raised the version, or linked, must be caught
+    const raised: ObservedScenario = {
+      consumption: e.script,
+      steps: [e.steps[0]!],
+      persisted: { ...e.persisted, caseVersions: { [ENTITY_IDS['case.A']]: 2147483648 } },
+    };
+    assert.ok(compareScenario(e, raised).mismatches.some((m) => /caseVersions/.test(m.path)));
+    const linked: ObservedScenario = {
+      consumption: e.script,
+      steps: [e.steps[0]!],
+      persisted: { ...e.persisted, linkCount: 1 },
+    };
+    assert.ok(compareScenario(e, linked).mismatches.some((m) => /linkCount/.test(m.path)));
+  });
+
+  it('a version marker is accepted only for LA-11 (the setup drift control reaches the real catalogue)', () => {
+    const drifted = GOLDEN_EXPECTATIONS.map((e) =>
+      e.id === 'LA-11'
+        ? { ...e, setup: ['case.A', 'attempt.A1'] }
+        : e.id === 'GU-01'
+          ? { ...e, setup: [...e.setup, 'case_version_max'] }
+          : e,
+    );
+    const found = setupDrift(drifted, scenarios);
+    assert.ok(found.some((x) => /LA-11: missing required setup marker case_version_max/.test(x)));
+    assert.ok(found.some((x) => /GU-01: unauthorized setup marker case_version_max/.test(x)));
   });
 });
