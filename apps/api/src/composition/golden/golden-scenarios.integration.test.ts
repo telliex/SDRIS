@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { after, describe as nodeDescribe, it } from 'node:test';
 import { applyScripts, createDatabase, type DatabaseConnection } from '@sdris/database';
 import { createIsolatedDatabase } from '@sdris/database/testing';
 import {
@@ -49,6 +49,14 @@ import { seedEntities, setCaseVersion } from './golden-seed.fixtures';
  */
 const MIGRATIONS = path.resolve(__dirname, '../../../../../infrastructure/database/migrations');
 
+/**
+ * This file is both a test entry point and the source of the scenario runner that the replay entry
+ * (`golden-replay.integration.test.ts`) reuses. Its tests are registered only when it is run directly, so importing it
+ * from another test file registers nothing and runs nothing: the runner is shared, never duplicated.
+ */
+const isEntryPoint = require.main === module;
+const describe = (isEntryPoint ? nodeDescribe : () => undefined) as typeof nodeDescribe;
+
 /** Deterministic defaults for readings beyond a script. A scripted scenario never reaches them (the comparison fails if it did). */
 const defaults: GoldenDefaults = {
   idAt: (position) => syntheticId('UUT', 0x800 + position),
@@ -56,15 +64,15 @@ const defaults: GoldenDefaults = {
   issuerClockValue: syntheticTimestamp(0),
 };
 
-interface DatabaseRecord {
+export interface DatabaseRecord {
   readonly name: string;
   readonly scenario: string;
   dropped: boolean;
   dropError?: string;
 }
-const databases: DatabaseRecord[] = [];
+export const databases: DatabaseRecord[] = [];
 const fixtures = buildEntityFixtures();
-const scenarios = buildScenarios();
+export const scenarios = buildScenarios();
 
 const withDatabase = (url: string, database: string): string => {
   const u = new URL(url);
@@ -103,11 +111,11 @@ async function withIsolatedDatabase<T>(
   }
 }
 
-const describeMismatch = (m: Mismatch): string =>
+export const describeMismatch = (m: Mismatch): string =>
   `${m.layer} ${m.path}: ${m.message}; expected ${JSON.stringify(m.expected)}, observed ${JSON.stringify(m.actual)}`;
 
 /** Every database in `records` was dropped by its own `finally`, and none of them exists on the server any more. */
-async function assertDatabasesGone(records: readonly DatabaseRecord[]): Promise<void> {
+export async function assertDatabasesGone(records: readonly DatabaseRecord[]): Promise<void> {
   assert.deepEqual(
     records.filter((d) => !d.dropped).map((d) => [d.name, d.dropError]),
     [],
@@ -156,7 +164,7 @@ async function snapshotEntities(observer: DatabaseConnection): Promise<Record<st
 }
 
 /** What an execution observed, plus the integrity findings that are not part of L1 to L4. */
-interface Execution {
+export interface Execution {
   readonly observed: ObservedScenario;
   /** Empty when no earlier row (seeded, or committed by an earlier step) was changed or removed. */
   readonly integrity: string[];
@@ -174,7 +182,10 @@ const MAX_CASE_VERSION = 2147483647;
  * Audit Delta of a step is measured against the audit rows as they stood just before THAT step, so the row the first
  * call committed is never part of the second call's delta.
  */
-async function execute(scenario: Scenario, expectation: GoldenExpectation): Promise<Execution> {
+export async function execute(
+  scenario: Scenario,
+  expectation: GoldenExpectation,
+): Promise<Execution> {
   if (Array.isArray(scenario.request)) throw new Error(`${scenario.id} is a race scenario`);
   return withIsolatedDatabase(scenario.id, async (handles) => {
     const entityRefs = expectation.setup.filter(
@@ -266,7 +277,7 @@ const withApplicationName = (url: string, name: string): string => {
 };
 
 /** The result of one race, whole: everything a G5 run must record before the next run starts. */
-interface RaceRecord {
+export interface RaceRecord {
   readonly label: string;
   readonly winner: 'A' | 'B' | null;
   readonly timedOut: string | null;
@@ -292,7 +303,7 @@ interface RaceRecord {
 }
 
 /** Everything that makes a race record a pass: one complete branch, an identified barrier, and clean integrity. */
-function raceProblems(record: RaceRecord): string[] {
+export function raceProblems(record: RaceRecord): string[] {
   const problems: string[] = [];
   if (record.timedOut !== null) problems.push(`a bounded wait expired: ${record.timedOut}`);
   if (!record.barrier.reached)
@@ -313,7 +324,7 @@ function raceProblems(record: RaceRecord): string[] {
  * their own module instances and their own scripts; a third connection holds the row lock; the lock is released only
  * after a waiting session of EACH writer is observed. The observation is compared with the two complete branches.
  */
-async function executeRace(label: string): Promise<RaceRecord> {
+export async function executeRace(label: string): Promise<RaceRecord> {
   const started = Date.now();
   const scenario = scenarios.find((s) => s.id === 'LA-12');
   assert.ok(scenario && Array.isArray(scenario.request), 'LA-12 is the S0-08 race scenario');

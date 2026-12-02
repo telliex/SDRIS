@@ -64,6 +64,14 @@ import {
   WPE2_CORRELATION,
 } from './golden-expectations.fixtures';
 import { auditDelta } from './golden-observer.fixtures';
+import {
+  DEFAULT_SHUFFLE_SEED,
+  canonicalize,
+  comparePasses,
+  firstDifference,
+  seededOrder,
+  type PassResult,
+} from './golden-replay.integration.test';
 import { awaitWithin, barrierReached, writersBlocked } from './golden-race.fixtures';
 import type { SeedFixtures } from './golden-seed.fixtures';
 
@@ -2192,5 +2200,269 @@ describe('S0-09 WP-E2 LA-12 golden expectation: two complete winner branches (da
       assert.ok(result.mismatches.length > 0, `${name} was accepted`);
       if (noWinner) assert.equal(result.branch, undefined, `${name} has no winner`);
     }
+  });
+});
+
+// ---- WP-F2: the pure parts of replay and shuffle -----------------------------------------------------------------------------
+
+describe('S0-09 WP-F2 seeded shuffle (database-free)', () => {
+  const ids = [...GOLDEN_EXPECTATIONS.map((e) => e.id), 'LA-12'];
+
+  it('is a permutation: nothing lost, nothing added, nothing repeated, and the input is untouched', () => {
+    const before = [...ids];
+    const order = seededOrder(ids, DEFAULT_SHUFFLE_SEED);
+    assert.deepEqual(ids, before);
+    assert.equal(order.length, 46);
+    assert.deepEqual([...order].sort(), [...ids].sort());
+    assert.equal(new Set(order).size, 46);
+  });
+
+  it('is reproducible from the seed and differs between seeds', () => {
+    assert.deepEqual(seededOrder(ids, 7), seededOrder(ids, 7));
+    assert.notDeepEqual(seededOrder(ids, 7), seededOrder(ids, 8));
+    assert.notDeepEqual(
+      seededOrder(ids, DEFAULT_SHUFFLE_SEED),
+      ids,
+      'the recorded seed really reorders',
+    );
+    assert.equal(
+      seededOrder(ids, DEFAULT_SHUFFLE_SEED).filter((id, i) => id === ids[i]).length < 6,
+      true,
+      'a real shuffle leaves very few scenarios in place',
+    );
+  });
+
+  it('keeps the algorithm pinned: the same seed gives these exact orders', () => {
+    const digits = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    assert.deepEqual(seededOrder(digits, 1), [7, 8, 3, 2, 1, 5, 9, 4, 0, 6]);
+    assert.deepEqual(seededOrder(digits, 20261201), [1, 4, 6, 3, 7, 8, 5, 0, 9, 2]);
+  });
+
+  it('refuses a seed that is not a 32-bit unsigned integer, so a recorded seed is always reproducible', () => {
+    for (const bad of [-1, 1.5, Number.NaN, 2 ** 32, Infinity]) {
+      assert.throws(() => seededOrder(ids, bad), /shuffle seed/, String(bad));
+    }
+    assert.deepEqual(seededOrder(ids, 0).length, 46);
+    assert.deepEqual(seededOrder([], 5), []);
+    assert.deepEqual(seededOrder(['only'], 5), ['only']);
+  });
+
+  it('spreads positions over many seeds (it is not a rotation or a reversal)', () => {
+    const reversed = [...ids].reverse();
+    for (let seed = 1; seed <= 50; seed += 1) {
+      const order = seededOrder(ids, seed);
+      assert.notDeepEqual(order, ids, `seed ${seed}`);
+      assert.notDeepEqual(order, reversed, `seed ${seed}`);
+    }
+    // every scenario reaches several different positions across seeds
+    const positions = new Set<number>();
+    for (let seed = 1; seed <= 200; seed += 1)
+      positions.add(seededOrder(ids, seed).indexOf('LA-12'));
+    assert.ok(positions.size > 20, `LA-12 reached ${positions.size} positions`);
+  });
+});
+
+describe('S0-09 WP-F2 replay comparison (database-free)', () => {
+  const ids = [...GOLDEN_EXPECTATIONS.map((e) => e.id), 'LA-12'];
+  const observation = (id: string) => ({
+    observed: {
+      consumption: { ids: [`${id}-id`], clock: ['2026-01-01T00:01:40.000Z'] },
+      steps: [
+        {
+          outcome: 'success',
+          payload: { id, version: 2 },
+          audit: [
+            {
+              auditId: `${id}-audit`,
+              caseId: null,
+              details: { versionAfter: 2, versionBefore: 1 },
+            },
+          ],
+        },
+      ],
+      persisted: { auditTotal: 1, links: [{ attemptId: 'a', role: 'RETEST' }] },
+    },
+    integrity: [],
+    versionBeforeCall: null,
+  });
+  const pass = (
+    mutate?: (id: string, value: ReturnType<typeof observation>) => unknown,
+  ): Map<string, PassResult> =>
+    new Map(
+      ids.map((id): [string, PassResult] =>
+        id === 'LA-12'
+          ? [id, { kind: 'race', winner: 'A', problems: [] }]
+          : [
+              id,
+              {
+                kind: 'ordinary',
+                canonical: canonicalize(mutate ? mutate(id, observation(id)) : observation(id)),
+              },
+            ],
+      ),
+    );
+  const original = pass();
+
+  it('an identical pass has no difference', () => {
+    assert.deepEqual(comparePasses('replay', original, pass(), ids), []);
+  });
+
+  it('canonical text ignores key order only', () => {
+    assert.equal(
+      canonicalize({ b: 1, a: { d: 2, c: null } }),
+      canonicalize({ a: { c: null, d: 2 }, b: 1 }),
+    );
+    assert.notEqual(canonicalize({ a: null }), canonicalize({}));
+    assert.notEqual(canonicalize({ a: [1, 2] }), canonicalize({ a: [2, 1] }));
+    assert.notEqual(canonicalize({ a: 1 }), canonicalize({ a: '1' }));
+    assert.equal(
+      canonicalize({ a: undefined }),
+      canonicalize({}),
+      'an undefined property is an absent one',
+    );
+  });
+
+  it('detects a changed id, timestamp, version, audit row, link, null versus absent and consumption, by scenario id', () => {
+    const mutations: Array<[string, (v: ReturnType<typeof observation>) => unknown, string]> = [
+      ['an id', (v) => changed(v, ['observed', 'steps', 0, 'payload', 'id'], 'x'), 'payload.id'],
+      [
+        'a timestamp',
+        (v) => changed(v, ['observed', 'consumption', 'clock', 0], '2026-01-01T00:01:41.000Z'),
+        'clock[0]',
+      ],
+      [
+        'a version',
+        (v) => changed(v, ['observed', 'steps', 0, 'payload', 'version'], 3),
+        'payload.version',
+      ],
+      [
+        'an audit column',
+        (v) => changed(v, ['observed', 'steps', 0, 'audit', 0, 'auditId'], 'y'),
+        'auditId',
+      ],
+      [
+        'an audit details value',
+        (v) => changed(v, ['observed', 'steps', 0, 'audit', 0, 'details', 'versionAfter'], 9),
+        'versionAfter',
+      ],
+      [
+        'null versus absent',
+        (v) => changed(v, ['observed', 'steps', 0, 'audit', 0, 'caseId'], REMOVE),
+        'caseId',
+      ],
+      [
+        'a link role',
+        (v) => changed(v, ['observed', 'persisted', 'links', 0, 'role'], 'SUPPORTING'),
+        'role',
+      ],
+      [
+        'an extra audit row',
+        (v) => changed(v, ['observed', 'steps', 0, 'audit', 1], { auditId: 'z' }),
+        'audit[1]',
+      ],
+      [
+        'the consumption',
+        (v) => changed(v, ['observed', 'consumption', 'ids', 1], 'extra'),
+        'ids[1]',
+      ],
+    ];
+    for (const [name, mutate, fragment] of mutations) {
+      const differences = comparePasses(
+        'replay',
+        original,
+        pass((id, v) => (id === 'RA-03' ? mutate(v) : v)),
+        ids,
+      );
+      assert.equal(differences.length, 1, `${name}: ${JSON.stringify(differences)}`);
+      assert.match(differences[0]!, /^replay RA-03: not byte-equal to the original; /, name);
+      assert.ok(differences[0]!.includes(fragment), `${name}: ${differences[0]}`);
+    }
+  });
+
+  it('reports the first path where two canonical results differ', () => {
+    const a = canonicalize({ x: { y: [1, 2] } });
+    const b = canonicalize({ x: { y: [1, 3] } });
+    assert.match(firstDifference(a, b), /\$\.x\.y\[1\]: value differs; first pass 2, this pass 3/);
+  });
+
+  it('is compared by scenario id: a different order of the same results is no difference', () => {
+    const shuffled = new Map([...pass()].reverse());
+    assert.deepEqual([...shuffled.keys()], [...pass().keys()].reverse());
+    assert.deepEqual(comparePasses('shuffle', original, shuffled, ids), []);
+  });
+
+  it('a missing, an extra or a changed-kind scenario is a difference', () => {
+    const missing = pass();
+    missing.delete('GU-01');
+    assert.ok(
+      comparePasses('replay', original, missing, ids).some((d) =>
+        /GU-01: missing from this pass/.test(d),
+      ),
+    );
+    const extra = pass();
+    extra.set('ZZ-99', { kind: 'ordinary', canonical: '{}' });
+    assert.ok(
+      comparePasses('replay', original, extra, ids).some((d) => /ZZ-99: an extra scenario/.test(d)),
+    );
+    const kind = pass();
+    kind.set('GU-01', { kind: 'race', winner: 'A', problems: [] });
+    assert.ok(
+      comparePasses('replay', original, kind, ids).some((d) =>
+        /GU-01: the kind of result differs/.test(d),
+      ),
+    );
+    const noOriginal = new Map(original);
+    noOriginal.delete('RU-01');
+    assert.ok(
+      comparePasses('replay', noOriginal, pass(), ids).some((d) =>
+        /RU-01: missing from the original pass/.test(d),
+      ),
+    );
+  });
+
+  it('LA-12 runs won by different writers are equivalent, but a run with no complete branch is a difference', () => {
+    const wonByB = pass();
+    wonByB.set('LA-12', { kind: 'race', winner: 'B', problems: [] });
+    assert.deepEqual(
+      comparePasses('replay', original, wonByB, ids),
+      [],
+      'different winners, both complete',
+    );
+    const mixed = pass();
+    mixed.set('LA-12', { kind: 'race', winner: null, problems: ['no single winner'] });
+    assert.ok(
+      comparePasses('replay', original, mixed, ids).some((d) =>
+        /LA-12: the replay race matched no complete branch/.test(d),
+      ),
+    );
+    const badOriginal = new Map(original);
+    badOriginal.set('LA-12', {
+      kind: 'race',
+      winner: 'A',
+      problems: ['the barrier was not reached'],
+    });
+    assert.ok(
+      comparePasses('replay', badOriginal, pass(), ids).some((d) =>
+        /the original race matched no complete branch/.test(d),
+      ),
+    );
+  });
+
+  it('results are matched to scenarios by id: swapping the results of two scenarios is two differences', () => {
+    const entries = [...pass()];
+    [entries[0], entries[1]] = [entries[1]!, entries[0]!];
+    assert.deepEqual(
+      comparePasses('shuffle', original, new Map(entries), ids),
+      [],
+      'a reordered map is the same results',
+    );
+    const swapped = pass();
+    swapped.set('GU-01', original.get('GU-02')!);
+    swapped.set('GU-02', original.get('GU-01')!);
+    const found = comparePasses('shuffle', original, swapped, ids);
+    assert.deepEqual(
+      found.map((d) => d.split(':')[0]),
+      ['shuffle GU-01', 'shuffle GU-02'],
+    );
   });
 });
