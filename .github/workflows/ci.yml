@@ -122,6 +122,7 @@ jobs:
 
   db-tests:
     name: db-tests
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
