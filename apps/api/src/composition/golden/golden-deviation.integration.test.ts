@@ -3,13 +3,17 @@ import { describe as nodeDescribe, it } from 'node:test';
 import { compareScenario } from './golden-compare.fixtures';
 import type { Mismatch } from './golden-expectation-types.fixtures';
 import { GOLDEN_EXPECTATIONS } from './golden-expectations.fixtures';
+import type { GoldenExpectation } from './golden-expectation-types.fixtures';
 import {
   assertDatabasesGone,
   databases,
   execute,
+  judgeRun,
+  reportInformational,
   scenarios,
   type Execution,
   type ExecutorDeviation,
+  type RunVerdict,
 } from './golden-scenarios.integration.test';
 
 /**
@@ -27,6 +31,15 @@ import {
  */
 const isEntryPoint = require.main === module;
 const describe = (isEntryPoint ? nodeDescribe : () => undefined) as typeof nodeDescribe;
+
+/**
+ * The normal-executor half of a control passes exactly as an ordinary Golden run does (specification 10): mismatches and
+ * integrity findings fail it, an informational security-event count is reported and does not.
+ */
+export const judgeNormalExecutor = (
+  expectation: GoldenExpectation,
+  normal: Pick<Execution, 'observed' | 'integrity' | 'versionBeforeCall'>,
+): RunVerdict => judgeRun(expectation, normal);
 
 type ErrorClass =
   | 'wrong result field'
@@ -242,10 +255,9 @@ describe('S0-09 WP-G1 D10 deviating-executor negative controls (real PostgreSQL)
 
       // 1. the normal executor passes the same underlying scenario, with no mismatch and no integrity finding
       const normal = await execute(scenario, expectation);
-      const normalComparison = compareScenario(expectation, normal.observed);
-      assert.deepEqual(normalComparison.mismatches.map(keyOf), [], 'the normal executor passes');
-      assert.deepEqual(normalComparison.informational, []);
-      assert.deepEqual(normal.integrity, []);
+      const normalVerdict = judgeNormalExecutor(expectation, normal);
+      reportInformational(`D10 ${control.scenarioId} normal executor`, normalVerdict.informational);
+      assert.deepEqual(normalVerdict.failures, [], 'the normal executor passes');
 
       // 2. the deviating executor ran the real service on a fresh real database
       const deviated = await execute(scenario, expectation, control.deviation);

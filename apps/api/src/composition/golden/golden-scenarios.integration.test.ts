@@ -38,7 +38,7 @@ import {
 import { createGoldenRun, type GoldenDefaults } from './golden-executor.fixtures';
 import { auditDelta, readAuditRows, readPersistedState } from './golden-observer.fixtures';
 import { projectOutcome } from './golden-projection.fixtures';
-import { runLinkRace } from './golden-race.fixtures';
+import { recordPoolErrors, runLinkRace } from './golden-race.fixtures';
 import { seedEntities, setCaseVersion } from './golden-seed.fixtures';
 
 /**
@@ -302,6 +302,40 @@ export async function execute(
   });
 }
 
+/**
+ * The acceptance decision for one ordinary run (specification 10), shared by the Golden entry, the replay passes and the
+ * D10 normal-executor control. `failures` decide acceptance: every comparison mismatch (L1 to L4 and the scripted
+ * readings), every database integrity finding, and a `case_version_max` setup that did not reach the maximum.
+ * `informational` (a security-event count that differs from the authored one) is returned only to be reported: it is not
+ * part of L1 to L4, never fails a run and does not fulfil OBL-SEC-1.
+ */
+export interface RunVerdict {
+  readonly failures: readonly string[];
+  readonly informational: readonly string[];
+}
+
+export function judgeRun(
+  expectation: GoldenExpectation,
+  execution: Pick<Execution, 'observed' | 'integrity' | 'versionBeforeCall'>,
+): RunVerdict {
+  const comparison = compareScenario(expectation, execution.observed);
+  const failures = [...comparison.mismatches.map(describeMismatch), ...execution.integrity];
+  if (
+    expectation.setup.includes('case_version_max') &&
+    execution.versionBeforeCall !== MAX_CASE_VERSION
+  ) {
+    failures.push(
+      `the case was not at the maximum version before the call (${execution.versionBeforeCall})`,
+    );
+  }
+  return { failures, informational: comparison.informational.map(describeMismatch) };
+}
+
+/** Makes informational observations visible in the test output without making them a failure. */
+export function reportInformational(label: string, informational: readonly string[]): void {
+  for (const line of informational) console.log(`${label} informational (not a failure): ${line}`);
+}
+
 // ---- LA-12: one execution of the race against the two complete winner branches ---------------------------------------------
 
 /** The two writers connect under these names, so the barrier can identify them among all sessions. */
@@ -334,6 +368,10 @@ export interface RaceRecord {
   readonly holderReleased: boolean;
   readonly idleInTransactionAfter: number;
   readonly terminatedBackends: number;
+  /** Set when ending the writers after a timeout failed; the timeout itself stays in `timedOut`. */
+  readonly cleanupError: string | null;
+  /** Error events of the two writer pools, recorded instead of ending the process; none in a passing race. */
+  readonly poolErrors: string[];
   readonly integrity: string[];
   readonly mismatches: string[];
   readonly database: { name: string; dropped: boolean; dropError: string | null };
@@ -351,6 +389,10 @@ export function raceProblems(record: RaceRecord): string[] {
   if (!record.holderReleased) problems.push('the holder connection was not released');
   if (record.idleInTransactionAfter !== 0) problems.push('a transaction was left open');
   if (record.terminatedBackends !== 0) problems.push('backends had to be terminated');
+  if (record.cleanupError !== null)
+    problems.push(`ending the writers after a timeout failed: ${record.cleanupError}`);
+  if (record.poolErrors.length > 0)
+    problems.push(`writer pool errors: ${record.poolErrors.join('; ')}`);
   if (!record.database.dropped)
     problems.push(`the database was not dropped: ${record.database.dropError}`);
   problems.push(...record.integrity, ...record.mismatches);
@@ -369,11 +411,20 @@ export async function executeRace(label: string): Promise<RaceRecord> {
   const [requestA, requestB] = scenario.request as unknown as [unknown, unknown];
   const expectation = LA12_EXPECTATION;
   const index = databases.length;
+  /** The live error lists of the two writer pools, read after both pools have closed. */
+  const recordedPoolErrors: (readonly string[])[] = [];
 
   const partial = await withIsolatedDatabase(label, async (handles) => {
     await seedEntities(handles.connection, expectation.setup, fixtures);
-    const writerA = createDatabase(withApplicationName(handles.url, WRITER_A_NAME), { max: 2 });
-    const writerB = createDatabase(withApplicationName(handles.url, WRITER_B_NAME), { max: 2 });
+    const writerPoolA = recordPoolErrors(
+      createDatabase(withApplicationName(handles.url, WRITER_A_NAME), { max: 2 }),
+    );
+    const writerPoolB = recordPoolErrors(
+      createDatabase(withApplicationName(handles.url, WRITER_B_NAME), { max: 2 }),
+    );
+    recordedPoolErrors.push(writerPoolA.errors, writerPoolB.errors);
+    const writerA = writerPoolA.connection;
+    const writerB = writerPoolB.connection;
     const holder = createDatabase(handles.url, { max: 1 });
     try {
       const runA = createGoldenRun(
@@ -449,8 +500,8 @@ export async function executeRace(label: string): Promise<RaceRecord> {
       ).rows[0]?.n as number;
       return { race, observed, integrity, idle };
     } finally {
-      await writerA.close();
-      await writerB.close();
+      await writerPoolA.close();
+      await writerPoolB.close();
       await holder.close();
     }
   });
@@ -476,6 +527,8 @@ export async function executeRace(label: string): Promise<RaceRecord> {
     holderReleased: partial.race.holderReleased,
     idleInTransactionAfter: partial.idle,
     terminatedBackends: partial.race.terminatedBackends,
+    cleanupError: partial.race.cleanupError ?? null,
+    poolErrors: recordedPoolErrors.flat(),
     integrity: partial.integrity,
     mismatches: comparison.mismatches.map(describeMismatch),
     database: {
@@ -513,21 +566,13 @@ describe('S0-09 golden scenarios, Tier D, C and V (WP-C1 to WP-D) (real PostgreS
       const scenario = scenarios.find((s) => s.id === expectation.id);
       assert.ok(scenario, `${expectation.id} exists in S0-08`);
       const { observed, integrity, versionBeforeCall } = await execute(scenario, expectation);
-      if (expectation.setup.includes('case_version_max')) {
-        assert.equal(
-          versionBeforeCall,
-          2147483647,
-          `${expectation.id}: the case is at the maximum before the call`,
-        );
-      }
-      const result = compareScenario(expectation, observed);
+      const verdict = judgeRun(expectation, { observed, integrity, versionBeforeCall });
+      reportInformational(expectation.id, verdict.informational);
       assert.deepEqual(
-        result.mismatches.map(describeMismatch),
+        verdict.failures,
         [],
-        `${expectation.id} diverges from its Golden Expectation (observed: ${JSON.stringify(observed)})`,
+        `${expectation.id} diverges from its Golden Expectation or changed the database (observed: ${JSON.stringify(observed)})`,
       );
-      assert.deepEqual(result.informational.map(describeMismatch), []);
-      assert.deepEqual(integrity, [], `${expectation.id}: unexpected database change`);
     });
   }
 

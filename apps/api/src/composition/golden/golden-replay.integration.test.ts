@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict';
 import { describe as nodeDescribe, it } from 'node:test';
-import { compareScenario, diffValues } from './golden-compare.fixtures';
+import { diffValues } from './golden-compare.fixtures';
+import type { GoldenExpectation } from './golden-expectation-types.fixtures';
 import { GOLDEN_EXPECTATIONS } from './golden-expectations.fixtures';
 import { normalizeValue } from './golden-projection.fixtures';
 import {
   assertDatabasesGone,
   databases,
-  describeMismatch,
   execute,
   executeRace,
+  judgeRun,
   raceProblems,
+  reportInformational,
   scenarios,
+  type DatabaseRecord,
+  type Execution,
+  type RunVerdict,
 } from './golden-scenarios.integration.test';
 
 /**
@@ -134,6 +139,25 @@ export function comparePasses(
   return differences;
 }
 
+/**
+ * The acceptance decision for one ordinary scenario in one pass: the shared Golden decision (`judgeRun`), plus exactly one
+ * database created for it and dropped. Informational observations are returned to be reported, never as failures.
+ */
+export function judgePassRun(
+  expectation: GoldenExpectation,
+  run: Pick<Execution, 'observed' | 'integrity' | 'versionBeforeCall'>,
+  created: readonly Pick<DatabaseRecord, 'name' | 'dropped' | 'dropError'>[],
+): RunVerdict {
+  const verdict = judgeRun(expectation, run);
+  const failures = [...verdict.failures];
+  if (created.length !== 1 || created.some((d) => !d.dropped)) {
+    failures.push(
+      `cleanup: ${created.map((d) => `${d.name} dropped=${d.dropped} ${d.dropError ?? ''}`).join(', ')}`,
+    );
+  }
+  return { failures, informational: verdict.informational };
+}
+
 // ---- the passes (real PostgreSQL) ---------------------------------------------------------------------------------------------
 
 interface PassSummary {
@@ -185,25 +209,15 @@ async function runPass(label: string, order: readonly string[]): Promise<PassSum
     const expectation = GOLDEN_EXPECTATIONS.find((e) => e.id === id);
     assert.ok(scenario && expectation, `${id} is a catalogued S0-08 scenario`);
     const run = await execute(scenario, expectation);
-    const comparison = compareScenario(expectation, run.observed);
-    const problems = [
-      ...comparison.mismatches.map(describeMismatch),
-      ...comparison.informational.map(describeMismatch),
-      ...run.integrity,
-    ];
-    if (expectation.setup.includes('case_version_max') && run.versionBeforeCall !== 2147483647) {
-      problems.push(
-        `the case was not at the maximum version before the call (${run.versionBeforeCall})`,
+    const verdict = judgePassRun(expectation, run, databases.slice(before));
+    reportInformational(`${label} ${id}`, verdict.informational);
+    if (verdict.failures.length > 0) {
+      throw failure(
+        label,
+        id,
+        verdict.failures,
+        `consumption ${JSON.stringify(run.observed.consumption)}`,
       );
-    }
-    const created = databases.slice(before);
-    if (created.length !== 1 || created.some((d) => !d.dropped)) {
-      problems.push(
-        `cleanup: ${created.map((d) => `${d.name} dropped=${d.dropped} ${d.dropError ?? ''}`).join(', ')}`,
-      );
-    }
-    if (problems.length > 0) {
-      throw failure(label, id, problems, `consumption ${JSON.stringify(run.observed.consumption)}`);
     }
     results.set(id, {
       kind: 'ordinary',

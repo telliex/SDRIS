@@ -1,4 +1,8 @@
+import type { EventEmitter } from 'node:events';
 import type { DatabaseConnection } from '@sdris/database';
+
+/** What the recorder needs of a pooled client: its error event (no new dependency). */
+type PoolClient = Pick<EventEmitter, 'on' | 'removeListener'>;
 
 /**
  * S0-09 WP-E1: the real PostgreSQL contention mechanism for LA-12. One connection holds `SELECT ... FOR UPDATE` on
@@ -62,7 +66,34 @@ export interface RaceRun<T> {
   readonly timedOut: 'barrier' | 'results' | undefined;
   /** Backends of this database that the helper terminated after a timeout (empty on success). */
   readonly terminatedBackends: number;
+  /** The writer backends terminated after a results timeout, as identified (empty on success). */
+  readonly terminated: readonly TerminatedBackend[];
+  /**
+   * Set when ending the writers after a timeout itself failed. The timeout stays in `timedOut`, so the original reason
+   * is never replaced by the cleanup failure.
+   */
+  readonly cleanupError: string | undefined;
 }
+
+export interface TerminatedBackend {
+  readonly pid: number;
+  readonly applicationName: string;
+  /** The session state when it was selected for termination (never `idle`). */
+  readonly state: string;
+}
+
+/**
+ * The only sessions a results timeout may end: sessions of THIS database (`current_database()`), other than the
+ * observer's own, that are still busy (not `idle`), and that are writer sessions, identified by the backend id seen
+ * waiting at the barrier or by a writer `application_name` within this database. The observer, the seeding connection,
+ * the holder (released before this point) and any idle session are never selected, and no other database is reachable.
+ */
+export const WRITER_TERMINATION_SQL = `select pid, application_name, state, pg_terminate_backend(pid) as terminated
+   from pg_stat_activity
+  where datname = current_database()
+    and pid <> pg_backend_pid()
+    and state is not null and state <> 'idle'
+    and (pid = any($1::int[]) or application_name = any($2::text[]))`;
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -95,21 +126,78 @@ export const writersBlocked = (
   writerNames.length > 0 &&
   writerNames.every((name) => waiting.some((session) => session.applicationName === name));
 
-async function pollWaiting(observer: DatabaseConnection): Promise<WaitingSession[]> {
+async function pollWaiting(
+  observer: DatabaseConnection,
+): Promise<{ sessions: WaitingSession[]; pids: number[] }> {
   const rows = (
     await observer.pool.query(
-      `select application_name, state, wait_event_type, wait_event, left(query, 60) as query
+      `select pid, application_name, state, wait_event_type, wait_event, left(query, 60) as query
          from pg_stat_activity
         where datname = current_database() and wait_event_type = 'Lock'`,
     )
   ).rows as Record<string, unknown>[];
-  return rows.map((row) => ({
-    applicationName: String(row['application_name'] ?? ''),
-    state: (row['state'] as string | null) ?? null,
-    waitEventType: (row['wait_event_type'] as string | null) ?? null,
-    waitEvent: (row['wait_event'] as string | null) ?? null,
-    query: String(row['query'] ?? ''),
-  }));
+  return {
+    sessions: rows.map((row) => ({
+      applicationName: String(row['application_name'] ?? ''),
+      state: (row['state'] as string | null) ?? null,
+      waitEventType: (row['wait_event_type'] as string | null) ?? null,
+      waitEvent: (row['wait_event'] as string | null) ?? null,
+      query: String(row['query'] ?? ''),
+    })),
+    pids: rows.map((row) => Number(row['pid'])),
+  };
+}
+
+/**
+ * The backend ids of the writers among the sessions seen waiting at the barrier: with writer names, only the sessions
+ * carrying one of them; without (the WP-E1 characterization), every waiting session of this database that was seen.
+ */
+export function writerPids(
+  waiting: readonly { readonly applicationName: string; readonly pid: number }[],
+  writerNames: readonly string[] | undefined,
+): number[] {
+  return waiting
+    .filter((s) => writerNames === undefined || writerNames.includes(s.applicationName))
+    .map((s) => s.pid)
+    .filter((pid) => Number.isInteger(pid) && pid > 0);
+}
+
+/**
+ * A disposable writer pool whose error events are RECORDED for its whole life. A backend ended by a timeout makes its
+ * client emit `error` (checked out: on the client; idle: re-emitted by the pool); without a listener that is an
+ * unhandled `error` event that ends the process. The listeners are added when the pool is wrapped and removed only after
+ * the pool has closed (every client ended), so no error can arrive without one. Nothing is swallowed: every error is in
+ * `errors`, and a race with any is not a pass.
+ */
+export interface RecordedPool {
+  readonly connection: DatabaseConnection;
+  readonly errors: readonly string[];
+  close(): Promise<void>;
+}
+
+export function recordPoolErrors(connection: DatabaseConnection): RecordedPool {
+  const errors: string[] = [];
+  const clients = new Set<PoolClient>();
+  const record = (error: unknown): void => {
+    errors.push(error instanceof Error ? error.message : String(error));
+  };
+  const onConnect = (client: PoolClient): void => {
+    clients.add(client);
+    client.on('error', record);
+  };
+  connection.pool.on('connect', onConnect);
+  connection.pool.on('error', record);
+  return {
+    connection,
+    errors,
+    async close() {
+      await connection.close();
+      // Only now, with every client ended, can no further error arrive: the listeners are removed.
+      connection.pool.removeListener('connect', onConnect);
+      connection.pool.removeListener('error', record);
+      for (const client of clients) client.removeListener('error', record);
+    },
+  };
 }
 
 /**
@@ -128,7 +216,9 @@ export async function runLinkRace<T>(
   let holderReleased = false;
   let holderTransactionEnded = false;
   let timedOut: RaceRun<T>['timedOut'];
-  let terminatedBackends = 0;
+  let terminated: TerminatedBackend[] = [];
+  let cleanupError: string | undefined;
+  let barrierWriterPids: number[] = [];
   let pending: Promise<PromiseSettledResult<T>[]> | undefined;
   let barrier: BarrierEvidence = { reached: false, polls: 0, elapsedMs: 0, waiting: [] };
   const isReached = (waiting: readonly WaitingSession[]): boolean =>
@@ -150,7 +240,12 @@ export async function runLinkRace<T>(
     let waiting: WaitingSession[] = [];
     while (Date.now() - started < timeouts.barrierMs) {
       polls += 1;
-      waiting = await pollWaiting(handles.observer);
+      const poll = await pollWaiting(handles.observer);
+      waiting = poll.sessions;
+      barrierWriterPids = writerPids(
+        poll.sessions.map((session, i) => ({ ...session, pid: poll.pids[i] ?? 0 })),
+        handles.writerNames,
+      );
       if (isReached(waiting)) break;
       await delay(timeouts.pollMs ?? 10);
     }
@@ -181,17 +276,26 @@ export async function runLinkRace<T>(
       settled = await awaitWithin(pending, timeouts.resultMs, 'the writers');
     } catch {
       timedOut ??= 'results';
-      // Only after a timeout: end every other session of this disposable database so nothing stays blocked.
-      const ended = await handles.observer.pool.query(
-        `select count(pg_terminate_backend(pid))::int as n
-           from pg_stat_activity
-          where datname = current_database() and pid <> pg_backend_pid()`,
+      // Only after a timeout, and only the writers' busy sessions of this database (WRITER_TERMINATION_SQL), so that
+      // nothing stays blocked. A failure here is recorded next to the timeout, never instead of it.
+      try {
+        const ended = await handles.observer.pool.query(WRITER_TERMINATION_SQL, [
+          barrierWriterPids,
+          [...(handles.writerNames ?? [])],
+        ]);
+        terminated = (ended.rows as Record<string, unknown>[])
+          .filter((row) => row['terminated'] === true)
+          .map((row) => ({
+            pid: Number(row['pid']),
+            applicationName: String(row['application_name'] ?? ''),
+            state: String(row['state'] ?? ''),
+          }));
+      } catch (error) {
+        cleanupError = error instanceof Error ? error.message : String(error);
+      }
+      settled = await awaitWithin(pending, timeouts.resultMs, 'the terminated writers').catch(
+        (): PromiseSettledResult<T>[] => [],
       );
-      terminatedBackends = Number(ended.rows[0]?.n ?? 0);
-      settled = await Promise.race([
-        pending,
-        delay(timeouts.resultMs).then((): PromiseSettledResult<T>[] => []),
-      ]);
     }
   }
   const empty: PromiseSettledResult<T> = { status: 'rejected', reason: new Error('no result') };
@@ -201,6 +305,8 @@ export async function runLinkRace<T>(
     holderTransactionEnded,
     holderReleased,
     timedOut,
-    terminatedBackends,
+    terminatedBackends: terminated.length,
+    terminated,
+    cleanupError,
   };
 }

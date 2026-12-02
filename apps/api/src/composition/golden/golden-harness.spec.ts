@@ -63,17 +63,26 @@ import {
   WPD_SCENARIO_IDS,
   WPE2_CORRELATION,
 } from './golden-expectations.fixtures';
-import { D10_CONTROLS } from './golden-deviation.integration.test';
+import { D10_CONTROLS, judgeNormalExecutor } from './golden-deviation.integration.test';
 import { auditDelta } from './golden-observer.fixtures';
 import {
   DEFAULT_SHUFFLE_SEED,
   canonicalize,
   comparePasses,
   firstDifference,
+  judgePassRun,
   seededOrder,
   type PassResult,
 } from './golden-replay.integration.test';
-import { awaitWithin, barrierReached, writersBlocked } from './golden-race.fixtures';
+import { judgeRun, raceProblems, type RaceRecord } from './golden-scenarios.integration.test';
+import {
+  WRITER_TERMINATION_SQL,
+  awaitWithin,
+  barrierReached,
+  recordPoolErrors,
+  writerPids,
+  writersBlocked,
+} from './golden-race.fixtures';
 import type { SeedFixtures } from './golden-seed.fixtures';
 
 /**
@@ -2589,5 +2598,212 @@ describe('S0-09 WP-G1 D10 deviating-executor controls: the table and its predict
     );
     assert.ok(!layers.has('L1') && !layers.has('L2'));
     assert.deepEqual([...layers].sort(), ['L3', 'L4', 'SCRIPT']);
+  });
+});
+
+// ---- WP-G3-F1: informational security-event counts are report-only (specification 10) ---------------------------------------
+
+describe('S0-09 WP-G3-F1 the acceptance decision: mismatches and integrity fail, security-event counts are informational', () => {
+  const expectationOf = (id: string) => GOLDEN_EXPECTATIONS.find((e) => e.id === id)!;
+  /** A hand-written observation equal to the authored expectation on every layer (no run is involved). */
+  const correct = (id: string): ObservedScenario => {
+    const e = expectationOf(id);
+    return {
+      consumption: structuredClone(e.script),
+      steps: structuredClone([...e.steps]),
+      persisted: structuredClone(e.persisted),
+    };
+  };
+  const ID = 'LA-01';
+  const countOnly = (): ObservedScenario => {
+    const authored = expectationOf(ID).steps[0]!.securityEvents;
+    assert.equal(typeof authored, 'number', `${ID} authors a security-event count`);
+    return changed(correct(ID), ['steps', 0, 'securityEvents'], authored! + 2);
+  };
+  const run = (observed: ObservedScenario, integrity: string[] = []) => ({
+    observed,
+    integrity,
+    versionBeforeCall: undefined,
+  });
+  const dropped = [{ name: 'golden_probe', dropped: true }];
+  /** The three execution paths that decide acceptance of an ordinary run. */
+  const paths3 = {
+    golden: (o: ObservedScenario, integrity?: string[]) =>
+      judgeRun(expectationOf(ID), run(o, integrity)),
+    replay: (o: ObservedScenario, integrity?: string[]) =>
+      judgePassRun(expectationOf(ID), run(o, integrity), dropped),
+    d10Normal: (o: ObservedScenario, integrity?: string[]) =>
+      judgeNormalExecutor(expectationOf(ID), run(o, integrity)),
+  } as const;
+
+  it('a count-only difference is returned by the comparator as informational, never as a mismatch', () => {
+    const result = compareScenario(expectationOf(ID), countOnly());
+    assert.deepEqual(result.mismatches, []);
+    assert.deepEqual(
+      result.informational.map((m) => m.path),
+      ['$.steps[0].securityEvents'],
+    );
+  });
+
+  for (const [name, judge] of Object.entries(paths3)) {
+    it(`${name}: an exact observation passes with nothing to report`, () => {
+      assert.deepEqual(judge(correct(ID)), { failures: [], informational: [] });
+    });
+
+    it(`${name}: a count-only difference does not fail, and is still reported`, () => {
+      const verdict = judge(countOnly());
+      assert.deepEqual(verdict.failures, []);
+      assert.equal(verdict.informational.length, 1);
+      assert.match(verdict.informational[0]!, /securityEvents/);
+      assert.match(verdict.informational[0]!, /informational/);
+    });
+
+    it(`${name}: a real L1, L2, L3, L4 or SCRIPT mismatch still fails, also next to a count difference`, () => {
+      const base = countOnly();
+      const broken: Array<[string, ObservedScenario]> = [
+        ['L1', changed(base, ['steps', 0, 'outcome'], { error: 'investigation.case_not_found' })],
+        ['L2', changed(base, ['steps', 0, 'payload', 'version'], 99)],
+        ['L3', changed(base, ['steps', 0, 'audit', 0, 'source'], 'tampered')],
+        ['L4', changed(base, ['persisted', 'linkCount'], 7)],
+        ['SCRIPT', changed(base, ['consumption', 'ids'], [])],
+      ];
+      for (const [layer, observed] of broken) {
+        const verdict = judge(observed);
+        assert.ok(
+          verdict.failures.some((f) => f.startsWith(`${layer} `)),
+          `${name} ${layer}: ${JSON.stringify(verdict.failures)}`,
+        );
+        assert.equal(verdict.informational.length, 1, `${name} ${layer}: still reported`);
+      }
+    });
+
+    it(`${name}: a database integrity failure still fails`, () => {
+      const finding = 'step 1: an existing uut row changed: {...}';
+      assert.deepEqual(judge(correct(ID), [finding]).failures, [finding]);
+      assert.deepEqual(judge(countOnly(), [finding]).failures, [finding]);
+    });
+  }
+
+  it('the version-maximum setup is still enforced (LA-11)', () => {
+    const observed = correct('LA-11');
+    assert.deepEqual(
+      judgeRun(expectationOf('LA-11'), { observed, integrity: [], versionBeforeCall: 2147483647 })
+        .failures,
+      [],
+    );
+    assert.equal(
+      judgeRun(expectationOf('LA-11'), { observed, integrity: [], versionBeforeCall: 1 }).failures
+        .length,
+      1,
+    );
+  });
+
+  it('replay: a scenario whose database was not dropped, or not created once, still fails', () => {
+    const observed = correct(ID);
+    const undropped = [{ name: 'golden_x', dropped: false, dropError: 'busy' }];
+    assert.equal(judgePassRun(expectationOf(ID), run(observed), undropped).failures.length, 1);
+    assert.equal(judgePassRun(expectationOf(ID), run(observed), []).failures.length, 1);
+  });
+});
+
+// ---- WP-G3-F1: the race timeout path (Codex finding 4764693244), database-free parts ------------------------------------------
+
+describe('S0-09 WP-G3-F1 race timeout: targeted termination, recorded pool errors, kept diagnostics', () => {
+  const passing: RaceRecord = {
+    label: 'LA-12',
+    winner: 'A',
+    timedOut: null,
+    barrier: { reached: true, polls: 3, elapsedMs: 30, waitingApplications: ['a', 'b'] },
+    writerA: { outcome: 'success' },
+    writerB: { outcome: { error: 'investigation.concurrency_conflict' } },
+    consumption: [
+      { ids: [], clock: [] },
+      { ids: [], clock: [] },
+    ],
+    audit: [],
+    persisted: emptyState,
+    holderTransactionEnded: true,
+    holderReleased: true,
+    idleInTransactionAfter: 0,
+    terminatedBackends: 0,
+    cleanupError: null,
+    poolErrors: [],
+    integrity: [],
+    mismatches: [],
+    database: { name: 'golden_x', dropped: true, dropError: null },
+    durationMs: 100,
+  };
+
+  it('a clean race record has no problem', () => {
+    assert.deepEqual(raceProblems(passing), []);
+  });
+
+  it('a timeout stays the reported failure even when ending the writers also failed', () => {
+    const problems = raceProblems({
+      ...passing,
+      winner: null,
+      timedOut: 'results',
+      terminatedBackends: 0,
+      cleanupError: 'the observer connection was lost',
+    });
+    assert.ok(problems.includes('a bounded wait expired: results'));
+    assert.ok(problems.some((p) => p.includes('the observer connection was lost')));
+  });
+
+  it('terminated backends and recorded writer pool errors are failures, never silently passed', () => {
+    assert.ok(raceProblems({ ...passing, terminatedBackends: 2 }).length > 0);
+    const problems = raceProblems({
+      ...passing,
+      poolErrors: ['Connection terminated unexpectedly'],
+    });
+    assert.deepEqual(problems, ['writer pool errors: Connection terminated unexpectedly']);
+  });
+
+  it('the termination targets only busy writer sessions of the current database, never itself', () => {
+    const sql = WRITER_TERMINATION_SQL.replace(/\s+/g, ' ');
+    assert.match(sql, /datname = current_database\(\)/);
+    assert.match(sql, /pid <> pg_backend_pid\(\)/);
+    assert.match(sql, /state <> 'idle'/);
+    assert.match(sql, /pid = any\(\$1::int\[\]\) or application_name = any\(\$2::text\[\]\)/);
+    // the writer condition is ANDed with the database restriction: a name alone never selects a session
+    assert.match(sql, /current_database\(\).*and \(pid = any/);
+  });
+
+  it('the writer backends are the named writers seen at the barrier; without names, the sessions seen waiting', () => {
+    const seen = [
+      { applicationName: 'golden-race-a', pid: 101 },
+      { applicationName: 'stranger', pid: 102 },
+      { applicationName: 'golden-race-b', pid: 103 },
+      { applicationName: 'golden-race-a', pid: 0 },
+    ];
+    assert.deepEqual(writerPids(seen, ['golden-race-a', 'golden-race-b']), [101, 103]);
+    assert.deepEqual(writerPids(seen, undefined), [101, 102, 103]);
+    assert.deepEqual(writerPids([], ['golden-race-a']), []);
+  });
+
+  it('a recorded pool keeps every error event of the pool and of its clients, and removes its listeners after closing', async () => {
+    const { EventEmitter } = await import('node:events');
+    const pool = new EventEmitter();
+    let ended = false;
+    const fake = {
+      pool,
+      db: undefined,
+      close: async () => void (ended = true),
+    } as unknown as Parameters<typeof recordPoolErrors>[0];
+    const recorded = recordPoolErrors(fake);
+    const client = new EventEmitter();
+    pool.emit('connect', client);
+    client.emit('error', new Error('Connection terminated unexpectedly'));
+    pool.emit('error', new Error('terminating connection due to administrator command'), client);
+    assert.deepEqual(recorded.errors, [
+      'Connection terminated unexpectedly',
+      'terminating connection due to administrator command',
+    ]);
+    assert.equal(client.listenerCount('error'), 1, 'a checked-out client has a listener');
+    await recorded.close();
+    assert.equal(ended, true);
+    assert.equal(pool.listenerCount('error'), 0);
+    assert.equal(pool.listenerCount('connect'), 0);
+    assert.equal(client.listenerCount('error'), 0);
   });
 });
