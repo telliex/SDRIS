@@ -123,7 +123,7 @@ jobs:
   db-tests:
     name: db-tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 1
     env:
       # Q-02: the PostgreSQL 16.14 multi-architecture index, pinned by digest (resolved from the registry on 2026-12-02;
       # its linux/amd64 manifest is sha256:670391653713782e51974845b217c56fed4dd8729142299c43c919a8d3e15e00).
@@ -207,7 +207,7 @@ jobs:
           echo "the service container and postgres:16 are the same pinned image (${pinned_digest})"
 
       - name: hold the db-tests job open so the run can be cancelled
-        run: sleep 900
+        run: sleep 300
 
       - name: PostgreSQL readiness (a successful SQL query is required)
         run: |
