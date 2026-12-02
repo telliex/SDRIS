@@ -63,6 +63,7 @@ import {
   WPD_SCENARIO_IDS,
   WPE2_CORRELATION,
 } from './golden-expectations.fixtures';
+import { D10_CONTROLS } from './golden-deviation.integration.test';
 import { auditDelta } from './golden-observer.fixtures';
 import {
   DEFAULT_SHUFFLE_SEED,
@@ -2464,5 +2465,129 @@ describe('S0-09 WP-F2 replay comparison (database-free)', () => {
       found.map((d) => d.split(':')[0]),
       ['shuffle GU-01', 'shuffle GU-02'],
     );
+  });
+});
+
+// ---- WP-G1: the D10 control table (database-free) ---------------------------------------------------------------------------------
+
+describe('S0-09 WP-G1 D10 deviating-executor controls: the table and its predictions (database-free)', () => {
+  const key = (m: { layer: string; path: string }) => `${m.layer} ${m.path}`;
+  const expectationOf = (id: string) => GOLDEN_EXPECTATIONS.find((e) => e.id === id)!;
+  /** The observation a correct executor produces for an expectation, written from the expectation itself. */
+  const correct = (id: string): ObservedScenario => {
+    const e = expectationOf(id);
+    return {
+      consumption: structuredClone(e.script),
+      steps: structuredClone([...e.steps]),
+      persisted: structuredClone(e.persisted),
+    };
+  };
+  const control = (name: string) => D10_CONTROLS.find((c) => c.name.includes(name))!;
+  const found = (id: string, observed: ObservedScenario) =>
+    compareScenario(expectationOf(id), observed).mismatches.map(key).sort();
+
+  it('lists unique controls on catalogued scenarios, never the race, in at least five distinct error classes', () => {
+    assert.equal(new Set(D10_CONTROLS.map((c) => c.name)).size, D10_CONTROLS.length);
+    assert.ok(D10_CONTROLS.length >= 9);
+    assert.ok(new Set(D10_CONTROLS.map((c) => c.errorClass)).size >= 8);
+    for (const c of D10_CONTROLS) {
+      assert.ok(
+        GOLDEN_EXPECTATIONS.some((e) => e.id === c.scenarioId),
+        c.scenarioId,
+      );
+      assert.notEqual(c.scenarioId, 'LA-12');
+      assert.ok(
+        (c.deviation === undefined) !== (c.output === undefined),
+        `${c.name}: exactly one kind of deviation`,
+      );
+      assert.ok(c.expected.mismatches.length > 0, c.name);
+      assert.equal(new Set(c.expected.mismatches).size, c.expected.mismatches.length, c.name);
+      for (const m of c.expected.mismatches)
+        assert.match(m, /^(L1|L2|L3|L4|SCRIPT) \$\./, `${c.name}: ${m}`);
+    }
+  });
+
+  it('covers every comparison layer between the controls', () => {
+    const layers = new Set(
+      D10_CONTROLS.flatMap((c) => c.expected.mismatches.map((m) => m.split(' ')[0])),
+    );
+    assert.deepEqual([...layers].sort(), ['L1', 'L2', 'L3', 'L4', 'SCRIPT']);
+  });
+
+  it('a correct observation of each control scenario has no mismatch (so every mismatch is the deviation\u2019s)', () => {
+    for (const id of new Set(D10_CONTROLS.map((c) => c.scenarioId))) {
+      assert.deepEqual(found(id, correct(id)), [], id);
+    }
+  });
+
+  it('the stated mismatches are what the deviation does to a correct observation (result, version, correlation)', () => {
+    const wrongField = correct('RU-01');
+    (wrongField.steps[0]!.payload as Record<string, unknown>)['createdAt'] =
+      '2000-01-01T00:00:00.000Z';
+    assert.deepEqual(
+      found('RU-01', wrongField),
+      [...control('wrong result field').expected.mismatches].sort(),
+    );
+
+    const wrongVersion = correct('LA-01');
+    (wrongVersion.steps[0]!.payload as Record<string, unknown>)['version'] = 3;
+    assert.deepEqual(
+      found('LA-01', wrongVersion),
+      [...control('wrong version').expected.mismatches].sort(),
+    );
+
+    const wrongCorrelation = correct('RU-01');
+    (wrongCorrelation.steps[0]!.audit[0] as { correlationId: string }).correlationId =
+      '0190a5b2-0000-4000-8000-0000000000ff';
+    assert.deepEqual(
+      found('RU-01', wrongCorrelation),
+      [...control('wrong correlation').expected.mismatches].sort(),
+    );
+  });
+
+  it('the stated mismatches are what the deviation does (reordering, dropped row, dropped write)', () => {
+    const reordered = correct('GC-03');
+    const payload = reordered.steps[0]!.payload as { links: unknown[] };
+    payload.links = [...payload.links].reverse();
+    assert.deepEqual(
+      found('GC-03', reordered),
+      [...control('links returned in the wrong order').expected.mismatches].sort(),
+    );
+
+    const dropped = correct('RU-01');
+    (dropped.steps[0] as unknown as { audit: unknown[] }).audit = [];
+    assert.deepEqual(
+      found('RU-01', dropped),
+      [...control('missing from the executor output').expected.mismatches].sort(),
+    );
+
+    const base = correct('GC-03');
+    const persisted: ObservedScenario = {
+      ...base,
+      persisted: { ...base.persisted, links: [...base.persisted.links].reverse() },
+    };
+    assert.deepEqual(
+      found('GC-03', persisted),
+      [...control('persisted links reordered').expected.mismatches].sort(),
+    );
+
+    // never called: the payload still equals the expectation, and nothing was written or consumed
+    const never: ObservedScenario = {
+      consumption: { ids: [], clock: [] },
+      steps: [{ ...structuredClone(expectationOf('RU-01').steps[0]!), audit: [] }],
+      persisted: { ...expectationOf('RU-01').persisted, uutCount: 0, auditTotal: 0 },
+    };
+    assert.deepEqual(
+      found('RU-01', never),
+      [...control('dropped write').expected.mismatches].sort(),
+    );
+  });
+
+  it('the dropped-write fake is invisible to L1 and L2, so only the later layers can reject it', () => {
+    const layers = new Set(
+      control('dropped write').expected.mismatches.map((m) => m.split(' ')[0]),
+    );
+    assert.ok(!layers.has('L1') && !layers.has('L2'));
+    assert.deepEqual([...layers].sort(), ['L3', 'L4', 'SCRIPT']);
   });
 });

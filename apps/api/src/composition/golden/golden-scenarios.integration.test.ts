@@ -3,6 +3,7 @@ import path from 'node:path';
 import { after, describe as nodeDescribe, it } from 'node:test';
 import { applyScripts, createDatabase, type DatabaseConnection } from '@sdris/database';
 import { createIsolatedDatabase } from '@sdris/database/testing';
+import type { RequestContext } from '@sdris/investigation';
 import {
   ENTITY_IDS,
   buildEntityFixtures,
@@ -176,6 +177,27 @@ export interface Execution {
 const SETUP_MARKERS = ['case_version_max'] as const;
 const MAX_CASE_VERSION = 2147483647;
 
+/** What a deviating test wrapper can use: build a context other than the scenario's, and see the run it deviates. */
+export interface DeviationTools {
+  readonly scenario: Scenario;
+  readonly expectation: GoldenExpectation;
+  /** A context for the same run, with any of the scenario's principal, correlation kind or correlation id replaced. */
+  readonly buildContext: (override?: Partial<Parameters<typeof buildContext>[1]>) => RequestContext;
+}
+
+/**
+ * A deliberately deviating replacement of the call of the real service (decision D10). It is given the real call, so it
+ * can run it with another context, run it twice, alter what it returned, or not run it at all. It exists only for the
+ * D10 negative controls: an ordinary run passes none, and the executor, the service and the expectations are untouched.
+ */
+export interface ExecutorDeviation {
+  readonly name: string;
+  readonly call: (
+    real: (context?: RequestContext) => Promise<unknown>,
+    tools: DeviationTools,
+  ) => Promise<unknown>;
+}
+
 /**
  * Runs one scenario and returns what was observed, for comparison with its expectation. The S0-08 request is called
  * once per authored step: a Tier-C scenario is the same command called twice, so the expectation has two steps. The
@@ -185,6 +207,7 @@ const MAX_CASE_VERSION = 2147483647;
 export async function execute(
   scenario: Scenario,
   expectation: GoldenExpectation,
+  deviation?: ExecutorDeviation,
 ): Promise<Execution> {
   if (Array.isArray(scenario.request)) throw new Error(`${scenario.id} is a race scenario`);
   return withIsolatedDatabase(scenario.id, async (handles) => {
@@ -218,12 +241,27 @@ export async function execute(
     let previousAudit = await readAuditRows(handles.observer);
     let previousEntities = await snapshotEntities(handles.observer);
     for (let index = 0; index < expectation.steps.length; index += 1) {
-      const result = await invokeOperation(
-        run.service,
-        context,
-        scenario.operation,
-        scenario.request as never,
-      );
+      const real = (override?: RequestContext) =>
+        invokeOperation(
+          run.service,
+          override ?? context,
+          scenario.operation,
+          scenario.request as never,
+        );
+      const result =
+        deviation === undefined
+          ? await real()
+          : await deviation.call(real, {
+              scenario,
+              expectation,
+              buildContext: (override = {}) =>
+                buildContext(run.issuer, {
+                  principal: scenario.principal,
+                  correlation: scenario.correlation,
+                  correlationId: GOLDEN_CORRELATION[scenario.id] ?? '',
+                  ...override,
+                }),
+            });
       const projected = projectOutcome(result);
       const afterAudit = await readAuditRows(handles.observer);
       const audit = auditDelta(previousAudit, afterAudit);
