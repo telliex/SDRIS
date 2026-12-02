@@ -12,11 +12,15 @@ import {
   type Scenario,
 } from '@sdris/testing';
 import { buildContext, invokeOperation } from './golden-adapter.fixtures';
-import { compareScenario } from './golden-compare.fixtures';
+import { compareRace, compareScenario } from './golden-compare.fixtures';
 import type {
+  AuditRow,
   GoldenExpectation,
+  LinkRaceExpectation,
   Mismatch,
+  ObservedRace,
   ObservedScenario,
+  PersistedState,
 } from './golden-expectation-types.fixtures';
 import {
   GOLDEN_CORRELATION,
@@ -30,6 +34,7 @@ import {
 import { createGoldenRun, type GoldenDefaults } from './golden-executor.fixtures';
 import { auditDelta, readAuditRows, readPersistedState } from './golden-observer.fixtures';
 import { projectOutcome } from './golden-projection.fixtures';
+import { runLinkRace } from './golden-race.fixtures';
 import { seedEntities, setCaseVersion } from './golden-seed.fixtures';
 
 /**
@@ -67,7 +72,11 @@ const withDatabase = (url: string, database: string): string => {
 /** One disposable database per scenario: create, migrate, hand over, always drop. */
 async function withIsolatedDatabase<T>(
   label: string,
-  work: (handles: { connection: DatabaseConnection; observer: DatabaseConnection }) => Promise<T>,
+  work: (handles: {
+    connection: DatabaseConnection;
+    observer: DatabaseConnection;
+    url: string;
+  }) => Promise<T>,
 ): Promise<T> {
   const target = await createIsolatedDatabase();
   const record: DatabaseRecord = { name: target.name, scenario: label, dropped: false };
@@ -76,7 +85,7 @@ async function withIsolatedDatabase<T>(
   try {
     await applyScripts(target.connection.pool, 'migration', MIGRATIONS);
     observer = createDatabase(target.url, { max: 2 });
-    return await work({ connection: target.connection, observer });
+    return await work({ connection: target.connection, observer, url: target.url });
   } finally {
     try {
       await observer?.close();
@@ -93,6 +102,29 @@ async function withIsolatedDatabase<T>(
 
 const describeMismatch = (m: Mismatch): string =>
   `${m.layer} ${m.path}: ${m.message}; expected ${JSON.stringify(m.expected)}, observed ${JSON.stringify(m.actual)}`;
+
+/** Every database in `records` was dropped by its own `finally`, and none of them exists on the server any more. */
+async function assertDatabasesGone(records: readonly DatabaseRecord[]): Promise<void> {
+  assert.deepEqual(
+    records.filter((d) => !d.dropped).map((d) => [d.name, d.dropError]),
+    [],
+    'a drop failed: report these identifiers',
+  );
+  const probe = await createIsolatedDatabase();
+  const names = records.map((d) => d.name);
+  const admin = createDatabase(withDatabase(probe.url, 'postgres'), { max: 1 });
+  try {
+    const left = (
+      await admin.pool.query('select datname from pg_database where datname = any($1::text[])', [
+        names,
+      ])
+    ).rows.map((r) => r.datname as string);
+    assert.deepEqual(left, [], 'databases created by this run still exist');
+  } finally {
+    await admin.close();
+    await probe.drop();
+  }
+}
 
 const ENTITY_TABLES = [
   'uut',
@@ -263,25 +295,7 @@ describe('S0-09 golden scenarios, Tier D, C and V (WP-C1 to WP-D) (real PostgreS
 
   it('every database this run created is gone', async () => {
     assert.ok(databases.length >= GOLDEN_EXPECTATIONS.length);
-    assert.deepEqual(
-      databases.filter((d) => !d.dropped).map((d) => [d.name, d.dropError]),
-      [],
-      'a drop failed: report these identifiers',
-    );
-    const probe = await createIsolatedDatabase();
-    const names = databases.map((d) => d.name);
-    const admin = createDatabase(withDatabase(probe.url, 'postgres'), { max: 1 });
-    try {
-      const left = (
-        await admin.pool.query('select datname from pg_database where datname = any($1::text[])', [
-          names,
-        ])
-      ).rows.map((r) => r.datname as string);
-      assert.deepEqual(left, [], 'databases created by this run still exist');
-    } finally {
-      await admin.close();
-      await probe.drop();
-    }
+    await assertDatabasesGone(databases);
   });
 
   after(() => {
@@ -290,3 +304,218 @@ describe('S0-09 golden scenarios, Tier D, C and V (WP-C1 to WP-D) (real PostgreS
     );
   });
 });
+
+// ---- WP-E1: LA-12 concurrency characterization (one bounded attempt, not a golden scenario) ------------------------------------
+//
+// This block characterizes the contention mechanism and the actual conflict behavior. It is NOT a Golden Expectation:
+// the hypothesis below is written from the accepted specification (11 and 11.1) and the service source, it is not in the
+// catalogue, and the observation is compared with it only to report divergences. It is skipped unless
+// `SDRIS_GOLDEN_RACE_CHARACTERIZATION=1`, so no ordinary run can repeat the attempt.
+
+const RACE_ENABLED = process.env['SDRIS_GOLDEN_RACE_CHARACTERIZATION'] === '1';
+
+const RACE = {
+  caseId: ENTITY_IDS['case.A'],
+  uutId: ENTITY_IDS['uut.A'],
+  engineer: '0190a5b0-0000-7000-8000-00000000f001',
+  a: {
+    auditId: '0190a5b1-0000-7000-8000-100000000a10',
+    clock: '2026-01-01T00:02:10.000Z',
+    correlation: '0190a5b2-0000-4000-8000-000000000030',
+    attemptId: ENTITY_IDS['attempt.A1'],
+    role: 'INITIAL_FAILURE',
+  },
+  b: {
+    auditId: '0190a5b1-0000-7000-8000-100000000b10',
+    clock: '2026-01-01T00:02:11.000Z',
+    correlation: '0190a5b2-0000-4000-8000-000000000031',
+    attemptId: ENTITY_IDS['attempt.A2'],
+    role: 'RETEST',
+  },
+} as const;
+
+type RaceWriter = typeof RACE.a | typeof RACE.b;
+
+/** What each branch of the specification predicts, written out in full from the literals above. */
+function hypothesisBranch(writer: RaceWriter, writerIsA: boolean) {
+  const win = {
+    outcome: 'success' as const,
+    payload: {
+      version: 2,
+      created: true,
+      link: {
+        caseId: RACE.caseId,
+        attemptId: writer.attemptId,
+        uut: { entityType: 'UUT', id: RACE.uutId },
+        role: writer.role,
+        linkedAt: writer.clock,
+      },
+    },
+  };
+  const lose = {
+    outcome: { error: 'investigation.concurrency_conflict' } as const,
+    payload: { expectedVersion: 1 },
+  };
+  const audit: AuditRow = {
+    auditId: writer.auditId,
+    action: 'investigation.attempt_linked',
+    actor: { entityType: 'Actor', id: RACE.engineer },
+    actorKind: 'HUMAN',
+    subject: { entityType: 'InvestigationCase', id: RACE.caseId },
+    caseId: RACE.caseId,
+    occurredAt: writer.clock,
+    correlationId: writer.correlation,
+    causationId: null,
+    source: 'test',
+    schemaVersion: 1,
+    details: { attemptId: writer.attemptId, role: writer.role, versionBefore: 1, versionAfter: 2 },
+  };
+  const persisted: PersistedState = {
+    uutCount: 1,
+    attemptCount: 2,
+    caseCount: 1,
+    linkCount: 1,
+    caseVersions: { [RACE.caseId]: 2 },
+    links: [
+      {
+        caseId: RACE.caseId,
+        attemptId: writer.attemptId,
+        uutId: RACE.uutId,
+        role: writer.role,
+        linkedAt: writer.clock,
+      },
+    ],
+    auditTotal: 1,
+  };
+  return writerIsA
+    ? { writerA: win, writerB: lose, audit: [audit], persisted }
+    : { writerA: lose, writerB: win, audit: [audit], persisted };
+}
+
+const RACE_HYPOTHESIS: LinkRaceExpectation = {
+  id: 'LA-12',
+  setup: ['case.A', 'attempt.A1', 'attempt.A2'],
+  writers: [
+    { ids: [RACE.a.auditId], clock: [RACE.a.clock] },
+    { ids: [RACE.b.auditId], clock: [RACE.b.clock] },
+  ],
+  branches: {
+    A: hypothesisBranch(RACE.a, true),
+    B: hypothesisBranch(RACE.b, false),
+  },
+};
+
+describe(
+  'S0-09 WP-E1 LA-12 concurrency characterization (one bounded attempt)',
+  {
+    skip: RACE_ENABLED
+      ? false
+      : 'set SDRIS_GOLDEN_RACE_CHARACTERIZATION=1 to run the single authorized characterization',
+  },
+  () => {
+    it(
+      'both writers reach the lock barrier, then one links and the other answers the repository conflict',
+      { timeout: 60_000 },
+      async () => {
+        const scenario = scenarios.find((s) => s.id === 'LA-12');
+        assert.ok(scenario && Array.isArray(scenario.request), 'LA-12 is the S0-08 race scenario');
+        const [requestA, requestB] = scenario.request as unknown as [unknown, unknown];
+        assert.deepEqual(scenario.givenEntities, RACE_HYPOTHESIS.setup);
+
+        const record = databases.length;
+        const evidence = await withIsolatedDatabase('LA-12', async (handles) => {
+          await seedEntities(handles.connection, RACE_HYPOTHESIS.setup, fixtures);
+          const holder = createDatabase(handles.url, { max: 1 });
+          try {
+            const runA = createGoldenRun(handles, {
+              defaults,
+              ids: { script: [RACE.a.auditId], exhaustion: 'extend' },
+              clock: { script: [RACE.a.clock], exhaustion: 'extend' },
+            });
+            const runB = createGoldenRun(handles, {
+              defaults,
+              ids: { script: [RACE.b.auditId], exhaustion: 'extend' },
+              clock: { script: [RACE.b.clock], exhaustion: 'extend' },
+            });
+            const contextOf = (run: typeof runA, correlationId: string) =>
+              buildContext(run.issuer, {
+                principal: scenario.principal,
+                correlation: 'valid',
+                correlationId,
+              });
+            const contextA = contextOf(runA, RACE.a.correlation);
+            const contextB = contextOf(runB, RACE.b.correlation);
+            const baseline = await readAuditRows(handles.observer);
+
+            const race = await runLinkRace(
+              { observer: handles.observer, holder },
+              RACE.caseId,
+              [
+                () => invokeOperation(runA.service, contextA, 'linkAttempt', requestA as never),
+                () => invokeOperation(runB.service, contextB, 'linkAttempt', requestB as never),
+              ],
+              { barrierMs: 10_000, resultMs: 10_000 },
+            );
+
+            const project = (settled: PromiseSettledResult<unknown>) =>
+              settled.status === 'fulfilled'
+                ? projectOutcome(settled.value)
+                : { outcome: 'success' as const, payload: { threw: String(settled.reason) } };
+            const observed: ObservedRace = {
+              consumption: [
+                { ids: [...runA.ids.values], clock: [...runA.clock.values] },
+                { ids: [...runB.ids.values], clock: [...runB.clock.values] },
+              ],
+              writerA: project(race.settled[0]),
+              writerB: project(race.settled[1]),
+              audit: auditDelta(baseline, await readAuditRows(handles.observer)),
+              persisted: await readPersistedState(handles.observer),
+            };
+            const idleInTransaction = (
+              await handles.observer.pool.query(
+                "select count(*)::int as n from pg_stat_activity where datname = current_database() and state like 'idle in transaction%'",
+              )
+            ).rows[0]?.n as number;
+            return { race, observed, idleInTransaction };
+          } finally {
+            await holder.close();
+          }
+        });
+        const dbRecord = databases[record]!;
+
+        const comparison = compareRace(RACE_HYPOTHESIS, evidence.observed);
+        const report = {
+          barrier: evidence.race.barrier,
+          timedOut: evidence.race.timedOut ?? null,
+          terminatedBackends: evidence.race.terminatedBackends,
+          settled: evidence.race.settled.map((s) => s.status),
+          winnerBranch: comparison.branch ?? null,
+          writerA: evidence.observed.writerA,
+          writerB: evidence.observed.writerB,
+          consumption: evidence.observed.consumption,
+          audit: evidence.observed.audit,
+          persisted: evidence.observed.persisted,
+          holderTransactionEnded: evidence.race.holderTransactionEnded,
+          holderReleased: evidence.race.holderReleased,
+          idleInTransactionAfter: evidence.idleInTransaction,
+          database: { dropped: dbRecord.dropped, dropError: dbRecord.dropError ?? null },
+          divergences: comparison.mismatches.map(describeMismatch),
+        };
+        console.log(`LA-12 characterization: ${JSON.stringify(report, null, 1)}`);
+
+        // Cleanup is verified on its own, and a failure there is reported separately from a divergence.
+        await assertDatabasesGone([dbRecord]);
+        assert.equal(evidence.race.timedOut, undefined, 'a bounded wait expired');
+        assert.equal(evidence.race.barrier.reached, true, 'both writers reached the lock barrier');
+        assert.equal(evidence.race.holderTransactionEnded, true);
+        assert.equal(evidence.race.holderReleased, true);
+        assert.equal(evidence.idleInTransaction, 0, 'no lock-holding transaction was left open');
+        assert.deepEqual(
+          comparison.mismatches.map(describeMismatch),
+          [],
+          'LA-12 diverges from the hypothesis',
+        );
+      },
+    );
+  },
+);

@@ -62,6 +62,7 @@ import {
   WPD_SCENARIO_IDS,
 } from './golden-expectations.fixtures';
 import { auditDelta } from './golden-observer.fixtures';
+import { awaitWithin, barrierReached } from './golden-race.fixtures';
 import type { SeedFixtures } from './golden-seed.fixtures';
 
 /**
@@ -1888,5 +1889,40 @@ describe('S0-09 authored expectations (database-free checks)', () => {
     const found = setupDrift(drifted, scenarios);
     assert.ok(found.some((x) => /LA-11: missing required setup marker case_version_max/.test(x)));
     assert.ok(found.some((x) => /GU-01: unauthorized setup marker case_version_max/.test(x)));
+  });
+});
+
+// ---- WP-E1: the pure parts of the race mechanism ---------------------------------------------------------------------------
+
+describe('S0-09 WP-E1 race mechanism (database-free parts)', () => {
+  it('the lock barrier needs every writer blocked, not just one', () => {
+    assert.equal(barrierReached(0, 2), false);
+    assert.equal(barrierReached(1, 2), false);
+    assert.equal(barrierReached(2, 2), true);
+    assert.equal(
+      barrierReached(3, 2),
+      true,
+      'another waiting session does not hide a missing writer count',
+    );
+    assert.equal(barrierReached(Number.NaN, 2), false);
+    assert.equal(barrierReached(1.5, 1), false);
+  });
+
+  it('a bounded wait returns the value, passes a rejection through, and expires with a clear message', async () => {
+    assert.equal(await awaitWithin(Promise.resolve(7), 1000, 'x'), 7);
+    await assert.rejects(awaitWithin(Promise.reject(new Error('boom')), 1000, 'x'), /boom/);
+    await assert.rejects(
+      awaitWithin(new Promise<never>(() => undefined), 20, 'the writers'),
+      /the writers did not finish within 20 ms/,
+    );
+  });
+
+  it('the race helper imports no test-only entrypoint and creates no database', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(`${__dirname}/golden-race.fixtures.ts`, 'utf8');
+    assert.doesNotMatch(source, /@sdris\/database\/testing|@sdris\/testing/);
+    assert.doesNotMatch(source, /createIsolatedDatabase|create database/i);
+    assert.match(source, /pg_stat_activity/);
+    assert.doesNotMatch(source, /pg_sleep/);
   });
 });
