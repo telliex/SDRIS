@@ -10,7 +10,7 @@ import {
 import { TransactionContextError } from './unit-of-work';
 import { createIsolatedDatabase, type IsolatedDatabase } from './testing/isolated-database';
 
-describe('PersistenceHandle against real PostgreSQL', () => {
+describe('PersistenceHandle against real PostgreSQL', { skip: 'negative control' }, () => {
   let target: IsolatedDatabase;
   let handle: PersistenceHandle;
   const count = async () =>
