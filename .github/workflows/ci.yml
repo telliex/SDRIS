@@ -268,6 +268,8 @@ jobs:
       # The complete, unmodified `pnpm db:test`: no subset, no retry, no continue-on-error. The exit code is preserved
       # through `tee` (pipefail), and the next steps run even when this one fails.
       - name: pnpm db:test (complete)
+        env:
+          SDRIS_GOLDEN_RACE_CHARACTERIZATION: '1'
         run: |
           # Logs stay outside the checkout and are never tracked or uploaded (Package C owns diagnostics).
           S0_10_DIR="${RUNNER_TEMP}/s0-10"
