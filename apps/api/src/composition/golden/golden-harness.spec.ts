@@ -59,10 +59,12 @@ import {
   WPC2A_SCENARIO_IDS,
   WPC2B1_SCENARIO_IDS,
   WPC2B2_SCENARIO_IDS,
+  LA12_EXPECTATION,
   WPD_SCENARIO_IDS,
+  WPE2_CORRELATION,
 } from './golden-expectations.fixtures';
 import { auditDelta } from './golden-observer.fixtures';
-import { awaitWithin, barrierReached } from './golden-race.fixtures';
+import { awaitWithin, barrierReached, writersBlocked } from './golden-race.fixtures';
 import type { SeedFixtures } from './golden-seed.fixtures';
 
 /**
@@ -1924,5 +1926,271 @@ describe('S0-09 WP-E1 race mechanism (database-free parts)', () => {
     assert.doesNotMatch(source, /createIsolatedDatabase|create database/i);
     assert.match(source, /pg_stat_activity/);
     assert.doesNotMatch(source, /pg_sleep/);
+  });
+});
+
+// ---- WP-E2: the identified barrier ---------------------------------------------------------------------------------------------
+
+describe('S0-09 WP-E2 identified lock barrier (database-free)', () => {
+  const A = 'golden-race-a';
+  const B = 'golden-race-b';
+  const waiting = (...names: string[]) => names.map((applicationName) => ({ applicationName }));
+
+  it('is reached only when a waiting session of each named writer exists', () => {
+    assert.equal(writersBlocked(waiting(A, B), [A, B]), true);
+    assert.equal(
+      writersBlocked(waiting(B, A, 'other'), [A, B]),
+      true,
+      'an extra session does not matter',
+    );
+  });
+
+  it('two unrelated waiting sessions do not satisfy it', () => {
+    assert.equal(writersBlocked(waiting('x', 'y'), [A, B]), false);
+    assert.equal(writersBlocked(waiting('', ''), [A, B]), false, 'sessions without a name');
+    assert.equal(
+      barrierReached(2, 2),
+      true,
+      'the count-only barrier would have been satisfied by them',
+    );
+  });
+
+  it('one writer plus a stranger, one writer alone, or the same writer twice do not satisfy it', () => {
+    assert.equal(writersBlocked(waiting(A, 'x'), [A, B]), false);
+    assert.equal(writersBlocked(waiting(B), [A, B]), false);
+    assert.equal(writersBlocked(waiting(A, A), [A, B]), false);
+    assert.equal(writersBlocked([], [A, B]), false);
+  });
+
+  it('refuses a degenerate set of writer names', () => {
+    assert.equal(writersBlocked(waiting(A), []), false);
+    assert.equal(writersBlocked(waiting(A, A), [A, A]), false, 'two writers must have two names');
+  });
+});
+
+// ---- WP-E2: the LA-12 Golden Expectation ----------------------------------------------------------------------------------------
+
+describe('S0-09 WP-E2 LA-12 golden expectation: two complete winner branches (database-free)', () => {
+  const scenarios = buildScenarios();
+  const e = LA12_EXPECTATION;
+  const fixtures = buildEntityFixtures();
+  const clone = <T>(value: T): T => structuredClone(value);
+  /** The observation a correct run won by writer A (or B) would produce, written from the expectation's branch. */
+  const runWonBy = (winner: 'A' | 'B'): ObservedRace => ({
+    consumption: [e.writers[0], e.writers[1]],
+    writerA: clone(e.branches[winner].writerA),
+    writerB: clone(e.branches[winner].writerB),
+    audit: clone(e.branches[winner].audit),
+    persisted: clone(e.branches[winner].persisted),
+  });
+
+  it('is the 46th scenario: the whole catalogue now has no drift, setup included', () => {
+    const catalogue = [...GOLDEN_EXPECTATIONS, e];
+    assert.equal(catalogue.length, 46);
+    assert.equal(new Set(catalogue.map((x) => x.id)).size, 46);
+    assert.deepEqual(catalogueDrift(catalogue, scenarios), []);
+    assert.deepEqual(setupDrift(catalogue, scenarios), []);
+    assert.deepEqual(e.setup, scenarios.find((s) => s.id === 'LA-12')!.givenEntities);
+  });
+
+  it('has exactly two branches and per-writer scripts of one audit id and one clock reading', () => {
+    assert.deepEqual(Object.keys(e.branches).sort(), ['A', 'B']);
+    assert.deepEqual(
+      e.writers.map((w) => [w.ids.length, w.clock.length]),
+      [
+        [1, 1],
+        [1, 1],
+      ],
+    );
+    assert.notEqual(e.writers[0].ids[0], e.writers[1].ids[0]);
+    assert.notEqual(e.writers[0].clock[0], e.writers[1].clock[0]);
+    assert.notEqual(WPE2_CORRELATION.writerA, WPE2_CORRELATION.writerB);
+  });
+
+  for (const [name, writerIndex, attempt, role] of [
+    ['A', 0, ENTITY_IDS['attempt.A1'], 'INITIAL_FAILURE'],
+    ['B', 1, ENTITY_IDS['attempt.A2'], 'RETEST'],
+  ] as const) {
+    it(`branch ${name} is complete: the winner's link, audit row, correlation, clock and final state`, () => {
+      const branch = e.branches[name];
+      const winnerStep = writerIndex === 0 ? branch.writerA : branch.writerB;
+      const loserStep = writerIndex === 0 ? branch.writerB : branch.writerA;
+      const script = e.writers[writerIndex]!;
+      const correlation = writerIndex === 0 ? WPE2_CORRELATION.writerA : WPE2_CORRELATION.writerB;
+      assert.equal(winnerStep.outcome, 'success');
+      assert.deepEqual(loserStep, {
+        outcome: { error: 'investigation.concurrency_conflict' },
+        payload: { expectedVersion: 1 },
+      });
+      const payload = winnerStep.payload as unknown as {
+        version: number;
+        created: boolean;
+        link: { attemptId: string; role: string; linkedAt: string };
+      };
+      assert.equal(payload.version, 2);
+      assert.equal(payload.created, true);
+      assert.deepEqual([payload.link.attemptId, payload.link.role], [attempt, role]);
+      assert.equal(payload.link.linkedAt, script.clock[0]);
+      // the S0-08 link fixture names the same attempt and role
+      const fixtureLink = fixtures[writerIndex === 0 ? 'link.A1' : 'link.A2'];
+      assert.deepEqual([fixtureLink.attemptId, fixtureLink.role], [attempt, role]);
+      // exactly one complete audit row, all 14 columns, naming the winner
+      assert.equal(branch.audit.length, 1);
+      const row = branch.audit[0]!;
+      assert.equal(Object.keys(row).length, 12);
+      assert.equal(row.auditId, script.ids[0]);
+      assert.equal(row.occurredAt, script.clock[0]);
+      assert.equal(row.correlationId, correlation);
+      assert.equal(row.causationId, null);
+      assert.equal(row.source, 'test');
+      assert.equal(row.schemaVersion, 1);
+      assert.deepEqual(row.details, {
+        attemptId: attempt,
+        role,
+        versionBefore: 1,
+        versionAfter: 2,
+      });
+      // final state: version 2, exactly the winner's link, and one audit row
+      assert.deepEqual(branch.persisted.caseVersions, { [ENTITY_IDS['case.A']]: 2 });
+      assert.equal(branch.persisted.linkCount, 1);
+      assert.deepEqual(
+        branch.persisted.links.map((l) => [l.attemptId, l.role, l.linkedAt]),
+        [[attempt, role, script.clock[0]]],
+      );
+      assert.equal(branch.persisted.auditTotal, 1);
+      assert.deepEqual(linkOrderViolations(branch.persisted.links), []);
+      assert.deepEqual(auditOrderViolations(branch.audit), []);
+    });
+  }
+
+  it('the two branches differ in every field that names the winner', () => {
+    const { A, B } = e.branches;
+    assert.notEqual(A.audit[0]!.auditId, B.audit[0]!.auditId);
+    assert.notEqual(A.audit[0]!.correlationId, B.audit[0]!.correlationId);
+    assert.notEqual(A.audit[0]!.occurredAt, B.audit[0]!.occurredAt);
+    assert.notDeepEqual(A.audit[0]!.details, B.audit[0]!.details);
+    assert.notDeepEqual(A.persisted.links, B.persisted.links);
+    assert.notDeepEqual(A.writerA, B.writerA);
+    assert.notDeepEqual(A.writerB, B.writerB);
+  });
+
+  it('a correct run won by either writer matches its own complete branch and no other', () => {
+    const a = compareRace(e, runWonBy('A'));
+    assert.deepEqual([a.branch, a.mismatches], ['A', []]);
+    const b = compareRace(e, runWonBy('B'));
+    assert.deepEqual([b.branch, b.mismatches], ['B', []]);
+    // equivalent although different: no cross-run equality is asked for
+    assert.notDeepEqual(runWonBy('A'), runWonBy('B'));
+  });
+
+  it('rejects results that mix the two branches, one field at a time', () => {
+    const won = runWonBy('A');
+    const other = runWonBy('B');
+    const mixes: Array<[string, ObservedRace]> = [
+      ['the whole audit row of the other writer', { ...won, audit: other.audit }],
+      ['the persisted state of the other writer', { ...won, persisted: other.persisted }],
+      [
+        'the other writer\u2019s audit id',
+        { ...won, audit: [changed(won.audit[0]!, ['auditId'], other.audit[0]!.auditId)] },
+      ],
+      [
+        'the other writer\u2019s correlation id',
+        {
+          ...won,
+          audit: [changed(won.audit[0]!, ['correlationId'], other.audit[0]!.correlationId)],
+        },
+      ],
+      [
+        'the other writer\u2019s clock in the audit row',
+        { ...won, audit: [changed(won.audit[0]!, ['occurredAt'], other.audit[0]!.occurredAt)] },
+      ],
+      [
+        'the other attempt in the audit details',
+        {
+          ...won,
+          audit: [changed(won.audit[0]!, ['details', 'attemptId'], ENTITY_IDS['attempt.A2'])],
+        },
+      ],
+      [
+        'the other role in the audit details',
+        { ...won, audit: [changed(won.audit[0]!, ['details', 'role'], 'RETEST')] },
+      ],
+      [
+        'the other link in the persisted state',
+        { ...won, persisted: { ...won.persisted, links: other.persisted.links } },
+      ],
+      ['the other writer\u2019s winning payload', { ...won, writerA: other.writerB }],
+      [
+        'the other writer\u2019s consumed readings',
+        { ...won, consumption: [other.consumption[1], other.consumption[0]] },
+      ],
+    ];
+    for (const [name, run] of mixes) {
+      assert.ok(compareRace(e, run).mismatches.length > 0, `${name} was accepted`);
+    }
+  });
+
+  it('rejects two successes, two conflicts, an unexpected error, extras, a wrong version and a wrong loser', () => {
+    const won = runWonBy('A');
+    const loser = won.writerB;
+    const bad: Array<[string, ObservedRace, boolean]> = [
+      ['two successes', { ...won, writerB: runWonBy('B').writerB }, true],
+      ['two conflicts', { ...won, writerA: loser }, true],
+      [
+        'an unexpected error',
+        { ...won, writerB: { outcome: { error: 'investigation.uut_mismatch' } } },
+        true,
+      ],
+      [
+        'an extra link',
+        {
+          ...won,
+          persisted: {
+            ...won.persisted,
+            linkCount: 2,
+            links: [...won.persisted.links, ...runWonBy('B').persisted.links],
+          },
+        },
+        false,
+      ],
+      ['an extra audit row', { ...won, audit: [...won.audit, ...runWonBy('B').audit] }, false],
+      ['a missing audit row', { ...won, audit: [] }, false],
+      [
+        'a wrong case version',
+        { ...won, persisted: { ...won.persisted, caseVersions: { [ENTITY_IDS['case.A']]: 3 } } },
+        false,
+      ],
+      [
+        'a loser with the service-level details',
+        { ...won, writerB: { ...loser, payload: { expectedVersion: 1, actualVersion: 1 } } },
+        false,
+      ],
+      [
+        'a loser with the wrong expected version',
+        { ...won, writerB: { ...loser, payload: { expectedVersion: 2 } } },
+        false,
+      ],
+      [
+        'an extra id consumed',
+        {
+          ...won,
+          consumption: [
+            { ids: [...won.consumption[0].ids, 'x'], clock: won.consumption[0].clock },
+            won.consumption[1],
+          ],
+        },
+        false,
+      ],
+      [
+        'a missing clock reading',
+        { ...won, consumption: [won.consumption[0], { ids: won.consumption[1].ids, clock: [] }] },
+        false,
+      ],
+    ];
+    for (const [name, run, noWinner] of bad) {
+      const result = compareRace(e, run);
+      assert.ok(result.mismatches.length > 0, `${name} was accepted`);
+      if (noWinner) assert.equal(result.branch, undefined, `${name} has no winner`);
+    }
   });
 });

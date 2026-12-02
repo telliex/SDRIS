@@ -15,6 +15,12 @@ export interface RaceHandles {
   readonly observer: DatabaseConnection;
   /** A third connection (a pool of one) whose only job is to hold the row lock. */
   readonly holder: DatabaseConnection;
+  /**
+   * The PostgreSQL `application_name` of each writer's own connection pool. When given, the barrier is reached only
+   * when a session with EACH of these names is waiting on a lock, so no unrelated waiting session can satisfy it.
+   * When absent, the barrier counts waiting sessions (the WP-E1 behavior).
+   */
+  readonly writerNames?: readonly [string, string];
 }
 
 export interface RaceTimeouts {
@@ -27,6 +33,8 @@ export interface RaceTimeouts {
 }
 
 export interface WaitingSession {
+  /** The `application_name` of the session: the writer's identity when the writers set one. */
+  readonly applicationName: string;
   readonly state: string | null;
   readonly waitEventType: string | null;
   readonly waitEvent: string | null;
@@ -75,15 +83,28 @@ export async function awaitWithin<T>(promise: Promise<T>, ms: number, what: stri
 export const barrierReached = (blocked: number, writers: number): boolean =>
   Number.isInteger(blocked) && blocked >= writers;
 
+/**
+ * The identified barrier: a waiting session of EVERY named writer. Two unrelated waiting sessions, one writer and one
+ * stranger, or the same writer twice do not satisfy it.
+ */
+export const writersBlocked = (
+  waiting: readonly { readonly applicationName: string }[],
+  writerNames: readonly string[],
+): boolean =>
+  new Set(writerNames).size === writerNames.length &&
+  writerNames.length > 0 &&
+  writerNames.every((name) => waiting.some((session) => session.applicationName === name));
+
 async function pollWaiting(observer: DatabaseConnection): Promise<WaitingSession[]> {
   const rows = (
     await observer.pool.query(
-      `select state, wait_event_type, wait_event, left(query, 60) as query
+      `select application_name, state, wait_event_type, wait_event, left(query, 60) as query
          from pg_stat_activity
         where datname = current_database() and wait_event_type = 'Lock'`,
     )
   ).rows as Record<string, unknown>[];
   return rows.map((row) => ({
+    applicationName: String(row['application_name'] ?? ''),
     state: (row['state'] as string | null) ?? null,
     waitEventType: (row['wait_event_type'] as string | null) ?? null,
     waitEvent: (row['wait_event'] as string | null) ?? null,
@@ -110,6 +131,10 @@ export async function runLinkRace<T>(
   let terminatedBackends = 0;
   let pending: Promise<PromiseSettledResult<T>[]> | undefined;
   let barrier: BarrierEvidence = { reached: false, polls: 0, elapsedMs: 0, waiting: [] };
+  const isReached = (waiting: readonly WaitingSession[]): boolean =>
+    handles.writerNames === undefined
+      ? barrierReached(waiting.length, writers.length)
+      : writersBlocked(waiting, handles.writerNames);
   try {
     await client.query('begin');
     inTransaction = true;
@@ -126,10 +151,10 @@ export async function runLinkRace<T>(
     while (Date.now() - started < timeouts.barrierMs) {
       polls += 1;
       waiting = await pollWaiting(handles.observer);
-      if (barrierReached(waiting.length, writers.length)) break;
+      if (isReached(waiting)) break;
       await delay(timeouts.pollMs ?? 10);
     }
-    const reached = barrierReached(waiting.length, writers.length);
+    const reached = isReached(waiting);
     barrier = { reached, polls, elapsedMs: Date.now() - started, waiting };
     if (!reached) timedOut = 'barrier';
   } finally {

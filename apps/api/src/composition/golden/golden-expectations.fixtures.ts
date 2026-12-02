@@ -1,5 +1,9 @@
 import type { InvestigationErrorCode } from '@sdris/contracts';
-import type { AuditRow, GoldenExpectation } from './golden-expectation-types.fixtures';
+import type {
+  AuditRow,
+  GoldenExpectation,
+  LinkRaceExpectation,
+} from './golden-expectation-types.fixtures';
 
 /**
  * S0-09 WP-C1: independently authored Golden Expectations for six representative Tier-D scenarios. Every value
@@ -1018,6 +1022,156 @@ export const WPD_EXPECTATIONS: readonly GoldenExpectation[] = [
     persisted: { ...CASE_AND_ATTEMPT, caseVersions: { [CASE_A]: MAX_VERSION } },
   },
 ];
+
+// ---- WP-E2: LA-12, the concurrent race, as two complete winner branches -----------------------------------------------------
+//
+// Two writers link different attempts to the same case at version 1 while a third connection holds the row lock. Exactly
+// one links (the case moves to version 2); the other answers the repository concurrency conflict, whose details are
+// `{ expectedVersion }` only (the service-level shape has `actualVersion`; this one does not). Which writer wins is decided
+// by PostgreSQL after the lock is released, so BOTH outcomes are authored in full and independently. Each writer has its
+// own module instance, its own scripted audit id and clock reading (both writers draw one of each before the update),
+// and its own correlation id, so the committed audit row names its winner. The two correlation ids are test-local values;
+// S0-08 declares one valid correlation for the scenario.
+
+export const WPE2_CORRELATION = {
+  writerA: '0190a5b2-0000-4000-8000-000000000032',
+  writerB: '0190a5b2-0000-4000-8000-000000000033',
+} as const;
+
+const RACE_AUDIT_A = '0190a5b1-0000-7000-8000-100000000a20';
+const RACE_AUDIT_B = '0190a5b1-0000-7000-8000-100000000b20';
+/** Writer A's and writer B's scripted clock readings (also the `linkedAt` of the link each would store). */
+const RACE_CLOCK_A = '2026-01-01T00:02:20.000Z';
+const RACE_CLOCK_B = '2026-01-01T00:02:21.000Z';
+
+export const LA12_EXPECTATION: LinkRaceExpectation = {
+  id: 'LA-12',
+  setup: ['case.A', 'attempt.A1', 'attempt.A2'],
+  writers: [
+    { ids: [RACE_AUDIT_A], clock: [RACE_CLOCK_A] },
+    { ids: [RACE_AUDIT_B], clock: [RACE_CLOCK_B] },
+  ],
+  branches: {
+    // Branch A: writer A links A1 as INITIAL_FAILURE; writer B is the loser.
+    A: {
+      writerA: {
+        outcome: 'success',
+        payload: {
+          version: 2,
+          created: true,
+          link: {
+            caseId: CASE_A,
+            attemptId: ATTEMPT_A1,
+            uut: { entityType: 'UUT', id: UUT_A },
+            role: 'INITIAL_FAILURE',
+            linkedAt: RACE_CLOCK_A,
+          },
+        },
+      },
+      writerB: {
+        outcome: { error: 'investigation.concurrency_conflict' },
+        payload: { expectedVersion: 1 },
+      },
+      audit: [
+        {
+          auditId: RACE_AUDIT_A,
+          action: 'investigation.attempt_linked',
+          actor: { entityType: 'Actor', id: ENGINEER },
+          actorKind: 'HUMAN',
+          subject: { entityType: 'InvestigationCase', id: CASE_A },
+          caseId: CASE_A,
+          occurredAt: RACE_CLOCK_A,
+          correlationId: WPE2_CORRELATION.writerA,
+          causationId: null,
+          source: 'test',
+          schemaVersion: 1,
+          details: {
+            attemptId: ATTEMPT_A1,
+            role: 'INITIAL_FAILURE',
+            versionBefore: 1,
+            versionAfter: 2,
+          },
+        },
+      ],
+      persisted: {
+        uutCount: 1,
+        attemptCount: 2,
+        caseCount: 1,
+        linkCount: 1,
+        caseVersions: { [CASE_A]: 2 },
+        links: [
+          {
+            caseId: CASE_A,
+            attemptId: ATTEMPT_A1,
+            uutId: UUT_A,
+            role: 'INITIAL_FAILURE',
+            linkedAt: RACE_CLOCK_A,
+          },
+        ],
+        auditTotal: 1,
+      },
+    },
+    // Branch B: writer B links A2 as RETEST; writer A is the loser.
+    B: {
+      writerA: {
+        outcome: { error: 'investigation.concurrency_conflict' },
+        payload: { expectedVersion: 1 },
+      },
+      writerB: {
+        outcome: 'success',
+        payload: {
+          version: 2,
+          created: true,
+          link: {
+            caseId: CASE_A,
+            attemptId: ATTEMPT_A2,
+            uut: { entityType: 'UUT', id: UUT_A },
+            role: 'RETEST',
+            linkedAt: RACE_CLOCK_B,
+          },
+        },
+      },
+      audit: [
+        {
+          auditId: RACE_AUDIT_B,
+          action: 'investigation.attempt_linked',
+          actor: { entityType: 'Actor', id: ENGINEER },
+          actorKind: 'HUMAN',
+          subject: { entityType: 'InvestigationCase', id: CASE_A },
+          caseId: CASE_A,
+          occurredAt: RACE_CLOCK_B,
+          correlationId: WPE2_CORRELATION.writerB,
+          causationId: null,
+          source: 'test',
+          schemaVersion: 1,
+          details: {
+            attemptId: ATTEMPT_A2,
+            role: 'RETEST',
+            versionBefore: 1,
+            versionAfter: 2,
+          },
+        },
+      ],
+      persisted: {
+        uutCount: 1,
+        attemptCount: 2,
+        caseCount: 1,
+        linkCount: 1,
+        caseVersions: { [CASE_A]: 2 },
+        links: [
+          {
+            caseId: CASE_A,
+            attemptId: ATTEMPT_A2,
+            uutId: UUT_A,
+            role: 'RETEST',
+            linkedAt: RACE_CLOCK_B,
+          },
+        ],
+        auditTotal: 1,
+      },
+    },
+  },
+};
 
 // ---- everything authored so far ---------------------------------------------------------------------------------------
 

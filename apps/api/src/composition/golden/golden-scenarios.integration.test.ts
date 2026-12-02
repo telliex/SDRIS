@@ -19,17 +19,20 @@ import type {
   LinkRaceExpectation,
   Mismatch,
   ObservedRace,
+  RaceComparison,
   ObservedScenario,
   PersistedState,
 } from './golden-expectation-types.fixtures';
 import {
   GOLDEN_CORRELATION,
   GOLDEN_EXPECTATIONS,
+  LA12_EXPECTATION,
   WPC1_SCENARIO_IDS,
   WPC2A_SCENARIO_IDS,
   WPC2B1_SCENARIO_IDS,
   WPC2B2_SCENARIO_IDS,
   WPD_SCENARIO_IDS,
+  WPE2_CORRELATION,
 } from './golden-expectations.fixtures';
 import { createGoldenRun, type GoldenDefaults } from './golden-executor.fixtures';
 import { auditDelta, readAuditRows, readPersistedState } from './golden-observer.fixtures';
@@ -250,6 +253,191 @@ async function execute(scenario: Scenario, expectation: GoldenExpectation): Prom
   });
 }
 
+// ---- LA-12: one execution of the race against the two complete winner branches ---------------------------------------------
+
+/** The two writers connect under these names, so the barrier can identify them among all sessions. */
+const WRITER_A_NAME = 'golden-race-a';
+const WRITER_B_NAME = 'golden-race-b';
+
+const withApplicationName = (url: string, name: string): string => {
+  const u = new URL(url);
+  u.searchParams.set('application_name', name);
+  return u.toString();
+};
+
+/** The result of one race, whole: everything a G5 run must record before the next run starts. */
+interface RaceRecord {
+  readonly label: string;
+  readonly winner: 'A' | 'B' | null;
+  readonly timedOut: string | null;
+  readonly barrier: {
+    reached: boolean;
+    polls: number;
+    elapsedMs: number;
+    waitingApplications: string[];
+  };
+  readonly writerA: ObservedRace['writerA'];
+  readonly writerB: ObservedRace['writerB'];
+  readonly consumption: ObservedRace['consumption'];
+  readonly audit: ObservedRace['audit'];
+  readonly persisted: PersistedState;
+  readonly holderTransactionEnded: boolean;
+  readonly holderReleased: boolean;
+  readonly idleInTransactionAfter: number;
+  readonly terminatedBackends: number;
+  readonly integrity: string[];
+  readonly mismatches: string[];
+  readonly database: { name: string; dropped: boolean; dropError: string | null };
+  readonly durationMs: number;
+}
+
+/** Everything that makes a race record a pass: one complete branch, an identified barrier, and clean integrity. */
+function raceProblems(record: RaceRecord): string[] {
+  const problems: string[] = [];
+  if (record.timedOut !== null) problems.push(`a bounded wait expired: ${record.timedOut}`);
+  if (!record.barrier.reached)
+    problems.push('both identified writers did not reach the lock barrier');
+  if (record.winner === null) problems.push('no single winner');
+  if (!record.holderTransactionEnded) problems.push('the holder transaction was not ended');
+  if (!record.holderReleased) problems.push('the holder connection was not released');
+  if (record.idleInTransactionAfter !== 0) problems.push('a transaction was left open');
+  if (record.terminatedBackends !== 0) problems.push('backends had to be terminated');
+  if (!record.database.dropped)
+    problems.push(`the database was not dropped: ${record.database.dropError}`);
+  problems.push(...record.integrity, ...record.mismatches);
+  return problems;
+}
+
+/**
+ * Runs LA-12 once in its own fresh database. The two writers have their own connection pools and `application_name`s,
+ * their own module instances and their own scripts; a third connection holds the row lock; the lock is released only
+ * after a waiting session of EACH writer is observed. The observation is compared with the two complete branches.
+ */
+async function executeRace(label: string): Promise<RaceRecord> {
+  const started = Date.now();
+  const scenario = scenarios.find((s) => s.id === 'LA-12');
+  assert.ok(scenario && Array.isArray(scenario.request), 'LA-12 is the S0-08 race scenario');
+  const [requestA, requestB] = scenario.request as unknown as [unknown, unknown];
+  const expectation = LA12_EXPECTATION;
+  const index = databases.length;
+
+  const partial = await withIsolatedDatabase(label, async (handles) => {
+    await seedEntities(handles.connection, expectation.setup, fixtures);
+    const writerA = createDatabase(withApplicationName(handles.url, WRITER_A_NAME), { max: 2 });
+    const writerB = createDatabase(withApplicationName(handles.url, WRITER_B_NAME), { max: 2 });
+    const holder = createDatabase(handles.url, { max: 1 });
+    try {
+      const runA = createGoldenRun(
+        { connection: writerA, observer: handles.observer },
+        {
+          defaults,
+          ids: { script: expectation.writers[0].ids, exhaustion: 'extend' },
+          clock: { script: expectation.writers[0].clock, exhaustion: 'extend' },
+        },
+      );
+      const runB = createGoldenRun(
+        { connection: writerB, observer: handles.observer },
+        {
+          defaults,
+          ids: { script: expectation.writers[1].ids, exhaustion: 'extend' },
+          clock: { script: expectation.writers[1].clock, exhaustion: 'extend' },
+        },
+      );
+      const contextOf = (run: typeof runA, correlationId: string) =>
+        buildContext(run.issuer, {
+          principal: scenario.principal,
+          correlation: 'valid',
+          correlationId,
+        });
+      const contextA = contextOf(runA, WPE2_CORRELATION.writerA);
+      const contextB = contextOf(runB, WPE2_CORRELATION.writerB);
+      const baseline = await readAuditRows(handles.observer);
+      const seeded = await snapshotEntities(handles.observer);
+
+      const race = await runLinkRace(
+        { observer: handles.observer, holder, writerNames: [WRITER_A_NAME, WRITER_B_NAME] },
+        ENTITY_IDS['case.A'],
+        [
+          () => invokeOperation(runA.service, contextA, 'linkAttempt', requestA as never),
+          () => invokeOperation(runB.service, contextB, 'linkAttempt', requestB as never),
+        ],
+        { barrierMs: 10_000, resultMs: 10_000 },
+      );
+
+      const project = (settled: PromiseSettledResult<unknown>) =>
+        settled.status === 'fulfilled'
+          ? projectOutcome(settled.value)
+          : { outcome: 'success' as const, payload: { threw: String(settled.reason) } };
+      const afterAudit = await readAuditRows(handles.observer);
+      const observed: ObservedRace = {
+        consumption: [
+          { ids: [...runA.ids.values], clock: [...runA.clock.values] },
+          { ids: [...runB.ids.values], clock: [...runB.clock.values] },
+        ],
+        writerA: project(race.settled[0]),
+        writerB: project(race.settled[1]),
+        audit: auditDelta(baseline, afterAudit),
+        persisted: await readPersistedState(handles.observer),
+      };
+      const integrity: string[] = [];
+      if (
+        JSON.stringify(afterAudit.filter((r) => baseline.some((b) => b.auditId === r.auditId))) !==
+        JSON.stringify(baseline)
+      ) {
+        integrity.push('a baseline audit row was changed or removed');
+      }
+      const after = await snapshotEntities(handles.observer);
+      for (const table of ENTITY_TABLES) {
+        for (const row of seeded[table] ?? []) {
+          if (!(after[table] ?? []).includes(row))
+            integrity.push(`a seeded ${table} row changed: ${row}`);
+        }
+      }
+      const idle = (
+        await handles.observer.pool.query(
+          "select count(*)::int as n from pg_stat_activity where datname = current_database() and state like 'idle in transaction%'",
+        )
+      ).rows[0]?.n as number;
+      return { race, observed, integrity, idle };
+    } finally {
+      await writerA.close();
+      await writerB.close();
+      await holder.close();
+    }
+  });
+
+  const dbRecord = databases[index]!;
+  const comparison: RaceComparison = compareRace(expectation, partial.observed);
+  return {
+    label,
+    winner: comparison.branch ?? null,
+    timedOut: partial.race.timedOut ?? null,
+    barrier: {
+      reached: partial.race.barrier.reached,
+      polls: partial.race.barrier.polls,
+      elapsedMs: partial.race.barrier.elapsedMs,
+      waitingApplications: partial.race.barrier.waiting.map((w) => w.applicationName).sort(),
+    },
+    writerA: partial.observed.writerA,
+    writerB: partial.observed.writerB,
+    consumption: partial.observed.consumption,
+    audit: partial.observed.audit,
+    persisted: partial.observed.persisted,
+    holderTransactionEnded: partial.race.holderTransactionEnded,
+    holderReleased: partial.race.holderReleased,
+    idleInTransactionAfter: partial.idle,
+    terminatedBackends: partial.race.terminatedBackends,
+    integrity: partial.integrity,
+    mismatches: comparison.mismatches.map(describeMismatch),
+    database: {
+      name: dbRecord.name,
+      dropped: dbRecord.dropped,
+      dropError: dbRecord.dropError ?? null,
+    },
+    durationMs: Date.now() - started,
+  };
+}
+
 describe('S0-09 golden scenarios, Tier D, C and V (WP-C1 to WP-D) (real PostgreSQL, one database each)', () => {
   it('selects exactly the authorized scenarios, each declared by S0-08 and none the race', () => {
     assert.deepEqual(
@@ -263,6 +451,7 @@ describe('S0-09 golden scenarios, Tier D, C and V (WP-C1 to WP-D) (real PostgreS
       ],
     );
     assert.equal(new Set(GOLDEN_EXPECTATIONS.map((e) => e.id)).size, 45);
+    assert.equal(LA12_EXPECTATION.id, 'LA-12', 'the 46th scenario is the race');
     for (const expectation of GOLDEN_EXPECTATIONS) {
       const scenario = scenarios.find((s) => s.id === expectation.id);
       assert.ok(scenario, `${expectation.id} is an S0-08 scenario`);
@@ -293,8 +482,19 @@ describe('S0-09 golden scenarios, Tier D, C and V (WP-C1 to WP-D) (real PostgreS
     });
   }
 
+  it('LA-12: one race, both identified writers at the lock barrier, exactly one complete winner branch', async () => {
+    const record = await executeRace('LA-12');
+    assert.deepEqual(raceProblems(record), [], `LA-12 failed: ${JSON.stringify(record)}`);
+    assert.deepEqual(record.barrier.waitingApplications, [WRITER_A_NAME, WRITER_B_NAME]);
+    assert.ok(record.winner === 'A' || record.winner === 'B');
+    console.log(
+      `LA-12 winner ${record.winner}, barrier ${record.barrier.polls} polls in ${record.barrier.elapsedMs} ms, ` +
+        `${record.durationMs} ms in total`,
+    );
+  });
+
   it('every database this run created is gone', async () => {
-    assert.ok(databases.length >= GOLDEN_EXPECTATIONS.length);
+    assert.ok(databases.length >= GOLDEN_EXPECTATIONS.length + 1);
     await assertDatabasesGone(databases);
   });
 
@@ -515,6 +715,70 @@ describe(
           [],
           'LA-12 diverges from the hypothesis',
         );
+      },
+    );
+  },
+);
+
+// ---- WP-E2 G5: twenty consecutive isolated feasibility runs (separately gated) ---------------------------------------------------
+//
+// Skipped unless `SDRIS_GOLDEN_G5_FEASIBILITY=1`, so it never runs with the ordinary suite. Each run is complete and
+// recorded before the next starts. The first failure stops the entry: nothing is retried, the count is not restarted
+// and no expectation is touched.
+
+const G5_ENABLED = process.env['SDRIS_GOLDEN_G5_FEASIBILITY'] === '1';
+const G5_RUNS = 20;
+
+describe(
+  'S0-09 WP-E2 G5 feasibility: 20 consecutive isolated LA-12 runs',
+  {
+    skip: G5_ENABLED
+      ? false
+      : 'set SDRIS_GOLDEN_G5_FEASIBILITY=1 to run the 20-run feasibility entry',
+  },
+  () => {
+    it(
+      'every run satisfies exactly one complete winner branch, with a clean barrier and cleanup',
+      { timeout: 300_000 },
+      async () => {
+        const probe = await createIsolatedDatabase();
+        const admin = createDatabase(withDatabase(probe.url, 'postgres'), { max: 1 });
+        const records: RaceRecord[] = [];
+        try {
+          for (let run = 1; run <= G5_RUNS; run += 1) {
+            const record = await executeRace(`LA-12-G5-${run}`);
+            const onServer = (
+              await admin.pool.query('select datname from pg_database where datname = $1', [
+                record.database.name,
+              ])
+            ).rows.length;
+            const problems = raceProblems(record);
+            if (onServer !== 0) problems.push('the database still exists on the server');
+            records.push(record);
+            // Recorded in full before the next run starts.
+            console.log(
+              `G5 run ${run}/${G5_RUNS}: ${problems.length === 0 ? 'PASS' : 'FAIL'} winner=${record.winner} ` +
+                `barrier=${record.barrier.polls}polls/${record.barrier.elapsedMs}ms total=${record.durationMs}ms ` +
+                `dropped=${record.database.dropped}`,
+            );
+            if (problems.length > 0) {
+              console.log(`G5 run ${run} FAILED: ${JSON.stringify({ problems, record })}`);
+              assert.fail(`G5 run ${run} failed (stop, no retry): ${problems.join('; ')}`);
+            }
+          }
+        } finally {
+          const wins = {
+            A: records.filter((r) => r.winner === 'A').length,
+            B: records.filter((r) => r.winner === 'B').length,
+          };
+          console.log(
+            `G5 completed ${records.length}/${G5_RUNS} runs; winners ${JSON.stringify(wins)}`,
+          );
+          await admin.close();
+          await probe.drop();
+        }
+        assert.equal(records.length, G5_RUNS);
+        assert.deepEqual(records.flatMap(raceProblems), []);
       },
     );
   },
