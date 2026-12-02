@@ -117,6 +117,9 @@ jobs:
 
       # A-02: this job deliberately has no build step and no dependency on `static`. If `pnpm test` fails only because a
       # build output is missing, that is a stop gate for the Engineering Owner, not a reason to add a build here.
+      - name: hold the unit job open so the run can be cancelled
+        run: sleep 900
+
       - name: pnpm test (database-free)
         run: pnpm test
 
