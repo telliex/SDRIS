@@ -1,0 +1,146 @@
+# S0-10 Package A: static, unit and aggregate quality gates.
+# Specification: docs/specs/S0-10-ci-quality-gates.md (sections 4, 5). Decisions: docs/specs/S0-10-owner-decision-register.md.
+#
+# Package A only. There is NO PostgreSQL job yet (Package B), so `ci-gate` here aggregates `static` and `unit` only
+# and is NOT the complete S0-10 quality gate. No required check or ruleset is enabled by this file.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Least privilege: the workflow token can only read the repository. No secret and no pull_request_target.
+permissions:
+  contents: read
+
+# Specification 4.4 (Q-10). Pull requests share one group per workflow and pull request, so a newer commit cancels the
+# superseded run. Every push to main and every manual dispatch gets a group unique to the run, so no other run can
+# cancel or replace it (a pending run in a shared group would be replaced even with cancel-in-progress: false).
+# Unverified until real execution evidence is collected (A-15).
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request'
+    && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number)
+    || format('{0}-run-{1}-{2}', github.workflow, github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  static:
+    name: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the workflow commit
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (version from the packageManager field)
+        # pnpm/action-setup v6.1.1
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+
+      - name: Set up Node 22 (floating patch) with the pnpm store cache
+        # actions/setup-node v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Record the resolved versions
+        run: |
+          echo "node $(node -v)"
+          echo "pnpm $(pnpm -v)"
+          echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: check:structure
+        run: pnpm check:structure
+
+      - name: check:architecture
+        run: pnpm check:architecture
+
+      - name: typecheck
+        run: pnpm typecheck
+
+      - name: lint
+        run: pnpm lint
+
+      - name: format:check
+        run: pnpm format:check
+
+      - name: build
+        run: pnpm build
+
+  unit:
+    name: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the workflow commit
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (version from the packageManager field)
+        # pnpm/action-setup v6.1.1
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+
+      - name: Set up Node 22 (floating patch) with the pnpm store cache
+        # actions/setup-node v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Record the resolved versions
+        run: |
+          echo "node $(node -v)"
+          echo "pnpm $(pnpm -v)"
+          echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      # A-02: this job deliberately has no build step and no dependency on `static`. If `pnpm test` fails only because a
+      # build output is missing, that is a stop gate for the Engineering Owner, not a reason to add a build here.
+      - name: pnpm test (database-free)
+        run: pnpm test
+
+  ci-gate:
+    name: ci-gate
+    # Runs even when a dependency failed, was cancelled or was skipped, and then fails unless each is exactly `success`.
+    if: ${{ always() }}
+    needs: [static, unit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every dependency to have succeeded
+        env:
+          STATIC_RESULT: ${{ needs.static.result }}
+          UNIT_RESULT: ${{ needs.unit.result }}
+        run: |
+          status=0
+          for entry in "static=${STATIC_RESULT}" "unit=${UNIT_RESULT}"; do
+            job="${entry%%=*}"
+            result="${entry#*=}"
+            echo "${job}: ${result:-<missing>}"
+            if [ "${result}" != "success" ]; then
+              echo "::error title=ci-gate::required job '${job}' did not succeed (result: ${result:-<missing>})"
+              status=1
+            fi
+          done
+          exit "${status}"
