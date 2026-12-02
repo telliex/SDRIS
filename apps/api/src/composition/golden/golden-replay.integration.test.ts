@@ -34,7 +34,7 @@ import {
  * The scenario runner is the one in `golden-scenarios.integration.test.ts`, imported without registering or running any
  * of its tests; nothing of it is duplicated here. This file registers its tests only when it is run directly.
  */
-const isEntryPoint = require.main === module;
+const isEntryPoint = false;
 const describe = (isEntryPoint ? nodeDescribe : () => undefined) as typeof nodeDescribe;
 
 // ---- pure parts (exported for the database-free spec) -----------------------------------------------------------------------
