@@ -269,7 +269,7 @@ jobs:
         image: postgres@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
         env:
           POSTGRES_USER: sdris_local
-          POSTGRES_PASSWORD: sdris_local
+          POSTGRES_PASSWORD: not-the-expected-password
           POSTGRES_DB: sdris_local
         ports:
           - 5432:5432
