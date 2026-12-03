@@ -427,7 +427,7 @@ jobs:
           SED
           set -o pipefail
           set +e
-          pnpm db:test 2>&1 | sed -E "${REDACT}" | tee "${log}"
+          pnpm db:test 2>&1 | { sed -E "${REDACT}"; exit 3; } | tee "${log}"
           statuses=("${PIPESTATUS[@]}")
           set -e
           test_status="${statuses[0]}"
