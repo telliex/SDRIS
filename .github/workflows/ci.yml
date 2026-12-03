@@ -1,8 +1,8 @@
 # S0-10 Package A: static, unit and aggregate quality gates.
 # Specification: docs/specs/S0-10-ci-quality-gates.md (sections 4, 5). Decisions: docs/specs/S0-10-owner-decision-register.md.
 #
-# Package A only. There is NO PostgreSQL job yet (Package B), so `ci-gate` here aggregates `static` and `unit` only
-# and is NOT the complete S0-10 quality gate. No required check or ruleset is enabled by this file.
+# Package A (static, unit) and Package B (db-tests with the Golden discovery checker). `ci-gate` aggregates the three.
+# Package C (diagnostic artifacts) is not implemented. No required check or ruleset is enabled by this file.
 name: ci
 
 on:
@@ -120,11 +120,211 @@ jobs:
       - name: pnpm test (database-free)
         run: pnpm test
 
+  db-tests:
+    name: db-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Q-02: the PostgreSQL 16.14 multi-architecture index, pinned by digest (resolved from the registry on 2026-12-02;
+      # its linux/amd64 manifest is sha256:670391653713782e51974845b217c56fed4dd8729142299c43c919a8d3e15e00).
+      # The service image below must carry the same digest (the `services` block cannot read `env`); a step compares them.
+      POSTGRES_IMAGE: postgres@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+    # The job runs on the runner host, not in a job container: the database safety guard accepts only localhost, and a
+    # container would reach the service by its service name. The guard is not relaxed.
+    services:
+      postgres:
+        image: postgres@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+        env:
+          POSTGRES_USER: sdris_local
+          POSTGRES_PASSWORD: sdris_local
+          POSTGRES_DB: sdris_local
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sdris_local -d sdris_local"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - name: Check out the workflow commit
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (version from the packageManager field)
+        # pnpm/action-setup v6.1.1
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+
+      - name: Set up Node 22 (floating patch) with the pnpm store cache
+        # actions/setup-node v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Record the resolved versions
+        run: |
+          echo "node $(node -v)"
+          echo "pnpm $(pnpm -v)"
+          echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown} $(uname -m)"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      # Q-02: the restore-isolation test runs `docker run postgres:16` itself. Pre-pull the pinned digest and tag it
+      # locally as postgres:16 so that test uses the pinned image. This is a verification, not an assumption: every
+      # check below fails the job, and a floating image is never used as a fallback.
+      - name: Pin the PostgreSQL image (pre-pull, retag, verify identity and platform)
+        run: |
+          docker version --format 'docker client {{.Client.Version}}, server {{.Server.Version}}, server platform {{.Server.Os}}/{{.Server.Arch}}'
+          docker pull "${POSTGRES_IMAGE}"
+          docker tag "${POSTGRES_IMAGE}" postgres:16
+          docker image inspect postgres:16 --format 'postgres:16 -> id={{.Id}} os/arch={{.Os}}/{{.Architecture}} repoDigests={{json .RepoDigests}}'
+          server_arch="$(docker version --format '{{.Server.Arch}}')"
+          image_arch="$(docker image inspect postgres:16 --format '{{.Architecture}}')"
+          if [ "${image_arch}" != "${server_arch}" ]; then
+            echo "::error title=image platform::the pinned image is ${image_arch} but the runner is ${server_arch}"
+            exit 1
+          fi
+          pinned_digest="${POSTGRES_IMAGE#postgres@}"
+          if ! docker image inspect postgres:16 --format '{{json .RepoDigests}}' | grep -F "${pinned_digest}" >/dev/null; then
+            echo "::error title=image digest::postgres:16 does not carry the pinned digest ${pinned_digest}"
+            exit 1
+          fi
+          service_container="$(docker ps --filter publish=5432 --format '{{.ID}}' | head -n 1)"
+          if [ -z "${service_container}" ]; then
+            echo "::error title=service container::no running container publishes port 5432"
+            exit 1
+          fi
+          service_image_id="$(docker inspect "${service_container}" --format '{{.Image}}')"
+          pinned_image_id="$(docker image inspect postgres:16 --format '{{.Id}}')"
+          echo "service container ${service_container} runs image id ${service_image_id}"
+          if [ "${service_image_id}" != "${pinned_image_id}" ]; then
+            echo "::error title=service image::the service container does not run the pinned image"
+            exit 1
+          fi
+          echo "the service container and postgres:16 are the same pinned image (${pinned_digest})"
+
+      - name: PostgreSQL readiness (a successful SQL query is required)
+        run: |
+          pnpm --filter @sdris/database exec node - <<'EOF'
+          const { Client } = require('pg');
+          // The synthetic default of infrastructure/database/src/config.ts: the URL the tests use when DATABASE_URL is unset.
+          const url = 'postgresql://sdris_local:sdris_local@localhost:5432/sdris_local';
+          (async () => {
+            for (let attempt = 1; attempt <= 30; attempt += 1) {
+              const client = new Client({ connectionString: url });
+              try {
+                await client.connect();
+                const { rows } = await client.query(
+                  `select current_setting('server_version') as version,
+                          current_setting('server_version_num')::int as version_num,
+                          version() as banner, current_user as role, current_database() as database,
+                          (select rolcreatedb or rolsuper from pg_roles where rolname = current_user) as can_create_db`,
+                );
+                await client.end();
+                console.log(JSON.stringify(rows[0]));
+                if (rows[0].version_num < 160000 || rows[0].version_num >= 170000) {
+                  console.error('the server is not PostgreSQL 16');
+                  process.exit(1);
+                }
+                if (rows[0].can_create_db !== true) {
+                  console.error('the role cannot create databases');
+                  process.exit(1);
+                }
+                return;
+              } catch (error) {
+                console.log(`readiness attempt ${attempt}/30: ${error.message}`);
+                await client.end().catch(() => undefined);
+                await new Promise((resolve) => setTimeout(resolve, 2000));
+              }
+            }
+            console.error('PostgreSQL did not answer a SQL query within 60 seconds');
+            process.exit(1);
+          })();
+          EOF
+
+      - name: Databases before the tests
+        run: |
+          # Logs stay outside the checkout and are never tracked or uploaded (Package C owns diagnostics).
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          mkdir -p "${S0_10_DIR}"
+          pnpm --filter @sdris/database exec node - <<'EOF' | tee "${S0_10_DIR}/databases-before.txt"
+          const { Client } = require('pg');
+          const url = 'postgresql://sdris_local:sdris_local@localhost:5432/sdris_local';
+          (async () => {
+            const client = new Client({ connectionString: url });
+            await client.connect();
+            const { rows } = await client.query('select datname from pg_database order by 1');
+            await client.end();
+            for (const row of rows) console.log(row.datname);
+          })().catch((error) => {
+            console.error(error.message);
+            process.exit(1);
+          });
+          EOF
+
+      # The complete, unmodified `pnpm db:test`: no subset, no retry, no continue-on-error. The exit code is preserved
+      # through `tee` (pipefail), and the next steps run even when this one fails.
+      - name: pnpm db:test (complete)
+        run: |
+          # Logs stay outside the checkout and are never tracked or uploaded (Package C owns diagnostics).
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          mkdir -p "${S0_10_DIR}"
+          status=0
+          pnpm db:test 2>&1 | tee "${S0_10_DIR}/db-test.log" || status="${PIPESTATUS[0]}"
+          echo "pnpm db:test exit code: ${status}"
+          exit "${status}"
+
+      # Specification 7: the discovery contract. It runs after the tests, also when they failed, and cannot make a
+      # failing `pnpm db:test` pass (that step has already failed the job).
+      - name: Test discovery contract (markers M-1 to M-7, skips, TODOs, summaries)
+        if: ${{ always() }}
+        run: |
+          # Logs stay outside the checkout and are never tracked or uploaded (Package C owns diagnostics).
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          set +e
+          node scripts/ci/check-test-discovery.mjs "${S0_10_DIR}/db-test.log" --inventory "${S0_10_DIR}/discovery.json"
+          status=$?
+          if [ -f "${S0_10_DIR}/discovery.json" ]; then
+            node -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log('discovery inventory: '+JSON.stringify({ok:d.ok,totals:d.inventory.totals,streams:d.inventory.streams.map(s=>[s.stream,s.tests,s.pass,s.suites]),markers:Object.fromEntries(Object.entries(d.inventory.markers).map(([k,v])=>[k,[v.status,v.directive,v.children]])),skipRecords:d.inventory.skipRecords.map(r=>r.path),scenarios:d.inventory.scenarioIds.length}))" "${S0_10_DIR}/discovery.json" | tee -a "${GITHUB_STEP_SUMMARY}"
+          fi
+          exit "${status}"
+
+      - name: Database cleanup verification (no disposable database may remain)
+        if: ${{ always() }}
+        run: |
+          # Logs stay outside the checkout and are never tracked or uploaded (Package C owns diagnostics).
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          mkdir -p "${S0_10_DIR}"
+          pnpm --filter @sdris/database exec node - <<'EOF' | tee "${S0_10_DIR}/databases-after.txt"
+          const { Client } = require('pg');
+          const url = 'postgresql://sdris_local:sdris_local@localhost:5432/sdris_local';
+          (async () => {
+            const client = new Client({ connectionString: url });
+            await client.connect();
+            const { rows } = await client.query('select datname from pg_database order by 1');
+            await client.end();
+            for (const row of rows) console.log(row.datname);
+          })().catch((error) => {
+            console.error(error.message);
+            process.exit(1);
+          });
+          EOF
+          leftover="$(grep -E '^sdris_test_' "${S0_10_DIR}/databases-after.txt" || true)"
+          if [ -n "${leftover}" ]; then
+            echo "::error title=database cleanup::disposable databases remain after the tests:"
+            echo "${leftover}"
+            exit 1
+          fi
+          echo "no sdris_test_ database remains"
+
   ci-gate:
     name: ci-gate
     # Runs even when a dependency failed, was cancelled or was skipped, and then fails unless each is exactly `success`.
     if: ${{ always() }}
-    needs: [static, unit]
+    needs: [static, unit, db-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -132,9 +332,10 @@ jobs:
         env:
           STATIC_RESULT: ${{ needs.static.result }}
           UNIT_RESULT: ${{ needs.unit.result }}
+          DB_TESTS_RESULT: ${{ needs.db-tests.result }}
         run: |
           status=0
-          for entry in "static=${STATIC_RESULT}" "unit=${UNIT_RESULT}"; do
+          for entry in "static=${STATIC_RESULT}" "unit=${UNIT_RESULT}" "db-tests=${DB_TESTS_RESULT}"; do
             job="${entry%%=*}"
             result="${entry#*=}"
             echo "${job}: ${result:-<missing>}"
