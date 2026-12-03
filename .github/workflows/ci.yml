@@ -410,56 +410,61 @@ jobs:
 
       # The complete, unmodified `pnpm db:test`: no subset, no retry, no continue-on-error. The exit code is preserved
       # through `tee` (pipefail), and the next steps run even when this one fails.
-      # The complete, unmodified `pnpm db:test`. Its output passes through a connection-string sanitizer BEFORE it reaches the
-      # runner console or db-test.log, so neither ever holds a postgres:// or postgresql:// URL (a failing assertion can
-      # quote one). Four stages are checked: pnpm db:test, the sed redaction, the fragment guard and tee. A failing test,
-      # sanitizer, guard or log writer each fail the step, and an unsanitized copy is never kept or printed as a fallback.
-      #   1. userinfo pass: everything between the scheme and the LAST @ before the next slash or whitespace is replaced, so
-      #      punctuation or extra @ characters inside a password cannot end the match early;
-      #   2. URL pass: the rest of the URL up to whitespace, a quote, a backtick, an angle bracket or a closing parenthesis;
-      #   3. guard: a line that still looks like it holds a fragment (a marker directly followed by a terminator character and
-      #      then a word character, a marker followed later on the line by an @, or a leftover userinfo marker) is replaced by
-      #      a placeholder line BEFORE it is printed, and the step fails.
-      - name: pnpm db:test (complete, connection strings redacted)
+      # The complete, unmodified `pnpm db:test`. Its output passes line by line through a fail-closed guard BEFORE it reaches
+      # the runner console or db-test.log: a line that contains a PostgreSQL URL scheme (postgres:// or postgresql://, any
+      # letter case, also in its backslash-escaped or percent-encoded form) is replaced ENTIRELY by a fixed placeholder, so no
+      # substring of it (password, user, host, path, query) is ever forwarded, and the guard then fails the step even when
+      # every test passed. The guard sees the original stream: no punctuation-based redaction runs first, so there is no
+      # heuristic boundary to get wrong. Unsupported: a scheme split or obfuscated beyond these forms, and any other secret
+      # format (key=value strings, PGPASSWORD, tokens). Three stages are checked: pnpm db:test, the guard and tee.
+      - name: pnpm db:test (complete, PostgreSQL URL lines withheld)
         run: |
           # The evidence directory is outside the checkout; only the explicit allowlist below is ever uploaded.
           S0_10_DIR="${RUNNER_TEMP}/s0-10"
           mkdir -p "${S0_10_DIR}"
           log="${S0_10_DIR}/db-test.log"
-          read -r -d '' REDACT_USERINFO <<'SED' || true
-          s#([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?://)[^[:space:]/]*@#\1[REDACTED-USERINFO]@#g
-          SED
-          read -r -d '' REDACT_URL <<'SED' || true
-          s#[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?://[^[:space:]"'`<>)]*#[REDACTED-POSTGRES-URL]#g
-          SED
           read -r -d '' GUARD <<'AWK' || true
-          /\[REDACTED-POSTGRES-URL\][)'"`<>][A-Za-z0-9%_@]|\[REDACTED-POSTGRES-URL\].*@|\[REDACTED-USERINFO\]/ {
-            print "[LINE WITHHELD: possible connection-string fragment after redaction]"
-            flagged = 1
-            next
+          BEGIN {
+            n = split("postgres:// postgresql:// postgres:\\/\\/ postgresql:\\/\\/ postgres%3a%2f%2f postgresql%3a%2f%2f", patterns, " ")
           }
-          { print }
+          {
+            line = tolower($0)
+            for (i = 1; i <= n; i++) {
+              if (index(line, patterns[i]) > 0) {
+                print "[LINE WITHHELD: PostgreSQL URL detected]"
+                flagged = 1
+                next
+              }
+            }
+            print
+          }
           END { exit flagged ? 4 : 0 }
           AWK
           set -o pipefail
           set +e
-          pnpm db:test 2>&1 | sed -E -e "${REDACT_USERINFO}" -e "${REDACT_URL}" | awk "${GUARD}" | tee "${log}"
+          pnpm db:test 2>&1 | LC_ALL=C awk "${GUARD}" | tee "${log}"
           statuses=("${PIPESTATUS[@]}")
           set -e
           test_status="${statuses[0]}"
-          sanitizer_status="${statuses[1]}"
-          guard_status="${statuses[2]}"
-          writer_status="${statuses[3]}"
+          guard_status="${statuses[1]}"
+          writer_status="${statuses[2]}"
           echo "pnpm db:test exit code: ${test_status}"
-          echo "sanitizer exit code: ${sanitizer_status}; fragment guard exit code: ${guard_status}; log writer exit code: ${writer_status}"
-          if [ "${sanitizer_status}" != "0" ] || [ "${guard_status}" != "0" ] || [ "${writer_status}" != "0" ]; then
+          echo "URL guard exit code: ${guard_status} (0 none withheld, 4 at least one line withheld); log writer exit code: ${writer_status}"
+          # A guard that crashed, or a log that could not be written, leaves untrustworthy evidence: discard it.
+          if { [ "${guard_status}" != "0" ] && [ "${guard_status}" != "4" ]; } || [ "${writer_status}" != "0" ]; then
             : > "${log}" 2> /dev/null || true
-            echo "::error title=log sanitation::the sanitizer, the fragment guard or the log writer failed; the log is not trustworthy evidence"
+            echo "::error title=log sanitation::the URL guard or the log writer failed; the log is not trustworthy evidence"
             exit 1
           fi
-          if grep -Eiq 'postgres(ql)?://' "${log}"; then
+          # Defense in depth: no scheme may be present in what was written.
+          if grep -Eiq 'postgres(ql)?(://|:\\/\\/|%3a%2f%2f)' "${log}"; then
             : > "${log}"
-            echo "::error title=log sanitation::a connection string survived sanitation; the log was discarded"
+            echo "::error title=log sanitation::a PostgreSQL URL scheme survived the guard; the log was discarded"
+            exit 1
+          fi
+          if [ "${guard_status}" = "4" ]; then
+            withheld="$(grep -c 'LINE WITHHELD: PostgreSQL URL detected' "${log}" || true)"
+            echo "::error title=log sanitation::${withheld} output line(s) contained a PostgreSQL URL and were withheld; the step fails even if every test passed"
             exit 1
           fi
           if [ "${test_status}" != "0" ]; then
