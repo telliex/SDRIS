@@ -204,6 +204,9 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/s0-10"
           pnpm test 2>&1 | tee "${RUNNER_TEMP}/s0-10/unit-test.log"
 
+      - name: control (remove an expected evidence file after a passing test)
+        run: rm -f "${RUNNER_TEMP}/s0-10/unit-test.log"
+
       # Evidence completeness: when the job succeeded every expected file must exist (a missing file is an error). When it
       # failed, partial evidence is expected and the missing files are listed as a warning. It is never a reason to pass.
       - name: Evidence completeness (unit)
