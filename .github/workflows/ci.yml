@@ -196,6 +196,23 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
+      - name: control A (a failing command piped through tee must fail the step)
+        run: |
+          set -o pipefail
+          false 2>&1 | tee "${RUNNER_TEMP}/s0-10/mask-a.log"
+
+      - name: control B (tee that cannot write must fail the step)
+        if: ${{ always() }}
+        run: |
+          set -o pipefail
+          true 2>&1 | tee /nonexistent-directory/mask-b.log
+
+      - name: control C (a passing command through tee passes)
+        if: ${{ always() }}
+        run: |
+          set -o pipefail
+          true 2>&1 | tee "${RUNNER_TEMP}/s0-10/mask-c.log"
+
       # A-02: this job deliberately has no build step and no dependency on `static`. If `pnpm test` fails only because a
       # build output is missing, that is a stop gate for the Engineering Owner, not a reason to add a build here.
       - name: pnpm test (database-free)
