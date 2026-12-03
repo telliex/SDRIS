@@ -234,8 +234,7 @@ jobs:
         with:
           name: s0-10-unit-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/s0-10/unit-test.log
-            ${{ runner.temp }}/s0-10/versions.txt
+            ${{ runner.temp }}/s0-10/does-not-exist.log
           if-no-files-found: error
           retention-days: 14
 
