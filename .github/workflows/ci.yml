@@ -442,7 +442,7 @@ jobs:
           AWK
           set -o pipefail
           set +e
-          pnpm db:test 2>&1 | LC_ALL=C awk "${GUARD}" | tee "${log}"
+          pnpm db:test 2>&1 | { LC_ALL=C awk "${GUARD}"; exit 5; } | tee "${log}"
           statuses=("${PIPESTATUS[@]}")
           set -e
           test_status="${statuses[0]}"
