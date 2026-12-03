@@ -443,7 +443,7 @@ jobs:
           AWK
           set -o pipefail
           set +e
-          pnpm db:test 2>&1 | sed -E -e "${REDACT_USERINFO}" -e "${REDACT_URL}" | awk "${GUARD}" | tee "${log}"
+          pnpm db:test 2>&1 | { sed -E -e "${REDACT_USERINFO}" -e "${REDACT_URL}"; exit 3; } | awk "${GUARD}" | tee "${log}"
           statuses=("${PIPESTATUS[@]}")
           set -e
           test_status="${statuses[0]}"
