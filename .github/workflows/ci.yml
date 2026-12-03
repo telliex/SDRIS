@@ -410,15 +410,48 @@ jobs:
 
       # The complete, unmodified `pnpm db:test`: no subset, no retry, no continue-on-error. The exit code is preserved
       # through `tee` (pipefail), and the next steps run even when this one fails.
-      - name: pnpm db:test (complete)
+      # The complete, unmodified `pnpm db:test`. Its output passes through a connection-string sanitizer BEFORE it reaches the
+      # runner console or db-test.log, so neither ever holds a postgres:// or postgresql:// URL (a failing assertion can
+      # quote one). The three pipeline stages (pnpm db:test, the sanitizer, tee) are all checked: a failing test, a failing
+      # sanitizer or a failing log writer each fail the step, and an unsanitized copy is never kept as a fallback.
+      - name: pnpm db:test (complete, connection strings redacted)
         run: |
           # The evidence directory is outside the checkout; only the explicit allowlist below is ever uploaded.
           S0_10_DIR="${RUNNER_TEMP}/s0-10"
           mkdir -p "${S0_10_DIR}"
-          status=0
-          pnpm db:test 2>&1 | tee "${S0_10_DIR}/db-test.log" || status="${PIPESTATUS[0]}"
-          echo "pnpm db:test exit code: ${status}"
-          exit "${status}"
+          log="${S0_10_DIR}/db-test.log"
+          # Replaces every postgres:// or postgresql:// URL (any letter case, with or without credentials) up to the next
+          # whitespace, quote, backtick, angle bracket or closing parenthesis. Lines, TAP records and directives stay intact.
+          read -r -d '' REDACT <<'SED' || true
+          s#[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?://[^[:space:]"'`<>)]*#[REDACTED-POSTGRES-URL]#g
+          SED
+          set -o pipefail
+          set +e
+          pnpm db:test 2>&1 | sed -E "${REDACT}" | tee "${log}"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          test_status="${statuses[0]}"
+          sanitizer_status="${statuses[1]}"
+          writer_status="${statuses[2]}"
+          echo "pnpm db:test exit code: ${test_status}"
+          echo "sanitizer exit code: ${sanitizer_status}; log writer exit code: ${writer_status}"
+          if [ "${sanitizer_status}" != "0" ] || [ "${writer_status}" != "0" ]; then
+            : > "${log}" 2> /dev/null || true
+            echo "::error title=log sanitation::the sanitizer or the log writer failed; the log is not trustworthy evidence"
+            exit 1
+          fi
+          if grep -Eiq 'postgres(ql)?://' "${log}"; then
+            : > "${log}"
+            echo "::error title=log sanitation::a connection string survived sanitation; the log was discarded"
+            exit 1
+          fi
+          if [ "${test_status}" != "0" ]; then
+            exit "${test_status}"
+          fi
+          if [ ! -s "${log}" ]; then
+            echo "::error title=log sanitation::pnpm db:test passed but produced no log; empty output is not evidence"
+            exit 1
+          fi
 
       # Specification 7: the discovery contract. It runs after the tests, also when they failed, and cannot make a
       # failing `pnpm db:test` pass (that step has already failed the job).
