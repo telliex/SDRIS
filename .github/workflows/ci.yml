@@ -1,8 +1,9 @@
 # S0-10 Package A: static, unit and aggregate quality gates.
 # Specification: docs/specs/S0-10-ci-quality-gates.md (sections 4, 5). Decisions: docs/specs/S0-10-owner-decision-register.md.
 #
-# Package A (static, unit) and Package B (db-tests with the Golden discovery checker). `ci-gate` aggregates the three.
-# Package C (diagnostic artifacts) is not implemented. No required check or ruleset is enabled by this file.
+# Package A (static, unit), Package B (db-tests with the Golden discovery checker) and Package C (diagnostic evidence:
+# per-job logs uploaded as artifacts, 14 days). `ci-gate` aggregates the three jobs. No required check or ruleset is
+# enabled by this file. Artifacts are explicit file allowlists and never include environment dumps or credentials.
 name: ci
 
 on:
@@ -57,32 +58,108 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      - name: Record the resolved versions
+      - name: Record the resolved versions (versions.txt)
         run: |
-          echo "node $(node -v)"
-          echo "pnpm $(pnpm -v)"
-          echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          {
+            echo "node $(node -v)"
+            echo "pnpm $(pnpm -v)"
+            echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          } | tee "${RUNNER_TEMP}/s0-10/versions.txt"
 
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
       - name: check:structure
-        run: pnpm check:structure
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          pnpm check:structure 2>&1 | tee "${RUNNER_TEMP}/s0-10/check-structure.log"
 
       - name: check:architecture
-        run: pnpm check:architecture
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          pnpm check:architecture 2>&1 | tee "${RUNNER_TEMP}/s0-10/check-architecture.log"
 
       - name: typecheck
-        run: pnpm typecheck
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          pnpm typecheck 2>&1 | tee "${RUNNER_TEMP}/s0-10/typecheck.log"
 
       - name: lint
-        run: pnpm lint
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          pnpm lint 2>&1 | tee "${RUNNER_TEMP}/s0-10/lint.log"
 
       - name: format:check
-        run: pnpm format:check
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          pnpm format:check 2>&1 | tee "${RUNNER_TEMP}/s0-10/format-check.log"
 
       - name: build
-        run: pnpm build
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          pnpm build 2>&1 | tee "${RUNNER_TEMP}/s0-10/build.log"
+
+      # Evidence completeness: when the job succeeded every expected file must exist (a missing file is an error). When it
+      # failed, partial evidence is expected and the missing files are listed as a warning. It is never a reason to pass.
+      - name: Evidence completeness (static)
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          dir="${RUNNER_TEMP}/s0-10"
+          missing=""
+          for f in check-structure.log check-architecture.log typecheck.log lint.log format-check.log build.log versions.txt; do
+            [ -s "${dir}/${f}" ] || missing="${missing} ${f}"
+          done
+          if [ -z "${missing}" ]; then
+            echo "all expected evidence files exist: check-structure.log check-architecture.log typecheck.log lint.log format-check.log build.log versions.txt"
+          elif [ "${JOB_STATUS}" = "success" ]; then
+            echo "::error title=evidence incomplete::the job succeeded but these expected evidence files are missing:${missing}"
+            exit 1
+          else
+            echo "::warning title=partial evidence::the job status is ${JOB_STATUS}; these expected files do not exist:${missing}"
+          fi
+
+      # Explicit file allowlist, never a directory or the workspace. An upload that finds no file, or fails, fails the job.
+      - name: Upload evidence (static)
+        id: evidence
+        if: ${{ always() }}
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: s0-10-static-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/s0-10/check-structure.log
+            ${{ runner.temp }}/s0-10/check-architecture.log
+            ${{ runner.temp }}/s0-10/typecheck.log
+            ${{ runner.temp }}/s0-10/lint.log
+            ${{ runner.temp }}/s0-10/format-check.log
+            ${{ runner.temp }}/s0-10/build.log
+            ${{ runner.temp }}/s0-10/versions.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Evidence artifact summary (static)
+        if: ${{ always() }}
+        env:
+          ARTIFACT_NAME: s0-10-static-${{ github.run_id }}-${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.evidence.outputs.artifact-url }}
+          ARTIFACT_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}
+        run: |
+          {
+            echo "evidence artifact: ${ARTIFACT_NAME} (id ${ARTIFACT_ID:-none}, retention 14 days)"
+            echo "url: ${ARTIFACT_URL:-none}"
+            echo "digest: ${ARTIFACT_DIGEST:-none}"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
 
   unit:
     name: unit
@@ -106,11 +183,15 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      - name: Record the resolved versions
+      - name: Record the resolved versions (versions.txt)
         run: |
-          echo "node $(node -v)"
-          echo "pnpm $(pnpm -v)"
-          echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          {
+            echo "node $(node -v)"
+            echo "pnpm $(pnpm -v)"
+            echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          } | tee "${RUNNER_TEMP}/s0-10/versions.txt"
 
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
@@ -118,7 +199,59 @@ jobs:
       # A-02: this job deliberately has no build step and no dependency on `static`. If `pnpm test` fails only because a
       # build output is missing, that is a stop gate for the Engineering Owner, not a reason to add a build here.
       - name: pnpm test (database-free)
-        run: pnpm test
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          pnpm test 2>&1 | tee "${RUNNER_TEMP}/s0-10/unit-test.log"
+
+      # Evidence completeness: when the job succeeded every expected file must exist (a missing file is an error). When it
+      # failed, partial evidence is expected and the missing files are listed as a warning. It is never a reason to pass.
+      - name: Evidence completeness (unit)
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          dir="${RUNNER_TEMP}/s0-10"
+          missing=""
+          for f in unit-test.log versions.txt; do
+            [ -s "${dir}/${f}" ] || missing="${missing} ${f}"
+          done
+          if [ -z "${missing}" ]; then
+            echo "all expected evidence files exist: unit-test.log versions.txt"
+          elif [ "${JOB_STATUS}" = "success" ]; then
+            echo "::error title=evidence incomplete::the job succeeded but these expected evidence files are missing:${missing}"
+            exit 1
+          else
+            echo "::warning title=partial evidence::the job status is ${JOB_STATUS}; these expected files do not exist:${missing}"
+          fi
+
+      # Explicit file allowlist, never a directory or the workspace. An upload that finds no file, or fails, fails the job.
+      - name: Upload evidence (unit)
+        id: evidence
+        if: ${{ always() }}
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: s0-10-unit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/s0-10/unit-test.log
+            ${{ runner.temp }}/s0-10/versions.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Evidence artifact summary (unit)
+        if: ${{ always() }}
+        env:
+          ARTIFACT_NAME: s0-10-unit-${{ github.run_id }}-${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.evidence.outputs.artifact-url }}
+          ARTIFACT_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}
+        run: |
+          {
+            echo "evidence artifact: ${ARTIFACT_NAME} (id ${ARTIFACT_ID:-none}, retention 14 days)"
+            echo "url: ${ARTIFACT_URL:-none}"
+            echo "digest: ${ARTIFACT_DIGEST:-none}"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
 
   db-tests:
     name: db-tests
@@ -163,11 +296,15 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      - name: Record the resolved versions
+      - name: Record the resolved versions (versions.txt)
         run: |
-          echo "node $(node -v)"
-          echo "pnpm $(pnpm -v)"
-          echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown} $(uname -m)"
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          {
+            echo "node $(node -v)"
+            echo "pnpm $(pnpm -v)"
+            echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown} $(uname -m)"
+          } | tee "${RUNNER_TEMP}/s0-10/versions.txt"
 
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
@@ -205,9 +342,14 @@ jobs:
             exit 1
           fi
           echo "the service container and postgres:16 are the same pinned image (${pinned_digest})"
+          {
+            echo "docker server $(docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}')"
+            echo "postgres image ${POSTGRES_IMAGE}"
+          } >> "${RUNNER_TEMP}/s0-10/versions.txt"
 
       - name: PostgreSQL readiness (a successful SQL query is required)
         run: |
+          export S0_10_VERSIONS="${RUNNER_TEMP}/s0-10/versions.txt"
           pnpm --filter @sdris/database exec node - <<'EOF'
           const { Client } = require('pg');
           // The synthetic default of infrastructure/database/src/config.ts: the URL the tests use when DATABASE_URL is unset.
@@ -225,6 +367,7 @@ jobs:
                 );
                 await client.end();
                 console.log(JSON.stringify(rows[0]));
+                require('fs').appendFileSync(process.env.S0_10_VERSIONS, `postgres server ${rows[0].banner}\n`);
                 if (rows[0].version_num < 160000 || rows[0].version_num >= 170000) {
                   console.error('the server is not PostgreSQL 16');
                   process.exit(1);
@@ -247,7 +390,7 @@ jobs:
 
       - name: Databases before the tests
         run: |
-          # Logs stay outside the checkout and are never tracked or uploaded (Package C owns diagnostics).
+          # The evidence directory is outside the checkout; only the explicit allowlist below is ever uploaded.
           S0_10_DIR="${RUNNER_TEMP}/s0-10"
           mkdir -p "${S0_10_DIR}"
           pnpm --filter @sdris/database exec node - <<'EOF' | tee "${S0_10_DIR}/databases-before.txt"
@@ -267,22 +410,75 @@ jobs:
 
       # The complete, unmodified `pnpm db:test`: no subset, no retry, no continue-on-error. The exit code is preserved
       # through `tee` (pipefail), and the next steps run even when this one fails.
-      - name: pnpm db:test (complete)
+      # The complete, unmodified `pnpm db:test`. Its output passes line by line through a fail-closed guard BEFORE it reaches
+      # the runner console or db-test.log: a line that contains a PostgreSQL URL scheme (postgres:// or postgresql://, any
+      # letter case, also in its backslash-escaped or percent-encoded form) is replaced ENTIRELY by a fixed placeholder, so no
+      # substring of it (password, user, host, path, query) is ever forwarded, and the guard then fails the step even when
+      # every test passed. The guard sees the original stream: no punctuation-based redaction runs first, so there is no
+      # heuristic boundary to get wrong. Unsupported: a scheme split or obfuscated beyond these forms, and any other secret
+      # format (key=value strings, PGPASSWORD, tokens). Three stages are checked: pnpm db:test, the guard and tee.
+      - name: pnpm db:test (complete, PostgreSQL URL lines withheld)
         run: |
-          # Logs stay outside the checkout and are never tracked or uploaded (Package C owns diagnostics).
+          # The evidence directory is outside the checkout; only the explicit allowlist below is ever uploaded.
           S0_10_DIR="${RUNNER_TEMP}/s0-10"
           mkdir -p "${S0_10_DIR}"
-          status=0
-          pnpm db:test 2>&1 | tee "${S0_10_DIR}/db-test.log" || status="${PIPESTATUS[0]}"
-          echo "pnpm db:test exit code: ${status}"
-          exit "${status}"
+          log="${S0_10_DIR}/db-test.log"
+          read -r -d '' GUARD <<'AWK' || true
+          BEGIN {
+            n = split("postgres:// postgresql:// postgres:\\/\\/ postgresql:\\/\\/ postgres%3a%2f%2f postgresql%3a%2f%2f", patterns, " ")
+          }
+          {
+            line = tolower($0)
+            for (i = 1; i <= n; i++) {
+              if (index(line, patterns[i]) > 0) {
+                print "[LINE WITHHELD: PostgreSQL URL detected]"
+                flagged = 1
+                next
+              }
+            }
+            print
+          }
+          END { exit flagged ? 4 : 0 }
+          AWK
+          set -o pipefail
+          set +e
+          pnpm db:test 2>&1 | LC_ALL=C awk "${GUARD}" | tee "${log}"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          test_status="${statuses[0]}"
+          guard_status="${statuses[1]}"
+          writer_status="${statuses[2]}"
+          echo "pnpm db:test exit code: ${test_status}"
+          echo "URL guard exit code: ${guard_status} (0 none withheld, 4 at least one line withheld); log writer exit code: ${writer_status}"
+          # A guard that crashed, or a log that could not be written, leaves untrustworthy evidence: discard it.
+          if { [ "${guard_status}" != "0" ] && [ "${guard_status}" != "4" ]; } || [ "${writer_status}" != "0" ]; then
+            : > "${log}" 2> /dev/null || true
+            echo "::error title=log sanitation::the URL guard or the log writer failed; the log is not trustworthy evidence"
+            exit 1
+          fi
+          # Defense in depth: no scheme may be present in what was written.
+          if grep -Eiq 'postgres(ql)?(://|:\\/\\/|%3a%2f%2f)' "${log}"; then
+            : > "${log}"
+            echo "::error title=log sanitation::a PostgreSQL URL scheme survived the guard; the log was discarded"
+            exit 1
+          fi
+          if [ "${guard_status}" = "4" ]; then
+            withheld="$(grep -c 'LINE WITHHELD: PostgreSQL URL detected' "${log}" || true)"
+            echo "::error title=log sanitation::${withheld} output line(s) contained a PostgreSQL URL and were withheld; the step fails even if every test passed"
+            exit 1
+          fi
+          if [ "${test_status}" != "0" ]; then
+            exit "${test_status}"
+          fi
+          if [ ! -s "${log}" ]; then
+            echo "::error title=log sanitation::pnpm db:test passed but produced no log; empty output is not evidence"
+            exit 1
+          fi
 
-      # Specification 7: the discovery contract. It runs after the tests, also when they failed, and cannot make a
-      # failing `pnpm db:test` pass (that step has already failed the job).
       - name: Test discovery contract (markers M-1 to M-7, skips, TODOs, summaries)
         if: ${{ always() }}
         run: |
-          # Logs stay outside the checkout and are never tracked or uploaded (Package C owns diagnostics).
+          # The evidence directory is outside the checkout; only the explicit allowlist below is ever uploaded.
           S0_10_DIR="${RUNNER_TEMP}/s0-10"
           set +e
           node scripts/ci/check-test-discovery.mjs "${S0_10_DIR}/db-test.log" --inventory "${S0_10_DIR}/discovery.json"
@@ -295,10 +491,11 @@ jobs:
       - name: Database cleanup verification (no disposable database may remain)
         if: ${{ always() }}
         run: |
-          # Logs stay outside the checkout and are never tracked or uploaded (Package C owns diagnostics).
+          # The evidence directory is outside the checkout; only the explicit allowlist below is ever uploaded.
           S0_10_DIR="${RUNNER_TEMP}/s0-10"
           mkdir -p "${S0_10_DIR}"
-          pnpm --filter @sdris/database exec node - <<'EOF' | tee "${S0_10_DIR}/databases-after.txt"
+          list_status=0
+          pnpm --filter @sdris/database exec node - > "${S0_10_DIR}/databases-after.txt" 2> "${S0_10_DIR}/databases-after.err" <<'EOF' || list_status=$?
           const { Client } = require('pg');
           const url = 'postgresql://sdris_local:sdris_local@localhost:5432/sdris_local';
           (async () => {
@@ -312,13 +509,94 @@ jobs:
             process.exit(1);
           });
           EOF
-          leftover="$(grep -E '^sdris_test_' "${S0_10_DIR}/databases-after.txt" || true)"
-          if [ -n "${leftover}" ]; then
-            echo "::error title=database cleanup::disposable databases remain after the tests:"
-            echo "${leftover}"
+          cat "${S0_10_DIR}/databases-after.txt"
+          if [ "${list_status}" -ne 0 ]; then
+            echo "cleanup verification could not list the databases (exit ${list_status}); it is not a pass" | tee "${S0_10_DIR}/leftover.txt"
+            cat "${S0_10_DIR}/databases-after.err" >&2
+            : > "${S0_10_DIR}/databases-after.txt"
+            rm -f "${S0_10_DIR}/databases-after.err"
+            echo "::error title=database cleanup::the databases could not be listed"
             exit 1
           fi
-          echo "no sdris_test_ database remains"
+          rm -f "${S0_10_DIR}/databases-after.err"
+          leftover="$(grep -E '^sdris_test_' "${S0_10_DIR}/databases-after.txt" || true)"
+          if [ -n "${leftover}" ]; then
+            printf '%s\n' "${leftover}" | tee "${S0_10_DIR}/leftover.txt"
+            echo "::error title=database cleanup::disposable databases remain after the tests"
+            exit 1
+          fi
+          echo "none: no sdris_test_ database remains" | tee "${S0_10_DIR}/leftover.txt"
+
+      # Failure only. Statement, detail and context lines are dropped (they can quote SQL text) and any quoted PASSWORD value
+      # is redacted, so the log keeps the server's own messages (startup, errors, disconnects) and nothing sensitive.
+      - name: PostgreSQL service log (failure only, filtered)
+        if: ${{ failure() }}
+        run: |
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          mkdir -p "${S0_10_DIR}"
+          container="$(docker ps -a --filter publish=5432 --format '{{.ID}}' | head -n 1)"
+          if [ -z "${container}" ]; then
+            echo "no PostgreSQL service container was found" > "${S0_10_DIR}/postgres-service.log"
+            exit 0
+          fi
+          docker logs "${container}" 2>&1 \
+            | awk '/UTC \[[0-9]+\] [A-Z]+:/ { skip = ($0 ~ /\] (STATEMENT|DETAIL|CONTEXT|QUERY|HINT):/) } !skip { print }' \
+            | sed -E "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd][[:space:]]+)'[^']*'/\1'[redacted]'/g" \
+            > "${S0_10_DIR}/postgres-service.log"
+
+      # Evidence completeness: when the job succeeded every expected file must exist (a missing file is an error). When it
+      # failed, partial evidence is expected and the missing files are listed as a warning. It is never a reason to pass.
+      - name: Evidence completeness (db-tests)
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          dir="${RUNNER_TEMP}/s0-10"
+          missing=""
+          for f in db-test.log discovery.json databases-before.txt databases-after.txt leftover.txt versions.txt; do
+            [ -s "${dir}/${f}" ] || missing="${missing} ${f}"
+          done
+          if [ -z "${missing}" ]; then
+            echo "all expected evidence files exist: db-test.log discovery.json databases-before.txt databases-after.txt leftover.txt versions.txt"
+          elif [ "${JOB_STATUS}" = "success" ]; then
+            echo "::error title=evidence incomplete::the job succeeded but these expected evidence files are missing:${missing}"
+            exit 1
+          else
+            echo "::warning title=partial evidence::the job status is ${JOB_STATUS}; these expected files do not exist:${missing}"
+          fi
+
+      # Explicit file allowlist, never a directory or the workspace. An upload that finds no file, or fails, fails the job.
+      - name: Upload evidence (db-tests)
+        id: evidence
+        if: ${{ always() }}
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: s0-10-db-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/s0-10/db-test.log
+            ${{ runner.temp }}/s0-10/discovery.json
+            ${{ runner.temp }}/s0-10/databases-before.txt
+            ${{ runner.temp }}/s0-10/databases-after.txt
+            ${{ runner.temp }}/s0-10/leftover.txt
+            ${{ runner.temp }}/s0-10/versions.txt
+            ${{ runner.temp }}/s0-10/postgres-service.log
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Evidence artifact summary (db-tests)
+        if: ${{ always() }}
+        env:
+          ARTIFACT_NAME: s0-10-db-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.evidence.outputs.artifact-url }}
+          ARTIFACT_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}
+        run: |
+          {
+            echo "evidence artifact: ${ARTIFACT_NAME} (id ${ARTIFACT_ID:-none}, retention 14 days)"
+            echo "url: ${ARTIFACT_URL:-none}"
+            echo "digest: ${ARTIFACT_DIGEST:-none}"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
 
   ci-gate:
     name: ci-gate
