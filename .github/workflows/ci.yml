@@ -412,32 +412,49 @@ jobs:
       # through `tee` (pipefail), and the next steps run even when this one fails.
       # The complete, unmodified `pnpm db:test`. Its output passes through a connection-string sanitizer BEFORE it reaches the
       # runner console or db-test.log, so neither ever holds a postgres:// or postgresql:// URL (a failing assertion can
-      # quote one). The three pipeline stages (pnpm db:test, the sanitizer, tee) are all checked: a failing test, a failing
-      # sanitizer or a failing log writer each fail the step, and an unsanitized copy is never kept as a fallback.
+      # quote one). Four stages are checked: pnpm db:test, the sed redaction, the fragment guard and tee. A failing test,
+      # sanitizer, guard or log writer each fail the step, and an unsanitized copy is never kept or printed as a fallback.
+      #   1. userinfo pass: everything between the scheme and the LAST @ before the next slash or whitespace is replaced, so
+      #      punctuation or extra @ characters inside a password cannot end the match early;
+      #   2. URL pass: the rest of the URL up to whitespace, a quote, a backtick, an angle bracket or a closing parenthesis;
+      #   3. guard: a line that still looks like it holds a fragment (a marker directly followed by a terminator character and
+      #      then a word character, a marker followed later on the line by an @, or a leftover userinfo marker) is replaced by
+      #      a placeholder line BEFORE it is printed, and the step fails.
       - name: pnpm db:test (complete, connection strings redacted)
         run: |
           # The evidence directory is outside the checkout; only the explicit allowlist below is ever uploaded.
           S0_10_DIR="${RUNNER_TEMP}/s0-10"
           mkdir -p "${S0_10_DIR}"
           log="${S0_10_DIR}/db-test.log"
-          # Replaces every postgres:// or postgresql:// URL (any letter case, with or without credentials) up to the next
-          # whitespace, quote, backtick, angle bracket or closing parenthesis. Lines, TAP records and directives stay intact.
-          read -r -d '' REDACT <<'SED' || true
+          read -r -d '' REDACT_USERINFO <<'SED' || true
+          s#([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?://)[^[:space:]/]*@#\1[REDACTED-USERINFO]@#g
+          SED
+          read -r -d '' REDACT_URL <<'SED' || true
           s#[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?://[^[:space:]"'`<>)]*#[REDACTED-POSTGRES-URL]#g
           SED
+          read -r -d '' GUARD <<'AWK' || true
+          /\[REDACTED-POSTGRES-URL\][)'"`<>][A-Za-z0-9%_@]|\[REDACTED-POSTGRES-URL\].*@|\[REDACTED-USERINFO\]/ {
+            print "[LINE WITHHELD: possible connection-string fragment after redaction]"
+            flagged = 1
+            next
+          }
+          { print }
+          END { exit flagged ? 4 : 0 }
+          AWK
           set -o pipefail
           set +e
-          pnpm db:test 2>&1 | sed -E "${REDACT}" | tee "${log}"
+          pnpm db:test 2>&1 | sed -E -e "${REDACT_USERINFO}" -e "${REDACT_URL}" | awk "${GUARD}" | tee "${log}"
           statuses=("${PIPESTATUS[@]}")
           set -e
           test_status="${statuses[0]}"
           sanitizer_status="${statuses[1]}"
-          writer_status="${statuses[2]}"
+          guard_status="${statuses[2]}"
+          writer_status="${statuses[3]}"
           echo "pnpm db:test exit code: ${test_status}"
-          echo "sanitizer exit code: ${sanitizer_status}; log writer exit code: ${writer_status}"
-          if [ "${sanitizer_status}" != "0" ] || [ "${writer_status}" != "0" ]; then
+          echo "sanitizer exit code: ${sanitizer_status}; fragment guard exit code: ${guard_status}; log writer exit code: ${writer_status}"
+          if [ "${sanitizer_status}" != "0" ] || [ "${guard_status}" != "0" ] || [ "${writer_status}" != "0" ]; then
             : > "${log}" 2> /dev/null || true
-            echo "::error title=log sanitation::the sanitizer or the log writer failed; the log is not trustworthy evidence"
+            echo "::error title=log sanitation::the sanitizer, the fragment guard or the log writer failed; the log is not trustworthy evidence"
             exit 1
           fi
           if grep -Eiq 'postgres(ql)?://' "${log}"; then
@@ -453,8 +470,6 @@ jobs:
             exit 1
           fi
 
-      # Specification 7: the discovery contract. It runs after the tests, also when they failed, and cannot make a
-      # failing `pnpm db:test` pass (that step has already failed the job).
       - name: Test discovery contract (markers M-1 to M-7, skips, TODOs, summaries)
         if: ${{ always() }}
         run: |
