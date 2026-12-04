@@ -28,6 +28,12 @@ on:
 permissions:
   contents: read
 
+# Every `run` step uses `bash -eo pipefail` (as in ci.yml): without it GitHub's implicit `bash -e` does not enable pipefail, and
+# a failed command on the left of a pipe (for example a database query piped into tee) would be masked by a successful writer.
+defaults:
+  run:
+    shell: bash
+
 # Every run gets its own group, so one run can never replace another (as for the push and dispatch runs of ci.yml).
 concurrency:
   group: ${{ github.workflow }}-run-${{ github.run_id }}-${{ github.run_attempt }}
