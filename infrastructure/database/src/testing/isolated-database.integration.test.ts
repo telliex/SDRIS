@@ -9,6 +9,7 @@ import { createDatabase } from '../connection';
 import { assertDisposableLocalTarget } from '../safety';
 import {
   createIsolatedDatabase,
+  createTestConnection,
   teardownIsolatedDatabase,
   type IsolatedDatabase,
   type TeardownBudget,
@@ -99,6 +100,82 @@ const startFakeServer = async (mode: 'silent' | 'startup'): Promise<FakeServer> 
     async close() {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+};
+
+/** Resolves with the promise's value, or with `fallback` after `ms`; the timer is always cleared. */
+const settleOrDefault = async <T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+interface ChildResult {
+  readonly output: string;
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly watchdog: boolean;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly report: any;
+  /** Every disposable database the child announced (also when the child was killed before it reported). */
+  readonly names: string[];
+  /** The child exited by itself (no kill, no watchdog) with the failure status the script sets. */
+  expectNaturalFailureExit(): void;
+}
+
+/**
+ * Runs `script` in a child process with the same TypeScript loader. A watchdog kills a child that has not exited within 20 s,
+ * and that makes the test FAIL: a killed child is never treated as a clean exit.
+ */
+const runChild = async (probe: IsolatedDatabase, script: string): Promise<ChildResult> => {
+  const args = process.execArgv.filter((a) => !a.startsWith('--test'));
+  const run = spawn(process.execPath, [...args, '-e', script], {
+    env: {
+      ...process.env,
+      HELPER_URL: pathToFileURL(path.join(__dirname, 'isolated-database.ts')).href,
+      MAINTENANCE_URL: maintenanceUrlOf(probe.url),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  run.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
+  run.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
+  let watchdog = false;
+  const timer = setTimeout(() => {
+    watchdog = true;
+    run.kill('SIGKILL');
+  }, 20_000);
+  const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve) =>
+    run.once('exit', (c, sig) => resolve([c, sig])),
+  );
+  clearTimeout(timer);
+  const names = output
+    .split('\n')
+    .filter((l) => l.startsWith('NAME '))
+    .map((l) => l.slice(5).trim());
+  const line = output.split('\n').find((l) => l.startsWith('REPORT '));
+  const report = line === undefined ? undefined : JSON.parse(line.slice(7));
+  return {
+    output,
+    code,
+    signal,
+    watchdog,
+    report,
+    names,
+    expectNaturalFailureExit() {
+      assert.equal(watchdog, false, `the child did not exit by itself within 20 s:\n${output}`);
+      assert.equal(signal, null, `the child was not killed:\n${output}`);
+      assert.equal(code, 1, `the child exited by itself with the failure status:\n${output}`);
+      assert.ok(report, `the child reported:\n${output}`);
     },
   };
 };
@@ -266,43 +343,56 @@ describe('isolated database teardown against real PostgreSQL', () => {
       noLateErrors();
     });
 
-    it('terminates the clients of a pool that cannot finish closing, without being given the client back', async () => {
-      const target = await newDatabase();
-      const checkedOut = await target.connection.pool.connect(); // never released by this test
-      const started = Date.now();
-      await assert.rejects(
-        teardownIsolatedDatabase(
-          {
-            name: target.name,
-            url: target.url,
-            maintenanceUrl: maintenanceUrlOf(target.url),
-            connection: target.connection,
+    it(
+      'releases the checked-out client of a pool that cannot finish closing, and the pool then closes',
+      { timeout: 40_000 },
+      async () => {
+        const target = await newDatabase();
+        const checkedOut = await target.connection.pool.connect(); // never released by this test
+        const started = Date.now();
+        await assert.rejects(
+          teardownIsolatedDatabase(
+            {
+              name: target.name,
+              url: target.url,
+              maintenanceUrl: maintenanceUrlOf(target.url),
+              connection: target.connection,
+            },
+            SHORT,
+          ),
+          (error: Error) => {
+            assert.match(
+              error.message,
+              /did not finish closing within 400 ms; 1 checked-out client\(s\) were released, and the pool then closed\./,
+            );
+            assert.match(error.message, /Refusing to drop/);
+            return true;
           },
-          SHORT,
-        ),
-        (error: Error) => {
-          assert.match(
-            error.message,
-            /did not finish closing within 400 ms; its 1 remaining client\(s\) were terminated/,
-          );
-          assert.match(error.message, /Refusing to drop/);
-          return true;
-        },
-      );
-      assert.ok(Date.now() - started < 2_000, 'bounded');
-      assert.equal(await exists(target), true, 'the database was not dropped');
-      await assert.rejects(checkedOut.query('select 1'), /Connection terminated|ended|closed/i);
-      await cleanUp(target);
-      noLateErrors();
-    });
+        );
+        assert.ok(Date.now() - started < 2_000, 'bounded');
+        const pool = target.connection.pool;
+        assert.equal(pool.ended, true, 'the original pool.end() completed');
+        assert.equal(pool.totalCount, 0, 'no client is left in the pool');
+        assert.equal(await exists(target), true, 'the database was not dropped');
+        await assert.rejects(
+          checkedOut.query('select 1'),
+          /not queryable|Connection terminated|ended|closed/i,
+        );
+        await cleanUp(target);
+        noLateErrors();
+      },
+    );
 
-    it('reports the close timeout together with a failure to terminate a client', async () => {
-      const target = await newDatabase();
-      const checkedOut = await target.connection.pool.connect();
-      const graceful = checkedOut.end.bind(checkedOut) as () => Promise<void>;
-      const injected = new Error('injected client cleanup failure');
-      (checkedOut as unknown as { end: () => Promise<void> }).end = () => Promise.reject(injected);
-      try {
+    it(
+      'reports a client that cannot be released, destroys its socket and says the close is incomplete',
+      { timeout: 40_000 },
+      async () => {
+        const target = await newDatabase();
+        const checkedOut = await target.connection.pool.connect();
+        const injected = new Error('injected release failure');
+        (checkedOut as unknown as { release: () => void }).release = () => {
+          throw injected;
+        };
         await assert.rejects(
           teardownIsolatedDatabase(
             {
@@ -315,61 +405,120 @@ describe('isolated database teardown against real PostgreSQL', () => {
           ),
           (error: unknown) => {
             assert.ok(error instanceof AggregateError, 'both failures are reported');
-            assert.ok(error.errors.includes(injected), 'the cleanup error is preserved');
-            assert.match(error.message, /did not finish closing within 400 ms/);
-            assert.match(error.message, /did not fully succeed/);
-            assert.match(error.message, /injected client cleanup failure/);
+            assert.ok(error.errors.includes(injected), 'the release error is preserved');
+            assert.match(
+              error.message,
+              /0 checked-out client\(s\) were released and 1 socket\(s\) had to be destroyed, but the pool close is still pending/,
+            );
             return true;
           },
         );
+        assert.equal(
+          target.connection.pool.ended,
+          false,
+          'the incomplete shutdown is reported, not hidden',
+        );
         assert.equal(await exists(target), true, 'the database was not dropped');
-      } finally {
-        await graceful(); // the test's own cleanup, after every assertion
+        await assert.rejects(
+          checkedOut.query('select 1'),
+          /not queryable|Connection terminated|ended|closed/i,
+        );
         await cleanUp(target);
-      }
-      noLateErrors();
-    });
+        noLateErrors();
+      },
+    );
 
-    it('destroys the socket of a client that does not end in time and reports it', async () => {
-      const target = await newDatabase();
-      const checkedOut = await target.connection.pool.connect();
-      (checkedOut as unknown as { end: () => Promise<void> }).end = () =>
-        new Promise(() => undefined);
-      const started = Date.now();
-      await assert.rejects(
-        teardownIsolatedDatabase(
-          {
-            name: target.name,
-            url: target.url,
-            maintenanceUrl: maintenanceUrlOf(target.url),
-            connection: target.connection,
+    it(
+      'destroys the socket of a client whose end never completes and says the close is incomplete',
+      { timeout: 40_000 },
+      async () => {
+        const target = await newDatabase();
+        const checkedOut = await target.connection.pool.connect();
+        (checkedOut as unknown as { end: () => void }).end = () => undefined; // the pool's removal never finishes
+        const started = Date.now();
+        await assert.rejects(
+          teardownIsolatedDatabase(
+            {
+              name: target.name,
+              url: target.url,
+              maintenanceUrl: maintenanceUrlOf(target.url),
+              connection: target.connection,
+            },
+            SHORT,
+          ),
+          (error: Error) => {
+            assert.match(
+              error.message,
+              /1 checked-out client\(s\) were released and 1 socket\(s\) had to be destroyed, but the pool close is still pending/,
+            );
+            return true;
           },
-          SHORT,
-        ),
-        (error: unknown) => {
-          assert.ok(error instanceof AggregateError);
-          assert.match(error.message, /did not end within 300 ms; their sockets were destroyed/);
-          assert.match(error.message, /did not fully succeed/);
-          return true;
-        },
-      );
-      assert.ok(Date.now() - started < 2_500, 'bounded');
-      assert.equal(await exists(target), true, 'the database was not dropped');
-      await assert.rejects(
-        checkedOut.query('select 1'),
-        /not queryable|Connection terminated|ended|closed|destroyed/i,
-      );
-      await cleanUp(target);
-      noLateErrors();
-    });
+        );
+        assert.ok(Date.now() - started < 2_500, 'bounded');
+        assert.equal(await exists(target), true, 'the database was not dropped');
+        await assert.rejects(
+          checkedOut.query('select 1'),
+          /not queryable|Connection terminated|ended|closed|destroyed/i,
+        );
+        await cleanUp(target);
+        noLateErrors();
+      },
+    );
 
-    it('lets the process exit by itself after a close timeout, with no client released or exit forced', async () => {
-      const probe = await newDatabase(); // only to learn the local server URL; dropped normally below
-      const maintenanceUrl = maintenanceUrlOf(probe.url);
-      const child = `
+    it(
+      'bounds a stalled startup handshake: the pool cuts it off, the socket closes and the pool then ends',
+      { timeout: 40_000 },
+      async () => {
+        const fake = await startFakeServer('silent');
+        const target = await newDatabase();
+        const stalled = createTestConnection(urlOfDatabase(fake.url, 'sdris_test_stalled'), {
+          connectionTimeoutMillis: 700,
+        });
+        try {
+          const acquisition = stalled.pool.connect().then(
+            () => 'connected',
+            (error: Error) => error.message,
+          );
+          for (let i = 0; i < 200 && fake.accepted() === 0; i += 1)
+            await new Promise((r) => setTimeout(r, 10));
+          assert.equal(fake.accepted(), 1, 'the connection attempt reached the stalled server');
+          await assert.rejects(
+            teardownIsolatedDatabase(
+              {
+                name: target.name,
+                url: target.url,
+                maintenanceUrl: maintenanceUrlOf(target.url),
+                connection: stalled,
+              },
+              { sessionWaitMs: 400, dropMs: 1_000, cleanupMs: 800 },
+            ),
+            /did not finish closing within 400 ms; 0 checked-out client\(s\) were released, and the pool then closed\./,
+          );
+          const acquired = await settleOrDefault(acquisition, 5_000, 'NEVER SETTLED');
+          assert.match(acquired, /connection timeout/i, 'the pool cut the stalled startup off');
+          assert.equal(stalled.pool.ended, true, 'the original pool.end() completed');
+          assert.equal(await fake.allClosed(1_000), true, 'the stalled socket was closed');
+          assert.equal(await exists(target), true, 'the database was not dropped');
+        } finally {
+          await fake.close();
+          await cleanUp(target);
+        }
+        noLateErrors();
+      },
+    );
+
+    it(
+      'lets the process exit by itself after a close timeout, with no client released or exit forced',
+      { timeout: 40_000 },
+      async () => {
+        const probe = await newDatabase(); // only to learn the local server URL; dropped normally below
+        const child = await runChild(
+          probe,
+          `
         (async () => {
           const helper = await import(process.env.HELPER_URL);
           const target = await helper.createIsolatedDatabase();
+          console.log('NAME ' + target.name);
           await target.connection.pool.connect(); // checked out, never released, never ended by this script
           let report;
           try {
@@ -382,53 +531,101 @@ describe('isolated database teardown against real PostgreSQL', () => {
             report = { name: target.name, outcome: 'rejected', message: String(error.message) };
             process.exitCode = 1;
           }
-          console.log('REPORT ' + JSON.stringify(report));
+          console.log('REPORT ' + JSON.stringify({ ...report, ended: target.connection.pool.ended, total: target.connection.pool.totalCount }));
         })();
-      `;
-      const args = process.execArgv.filter((a) => !a.startsWith('--test'));
-      const run = spawn(process.execPath, [...args, '-e', child], {
-        env: {
-          ...process.env,
-          HELPER_URL: pathToFileURL(path.join(__dirname, 'isolated-database.ts')).href,
-          MAINTENANCE_URL: maintenanceUrl,
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      let output = '';
-      run.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
-      run.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
-      let watchdog = false;
-      const timer = setTimeout(() => {
-        watchdog = true;
-        run.kill('SIGKILL');
-      }, 20_000);
-      const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve) =>
-        run.once('exit', (c, sig) => resolve([c, sig])),
-      );
-      clearTimeout(timer);
-      const line = output.split('\n').find((l) => l.startsWith('REPORT '));
-      const report = line === undefined ? undefined : JSON.parse(line.slice(7));
-      try {
-        assert.equal(watchdog, false, `the child did not exit by itself within 20 s:\n${output}`);
-        assert.equal(signal, null, `the child was not killed:\n${output}`);
-        assert.equal(code, 1, `the child exited by itself with the failure status:\n${output}`);
-        assert.ok(report, `the child reported:\n${output}`);
-        assert.equal(report.outcome, 'rejected');
-        assert.match(
-          report.message,
-          /did not finish closing within 400 ms; its 1 remaining client\(s\) were terminated/,
+      `,
         );
-        assert.equal(
-          await existsNamed(probe.url, report.name),
-          true,
-          'the database was refused, not force-dropped',
+        try {
+          child.expectNaturalFailureExit();
+          assert.equal(child.report.outcome, 'rejected');
+          assert.match(
+            child.report.message,
+            /did not finish closing within 400 ms; 1 checked-out client\(s\) were released, and the pool then closed\./,
+          );
+          assert.equal(
+            child.report.ended,
+            true,
+            'pool.end() settled; a pending close would be incomplete shutdown',
+          );
+          assert.equal(child.report.total, 0);
+          assert.equal(
+            await existsNamed(probe.url, child.report.name),
+            true,
+            'refused, not force-dropped',
+          );
+        } finally {
+          for (const name of child.names) await cleanUpNamed(probe.url, name);
+          await probe.drop();
+        }
+        noLateErrors();
+      },
+    );
+
+    it(
+      'lets the process exit by itself when a pool acquisition is stalled in startup',
+      { timeout: 40_000 },
+      async () => {
+        const probe = await newDatabase();
+        const child = await runChild(
+          probe,
+          `
+        const net = require('node:net');
+        (async () => {
+          const helper = await import(process.env.HELPER_URL);
+          const sockets = new Set();
+          const server = net.createServer((socket) => {
+            sockets.add(socket);
+            socket.resume();
+            socket.on('error', () => undefined);
+            socket.on('close', () => sockets.delete(socket));
+          });
+          await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+          const port = server.address().port;
+          const target = await helper.createIsolatedDatabase();
+          console.log('NAME ' + target.name);
+          const stalled = helper.createTestConnection(
+            'postgresql://sdris_local:unused@127.0.0.1:' + port + '/sdris_test_stalled',
+            { connectionTimeoutMillis: 600 },
+          );
+          const acquisition = stalled.pool.connect().then(() => 'connected', (error) => error.message);
+          while (sockets.size === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+          let report;
+          try {
+            await helper.teardownIsolatedDatabase(
+              { name: target.name, url: target.url, maintenanceUrl: process.env.MAINTENANCE_URL, connection: stalled },
+              { sessionWaitMs: 400, dropMs: 1000, cleanupMs: 800 },
+            );
+            report = { name: target.name, outcome: 'resolved' };
+          } catch (error) {
+            report = { name: target.name, outcome: 'rejected', message: String(error.message) };
+            process.exitCode = 1;
+          }
+          const acquired = await acquisition; // only the pool's own connection timeout can settle this
+          server.close();
+          for (const socket of sockets) socket.destroy(); // the fake server is this script's own resource
+          await target.connection.close();
+          console.log('REPORT ' + JSON.stringify({ ...report, acquired, ended: stalled.pool.ended }));
+        })();
+      `,
         );
-      } finally {
-        if (report?.name) await cleanUpNamed(probe.url, report.name);
-        await probe.drop();
-      }
-      noLateErrors();
-    });
+        try {
+          child.expectNaturalFailureExit();
+          assert.equal(child.report.outcome, 'rejected');
+          assert.match(child.report.message, /did not finish closing within 400 ms/);
+          assert.match(child.report.acquired, /connection timeout/i);
+          assert.equal(child.report.ended, true, 'the stalled pool finished closing');
+          assert.equal(
+            await existsNamed(probe.url, child.report.name),
+            true,
+            'refused, not force-dropped',
+          );
+        } finally {
+          for (const name of child.names) await cleanUpNamed(probe.url, name);
+          await probe.drop();
+        }
+        noLateErrors();
+      },
+    );
   });
 
   describe('error propagation', () => {

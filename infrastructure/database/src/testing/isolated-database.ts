@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import net from 'node:net';
 import path from 'node:path';
-import { Client, type Pool, type QueryConfig } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Client, Pool, type PoolClient, type QueryConfig } from 'pg';
 import { loadLocalEnvFile, resolveDatabaseUrl } from '../config';
 import { createDatabase, type DatabaseConnection } from '../connection';
 import { assertDisposableLocalTarget } from '../safety';
@@ -43,8 +43,7 @@ export async function createIsolatedDatabase(): Promise<IsolatedDatabase> {
   } finally {
     await admin.close();
   }
-  const connection = createDatabase(url, { max: 20 });
-  trackPoolClients(connection.pool);
+  const connection = createTestConnection(url);
   return {
     url,
     name,
@@ -60,67 +59,135 @@ export async function createIsolatedDatabase(): Promise<IsolatedDatabase> {
 }
 
 /**
- * The clients this helper's own pool has created, tracked through the driver's documented `connect` event. They are what a
- * timed-out teardown may terminate: a client that was checked out of the pool is held by a caller, so `pool.end()` waits for it
- * and nothing else would ever close its socket. A pool that was not created here has no tracked clients and is never touched.
+ * A finite bound on acquiring a connection for the test pool. The pool itself cuts off a client whose startup handshake never
+ * completes (it destroys the socket and removes the client), so a stalled PostgreSQL cannot keep a test process alive: this is
+ * the documented `connectionTimeoutMillis` pool option. It is generous (a healthy local connection takes milliseconds) because
+ * a test that exceeds it fails; it is finite so that a stalled server cannot hang a test process. Only this helper's pool gets
+ * it; `createDatabase` is not changed.
  */
-const ownedClients = new WeakMap<Pool, { clients: Set<Client>; stopTracking: () => void }>();
-
-function trackPoolClients(pool: Pool): void {
-  const clients = new Set<Client>();
-  const onConnect = (client: Client): void => {
-    clients.add(client);
-  };
-  pool.on('connect', onConnect);
-  ownedClients.set(pool, { clients, stopTracking: () => pool.off('connect', onConnect) });
-}
-
-type CloseCleanup = { readonly clients: number; readonly failed: boolean };
+export const TEST_POOL_CONNECTION_TIMEOUT_MS = 10_000;
 
 /**
- * Called only after the normal close deadline has expired. Ends every client the helper's own pool created (a documented
- * `Client.end()`; with a query in flight the driver itself disconnects), bounded by `cleanupMs`, and destroys the socket of a
- * client that does not end in time. Errors of the ended clients are recorded, never ignored. It never touches the maintenance
- * connection, another pool or another database.
+ * The pool of an isolated test database. Same shape as `createDatabase` (a `pg` pool, a Drizzle handle, `close()`), built here
+ * so that it can have a connection timeout and so that its clients can be tracked through the pool's documented events. The
+ * target must be a disposable local database, as everywhere in this file.
  */
-async function terminateOwnedClients(
-  clients: ReadonlySet<Client> | undefined,
+export function createTestConnection(
+  url: string,
+  options: { readonly connectionTimeoutMillis?: number } = {},
+): DatabaseConnection {
+  assertDisposableLocalTarget(url, 'open a test connection');
+  const pool = new Pool({
+    connectionString: url,
+    max: 20,
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? TEST_POOL_CONNECTION_TIMEOUT_MS,
+  });
+  trackPoolClients(pool);
+  return { pool, db: drizzle(pool), close: () => pool.end() };
+}
+
+/**
+ * What a timed-out teardown may release: the clients of this helper's own pool, tracked through the pool's documented
+ * `connect`, `acquire`, `release` and `remove` events. A client that is checked out is held by a caller, so `pool.end()` waits
+ * for it; releasing it with `release(true)` is the driver's way to remove and end it. A pool that was not created here has no
+ * tracking and is never touched.
+ */
+interface PoolTracking {
+  readonly connected: Set<PoolClient>;
+  readonly checkedOut: Set<PoolClient>;
+  stop(): void;
+}
+const poolTracking = new WeakMap<Pool, PoolTracking>();
+
+function trackPoolClients(pool: Pool): void {
+  const connected = new Set<PoolClient>();
+  const checkedOut = new Set<PoolClient>();
+  const onConnect = (client: PoolClient): void => {
+    connected.add(client);
+  };
+  const onAcquire = (client: PoolClient): void => {
+    checkedOut.add(client);
+  };
+  const onRelease = (_error: Error | undefined, client: PoolClient): void => {
+    checkedOut.delete(client);
+  };
+  const onRemove = (client: PoolClient): void => {
+    connected.delete(client);
+    checkedOut.delete(client);
+  };
+  pool.on('connect', onConnect);
+  pool.on('acquire', onAcquire);
+  pool.on('release', onRelease);
+  pool.on('remove', onRemove);
+  poolTracking.set(pool, {
+    connected,
+    checkedOut,
+    stop: () => {
+      pool.off('connect', onConnect);
+      pool.off('acquire', onAcquire);
+      pool.off('release', onRelease);
+      pool.off('remove', onRemove);
+    },
+  });
+}
+
+interface PoolCleanup {
+  readonly released: number;
+  readonly destroyed: number;
+  readonly settled: boolean;
+}
+
+/**
+ * Called only after the normal close deadline has expired, with the still pending close of the helper's own pool. Releases every
+ * client that is checked out (`release(true)`: the driver removes and ends it, which lets `pool.end()` complete), then waits,
+ * bounded by `cleanupMs`, for the close to settle. If it does not, the sockets of the remaining tracked clients are destroyed
+ * and the close is awaited once more. Whether the close finally settled is part of the result and of the reported error; a
+ * pending close is never reported as cleaned up. It never touches the maintenance connection, another pool or database.
+ */
+async function releasePoolClients(
+  pool: Pool,
+  closing: Promise<'closed' | 'failed'>,
   cleanupMs: number,
   record: (error: unknown) => void,
-): Promise<CloseCleanup> {
-  const owned = [...(clients ?? [])];
-  if (owned.length === 0) return { clients: 0, failed: false };
-  let failed = false;
-  const reportClientError = (error: unknown): void => {
-    failed = true;
-    record(error);
-  };
-  for (const client of owned) client.on('error', reportClientError);
-  try {
-    const ending = await settleWithin(
-      Promise.allSettled(owned.map((client) => client.end())),
-      cleanupMs,
-    );
-    if (ending.timedOut) {
-      failed = true;
-      // Keep the error listeners attached until every socket has really closed: the driver reports a connection that is
-      // destroyed before it was ended as an error event, after the destroy call has returned.
-      await Promise.all(owned.map((client) => destroySocketAndWait(client, cleanupMs)));
-      record(
-        new Error(
-          `${owned.length} client(s) of the test pool did not end within ${cleanupMs} ms; their sockets were destroyed.`,
-        ),
-      );
-    } else {
-      for (const result of ending.value) {
-        if (result.status === 'rejected') reportClientError(result.reason);
-      }
+): Promise<PoolCleanup | undefined> {
+  const tracking = poolTracking.get(pool);
+  if (tracking === undefined) return undefined;
+  let released = 0;
+  for (const client of [...tracking.checkedOut]) {
+    try {
+      client.release(true);
+      released += 1;
+    } catch (error) {
+      record(error);
     }
-  } finally {
-    for (const client of owned) client.off('error', reportClientError);
   }
-  return { clients: owned.length, failed };
+  let settled = !(await settleWithin(closing, cleanupMs)).timedOut;
+  let destroyed = 0;
+  if (!settled) {
+    const remaining = [...tracking.connected];
+    for (const client of remaining) client.on('error', record);
+    try {
+      await Promise.all(remaining.map((client) => destroySocketAndWait(client, cleanupMs)));
+      destroyed = remaining.length;
+    } finally {
+      for (const client of remaining) client.off('error', record);
+    }
+    settled = !(await settleWithin(closing, cleanupMs)).timedOut;
+  }
+  return { released, destroyed, settled };
 }
+
+const describeCleanup = (pool: Pool, cleanup: PoolCleanup | undefined): string => {
+  if (cleanup === undefined)
+    return 'the pool was not created by this helper, so nothing was released.';
+  const done =
+    `${cleanup.released} checked-out client(s) were released` +
+    (cleanup.destroyed > 0 ? ` and ${cleanup.destroyed} socket(s) had to be destroyed` : '');
+  return cleanup.settled
+    ? `${done}, and the pool then closed.`
+    : `${done}, but the pool close is still pending (${pool.totalCount} client(s) in the pool, ended=${pool.ended}); ` +
+        'only the pool connection timeout can still end it.';
+};
 
 /**
  * The time budget of a teardown. `sessionWaitMs` is ONE monotonic deadline that covers closing the test pool, opening the
@@ -201,24 +268,27 @@ export async function teardownIsolatedDatabase(
   // Every early `return` below ends the work only; the failures it recorded are thrown after the cleanup.
   const work = async (): Promise<void> => {
     try {
-      const closing = await settleWithin(connection.close(), remaining());
-      if (closing.timedOut) {
-        // The close is still pending (a client is checked out or busy). The timeout is a failure in every case; the
-        // remaining clients of this helper's pool are then terminated, so that no socket keeps the process alive, and the
-        // outcome of that cleanup is part of the error.
-        const cleanup = await terminateOwnedClients(
-          ownedClients.get(connection.pool)?.clients,
+      const closing: Promise<'closed' | 'failed'> = connection.close().then(
+        () => 'closed',
+        (error: unknown) => {
+          record(error);
+          return 'failed';
+        },
+      );
+      const closed = await settleWithin(closing, remaining());
+      if (closed.timedOut) {
+        // The close is still pending (a client is checked out, busy or still connecting). The timeout is a failure in every
+        // case. The clients of this helper's pool are then released, and whether the pool really closed is part of the error.
+        const cleanup = await releasePoolClients(
+          connection.pool,
+          closing,
           budget.cleanupMs,
           record,
         );
         record(
           new Error(
             `The test pool of ${name} did not finish closing within ${budget.sessionWaitMs} ms; ` +
-              (cleanup.clients === 0
-                ? 'it had no tracked client to terminate.'
-                : cleanup.failed
-                  ? `terminating its ${cleanup.clients} remaining client(s) did not fully succeed.`
-                  : `its ${cleanup.clients} remaining client(s) were terminated.`),
+              describeCleanup(connection.pool, cleanup),
           ),
         );
       }
@@ -330,8 +400,8 @@ export async function teardownIsolatedDatabase(
       }
     }
     connection.pool.off('error', record);
-    ownedClients.get(connection.pool)?.stopTracking();
-    ownedClients.delete(connection.pool);
+    poolTracking.get(connection.pool)?.stop();
+    poolTracking.delete(connection.pool);
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) {
@@ -364,8 +434,8 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 /** Destroys the client's socket and waits (bounded) for it to close, so that the resulting driver events are observed. */
 async function destroySocketAndWait(client: Client, ms: number): Promise<void> {
-  const stream = (client as unknown as { connection?: { stream?: net.Socket } }).connection?.stream;
-  if (stream === undefined || stream.destroyed) {
+  const stream = client.connection.stream;
+  if (stream.destroyed) {
     await pause(0);
     return;
   }
@@ -375,11 +445,9 @@ async function destroySocketAndWait(client: Client, ms: number): Promise<void> {
   await pause(0); // let the driver's own 'end' handling run before the listeners are removed
 }
 
-/** Destroys the socket of a maintenance client that cannot be ended gracefully (the supported `pg` way to unblock `end()`). */
+/** Destroys the socket of a maintenance client that cannot be ended gracefully. */
 function destroySocket(client: Client): void {
-  (
-    client as unknown as { connection?: { stream?: { destroy(): void } } }
-  ).connection?.stream?.destroy();
+  client.connection.stream.destroy();
 }
 
 const toError = (value: unknown): Error =>
