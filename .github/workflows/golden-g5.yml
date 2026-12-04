@@ -1,0 +1,522 @@
+# S0-10 Package D-I: the independent G5 feasibility workflow (specification section 8, Q-05, Q-06).
+#
+# Separate from ci.yml: triggered ONLY by workflow_dispatch and a weekly schedule, never by a pull request or a push, never
+# in `ci-gate`'s needs, never a required check (G5-1, G5-8). It runs the existing environment-gated entry of
+# golden-scenarios.integration.test.ts: exactly twenty consecutive isolated LA-12 races, stopping at the first failure,
+# with no retry and no continue-on-error (G5-3 to G5-5). Nothing here changes a test, a script or a package.
+#
+# Schedule (Q-06, accepted): Monday 10:17 UTC, cron `17 10 * * 1`, defined in UTC and not adjusted for US daylight saving
+# time. GitHub runs scheduled workflows only from the default branch, may delay them under load, and may disable them in a
+# public repository after a long period without repository activity (A-08, still open and still to be verified).
+# workflow_dispatch can be used only once this file exists on the default branch.
+#
+# Permissions: contents read only. No issues: write (Q-05): a failure is reported by the workflow notification, the job
+# summary and the artifact, and no issue is opened automatically.
+#
+# Evidence: the log passes through the same fail-closed PostgreSQL-URL guard as ci.yml (a line that contains a PostgreSQL
+# URL scheme is withheld entirely and the step fails). An inline validator then derives g5-evidence.json from the log and
+# fails the job unless the log proves twenty consecutive PASS runs, a consistent winner count and the completion marker.
+# Documented limits of the guard: a scheme split or obfuscated beyond the covered forms, and any other secret format.
+name: golden-g5
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Monday 10:17 UTC (Q-06).
+    - cron: '17 10 * * 1'
+
+permissions:
+  contents: read
+
+# Every `run` step uses `bash -eo pipefail` (as in ci.yml): without it GitHub's implicit `bash -e` does not enable pipefail, and
+# a failed command on the left of a pipe (for example a database query piped into tee) would be masked by a successful writer.
+defaults:
+  run:
+    shell: bash
+
+# Every run gets its own group, so one run can never replace another (as for the push and dispatch runs of ci.yml).
+concurrency:
+  group: ${{ github.workflow }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  g5:
+    name: g5
+    runs-on: ubuntu-latest
+    # Initial limit (Q-09), not a measured hosted-runner guarantee: the 20 races took well under a minute locally.
+    timeout-minutes: 15
+    env:
+      # Q-02: the PostgreSQL 16.14 multi-architecture index, pinned by digest, the same digest as ci.yml. The service image
+      # below must carry the same digest (the `services` block cannot read `env`); a step compares them.
+      POSTGRES_IMAGE: postgres@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+    # The job runs on the runner host, not in a job container: the database safety guard accepts only localhost. The guard
+    # is not relaxed.
+    services:
+      postgres:
+        image: postgres@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+        env:
+          POSTGRES_USER: sdris_local
+          POSTGRES_PASSWORD: sdris_local
+          POSTGRES_DB: sdris_local
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sdris_local -d sdris_local"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - name: Check out the workflow commit
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (version from the packageManager field)
+        # pnpm/action-setup v6.1.1
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+
+      - name: Set up Node 22 (floating patch) with the pnpm store cache
+        # actions/setup-node v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Record the resolved versions (versions.txt)
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/s0-10"
+          {
+            echo "workflow golden-g5 event ${GITHUB_EVENT_NAME} ref ${GITHUB_REF} sha ${GITHUB_SHA}"
+            echo "node $(node -v)"
+            echo "pnpm $(pnpm -v)"
+            echo "runner image ${ImageOS:-unknown} ${ImageVersion:-unknown} $(uname -m)"
+          } | tee "${RUNNER_TEMP}/s0-10/versions.txt"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      # The service container must run the pinned digest. This is a verification: a floating image is never a fallback.
+      - name: Verify the PostgreSQL service image (pinned digest, platform)
+        run: |
+          docker version --format 'docker client {{.Client.Version}}, server {{.Server.Version}}, server platform {{.Server.Os}}/{{.Server.Arch}}'
+          docker pull "${POSTGRES_IMAGE}"
+          pinned_digest="${POSTGRES_IMAGE#postgres@}"
+          if ! docker image inspect "${POSTGRES_IMAGE}" --format '{{json .RepoDigests}}' | grep -F "${pinned_digest}" >/dev/null; then
+            echo "::error title=image digest::the pulled image does not carry the pinned digest ${pinned_digest}"
+            exit 1
+          fi
+          server_arch="$(docker version --format '{{.Server.Arch}}')"
+          image_arch="$(docker image inspect "${POSTGRES_IMAGE}" --format '{{.Architecture}}')"
+          if [ "${image_arch}" != "${server_arch}" ]; then
+            echo "::error title=image platform::the pinned image is ${image_arch} but the runner is ${server_arch}"
+            exit 1
+          fi
+          service_container="$(docker ps --filter publish=5432 --format '{{.ID}}' | head -n 1)"
+          if [ -z "${service_container}" ]; then
+            echo "::error title=service container::no running container publishes port 5432"
+            exit 1
+          fi
+          service_image_id="$(docker inspect "${service_container}" --format '{{.Image}}')"
+          pinned_image_id="$(docker image inspect "${POSTGRES_IMAGE}" --format '{{.Id}}')"
+          echo "service container ${service_container} runs image id ${service_image_id}"
+          if [ "${service_image_id}" != "${pinned_image_id}" ]; then
+            echo "::error title=service image::the service container does not run the pinned image"
+            exit 1
+          fi
+          echo "the service container runs the pinned image (${pinned_digest})"
+          {
+            echo "docker server $(docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}')"
+            echo "postgres image ${POSTGRES_IMAGE}"
+          } >> "${RUNNER_TEMP}/s0-10/versions.txt"
+
+      - name: PostgreSQL readiness (a successful SQL query is required)
+        run: |
+          export S0_10_VERSIONS="${RUNNER_TEMP}/s0-10/versions.txt"
+          pnpm --filter @sdris/database exec node - <<'EOF'
+          const { Client } = require('pg');
+          // The synthetic default of infrastructure/database/src/config.ts: the URL the tests use when DATABASE_URL is unset.
+          const url = 'postgresql://sdris_local:sdris_local@localhost:5432/sdris_local';
+          (async () => {
+            for (let attempt = 1; attempt <= 30; attempt += 1) {
+              const client = new Client({ connectionString: url });
+              try {
+                await client.connect();
+                const { rows } = await client.query(
+                  `select current_setting('server_version') as version,
+                          current_setting('server_version_num')::int as version_num,
+                          version() as banner, current_user as role, current_database() as database,
+                          (select rolcreatedb or rolsuper from pg_roles where rolname = current_user) as can_create_db`,
+                );
+                await client.end();
+                console.log(JSON.stringify(rows[0]));
+                require('fs').appendFileSync(process.env.S0_10_VERSIONS, `postgres server ${rows[0].banner}\n`);
+                if (rows[0].version_num < 160000 || rows[0].version_num >= 170000) {
+                  console.error('the server is not PostgreSQL 16');
+                  process.exit(1);
+                }
+                if (rows[0].can_create_db !== true) {
+                  console.error('the role cannot create databases');
+                  process.exit(1);
+                }
+                return;
+              } catch (error) {
+                console.log(`readiness attempt ${attempt}/30: ${error.message}`);
+                await client.end().catch(() => undefined);
+                await new Promise((resolve) => setTimeout(resolve, 2000));
+              }
+            }
+            console.error('PostgreSQL did not answer a SQL query within 60 seconds');
+            process.exit(1);
+          })();
+          EOF
+
+      - name: Databases before the run
+        run: |
+          # The evidence directory is outside the checkout; only the explicit allowlist below is ever uploaded.
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          mkdir -p "${S0_10_DIR}"
+          pnpm --filter @sdris/database exec node - <<'EOF' | tee "${S0_10_DIR}/databases-before.txt"
+          const { Client } = require('pg');
+          const url = 'postgresql://sdris_local:sdris_local@localhost:5432/sdris_local';
+          (async () => {
+            const client = new Client({ connectionString: url });
+            await client.connect();
+            const { rows } = await client.query('select datname from pg_database order by 1');
+            await client.end();
+            for (const row of rows) console.log(row.datname);
+          })().catch((error) => {
+            console.error(error.message);
+            process.exit(1);
+          });
+          EOF
+
+      # The existing G5 entry, unmodified: exactly twenty consecutive isolated races, stopping at the first failure. No
+      # retry, no continue-on-error, no package script. The output passes line by line through the fail-closed guard BEFORE
+      # it reaches the runner console or g5.log: a line that contains a PostgreSQL URL scheme (any letter case, also in its
+      # backslash-escaped or percent-encoded form) is replaced ENTIRELY by a fixed placeholder, and the guard then fails the
+      # step even when every race passed. The exit code of the test is preserved through the guard and tee (pipefail and
+      # PIPESTATUS), and the steps below run even when this one fails.
+      - name: G5 feasibility entry (20 runs, stop at the first failure, PostgreSQL URL lines withheld)
+        id: g5
+        working-directory: apps/api
+        env:
+          SDRIS_GOLDEN_G5_FEASIBILITY: '1'
+        run: |
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          mkdir -p "${S0_10_DIR}"
+          log="${S0_10_DIR}/g5.log"
+          read -r -d '' GUARD <<'AWK' || true
+          BEGIN {
+            n = split("postgres:// postgresql:// postgres:\\/\\/ postgresql:\\/\\/ postgres%3a%2f%2f postgresql%3a%2f%2f", patterns, " ")
+          }
+          {
+            line = tolower($0)
+            for (i = 1; i <= n; i++) {
+              if (index(line, patterns[i]) > 0) {
+                print "[LINE WITHHELD: PostgreSQL URL detected]"
+                flagged = 1
+                next
+              }
+            }
+            print
+          }
+          END { exit flagged ? 4 : 0 }
+          AWK
+          set -o pipefail
+          set +e
+          pnpm exec tsx --conditions=sdris-source --test --test-concurrency=1 --test-name-pattern "every run satisfies" src/composition/golden/golden-scenarios.integration.test.ts 2>&1 | LC_ALL=C awk "${GUARD}" | tee "${log}"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          test_status="${statuses[0]}"
+          guard_status="${statuses[1]}"
+          writer_status="${statuses[2]}"
+          echo "G5 entry exit code: ${test_status}"
+          echo "URL guard exit code: ${guard_status} (0 none withheld, 4 at least one line withheld); log writer exit code: ${writer_status}"
+          # A guard that crashed, or a log that could not be written, leaves untrustworthy evidence: discard it.
+          if { [ "${guard_status}" != "0" ] && [ "${guard_status}" != "4" ]; } || [ "${writer_status}" != "0" ]; then
+            : > "${log}" 2> /dev/null || true
+            echo "::error title=log sanitation::the URL guard or the log writer failed; the log is not trustworthy evidence"
+            exit 1
+          fi
+          # Defense in depth: no scheme may be present in what was written.
+          if grep -Eiq 'postgres(ql)?(://|:\\/\\/|%3a%2f%2f)' "${log}"; then
+            : > "${log}"
+            echo "::error title=log sanitation::a PostgreSQL URL scheme survived the guard; the log was discarded"
+            exit 1
+          fi
+          if [ "${guard_status}" = "4" ]; then
+            withheld="$(grep -c 'LINE WITHHELD: PostgreSQL URL detected' "${log}" || true)"
+            echo "::error title=log sanitation::${withheld} output line(s) contained a PostgreSQL URL and were withheld; the step fails even if every run passed"
+            exit 1
+          fi
+          if [ "${test_status}" != "0" ]; then
+            exit "${test_status}"
+          fi
+          if [ ! -s "${log}" ]; then
+            echo "::error title=log sanitation::the G5 entry passed but produced no log; empty output is not evidence"
+            exit 1
+          fi
+
+      # Derives g5-evidence.json from the log and decides the verdict. It never invents a record: only lines that the entry
+      # printed are recorded, and the runs that were not executed are listed as not executed. The job fails unless the log
+      # proves exactly twenty consecutive PASS runs numbered 1 to 20 (no gap, no duplicate, no FAIL), exactly one final
+      # `G5 completed 20/20 runs` marker whose winner counts equal the per-run winners, a winner A or B on every run, no
+      # withheld line, and a succeeded G5 step. It does not require a particular split of the winners (the accepted
+      # reference evidence was A 10 and B 10): the entry itself requires that every run matches exactly one complete branch.
+      - name: Validate the G5 evidence (20 consecutive PASS runs, completion marker, winner counts)
+        if: ${{ always() }}
+        env:
+          G5_OUTCOME: ${{ steps.g5.outcome }}
+        run: |
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          mkdir -p "${S0_10_DIR}"
+          export G5_LOG="${S0_10_DIR}/g5.log"
+          export G5_EVIDENCE="${S0_10_DIR}/g5-evidence.json"
+          node - <<'EOF'
+          const fs = require('fs');
+          const EXPECTED = 20;
+          const reasons = [];
+          const fail = (message) => reasons.push(message);
+          let text = '';
+          try {
+            text = fs.readFileSync(process.env.G5_LOG, 'utf8');
+          } catch (error) {
+            fail('the G5 log does not exist or cannot be read');
+          }
+          if (text !== '' && text.trim() === '') fail('the G5 log is empty');
+          const RUN = /^(?:\s*#\s*)?G5 run (\d+)\/(\d+): (PASS|FAIL) winner=(A|B|null) barrier=(\d+)polls\/(\d+)ms total=(\d+)ms dropped=(true|false)\s*$/;
+          const LOOSE = /G5 run \d+\//;
+          const FAILED = /^(?:\s*#\s*)?G5 run (\d+) FAILED: (.*)$/;
+          const DONE = /^(?:\s*#\s*)?G5 completed (\d+)\/(\d+) runs; winners (.*?)\s*$/;
+          const runs = [];
+          const failedRecords = [];
+          const completions = [];
+          let malformed = 0;
+          let withheld = 0;
+          for (const line of text.split('\n')) {
+            if (line.includes('LINE WITHHELD: PostgreSQL URL detected')) withheld += 1;
+            let m = RUN.exec(line);
+            if (m) {
+              runs.push({
+                run: Number(m[1]), of: Number(m[2]), result: m[3], winner: m[4] === 'null' ? null : m[4],
+                barrierPolls: Number(m[5]), barrierMs: Number(m[6]), totalMs: Number(m[7]), dropped: m[8] === 'true',
+              });
+              continue;
+            }
+            if (LOOSE.test(line) && !FAILED.test(line)) {
+              malformed += 1;
+              continue;
+            }
+            m = FAILED.exec(line);
+            if (m) {
+              let record = null;
+              let parseError = null;
+              try {
+                record = JSON.parse(m[2]);
+              } catch (error) {
+                parseError = 'the failing run record is not valid JSON';
+                record = m[2].slice(0, 4000);
+              }
+              failedRecords.push({ run: Number(m[1]), parseError, record });
+              continue;
+            }
+            m = DONE.exec(line);
+            if (m) completions.push({ line: line.trim(), completed: Number(m[1]), of: Number(m[2]), winnersText: m[3] });
+          }
+          if (withheld > 0) fail(`${withheld} output line(s) were withheld because they contained a PostgreSQL URL`);
+          if (malformed > 0) fail(`${malformed} malformed G5 run line(s)`);
+          if (runs.length === 0) fail('the log has no G5 run record');
+          const seen = new Set();
+          runs.forEach((r, index) => {
+            if (seen.has(r.run)) fail(`duplicate record for run ${r.run}`);
+            else if (r.run !== index + 1) fail(`run sequence broken: expected run ${index + 1} but found run ${r.run}`);
+            seen.add(r.run);
+            if (r.of !== EXPECTED) fail(`run ${r.run} declares ${r.of} runs instead of ${EXPECTED}`);
+            if (r.result === 'PASS' && r.winner !== 'A' && r.winner !== 'B') fail(`run ${r.run} passed without a winner A or B`);
+            if (r.result === 'PASS' && r.dropped !== true) fail(`run ${r.run} passed but its database was not dropped`);
+          });
+          const failingRuns = runs.filter((r) => r.result === 'FAIL');
+          const firstFailingRun = failingRuns.length > 0 ? failingRuns[0].run : null;
+          if (firstFailingRun !== null) fail(`run ${firstFailingRun} reported FAIL`);
+          if (failedRecords.length > 0 && failingRuns.length === 0) fail('a FAILED record exists without a FAIL run line');
+          if (failingRuns.length > 0 && failingRuns[0].run !== runs.length) fail('records follow the first failing run (the entry must stop at the first failure)');
+          const passRuns = runs.filter((r) => r.result === 'PASS');
+          const winners = { A: runs.filter((r) => r.winner === 'A').length, B: runs.filter((r) => r.winner === 'B').length };
+          const completion = { present: completions.length > 0, count: completions.length, line: null, completed: null, of: null, winners: null };
+          if (completions.length === 0) fail('there is no final G5 completion marker');
+          if (completions.length > 1) fail(`there are ${completions.length} G5 completion markers instead of one`);
+          if (completions.length >= 1) {
+            const c = completions[0];
+            completion.line = c.line;
+            completion.completed = c.completed;
+            completion.of = c.of;
+            if (c.of !== EXPECTED) fail(`the completion marker declares ${c.of} runs instead of ${EXPECTED}`);
+            if (c.completed !== runs.length) fail(`the completion marker says ${c.completed} runs but the log has ${runs.length} run records`);
+            try {
+              const parsed = JSON.parse(c.winnersText);
+              completion.winners = parsed;
+              if (parsed.A !== winners.A || parsed.B !== winners.B) {
+                fail(`the completion marker winners ${c.winnersText} contradict the per-run winners ${JSON.stringify(winners)}`);
+              }
+            } catch (error) {
+              fail('the completion marker winners are not valid JSON');
+            }
+          }
+          if (passRuns.length !== EXPECTED) fail(`${passRuns.length} PASS runs were observed instead of ${EXPECTED}`);
+          if (winners.A + winners.B !== EXPECTED) fail(`the winner counts ${JSON.stringify(winners)} do not sum to ${EXPECTED}`);
+          const outcome = process.env.G5_OUTCOME || 'unknown';
+          if (outcome !== 'success') fail(`the G5 step outcome was ${outcome}`);
+          const executed = runs.map((r) => r.run);
+          const notExecuted = [];
+          for (let n = 1; n <= EXPECTED; n += 1) if (!seen.has(n)) notExecuted.push(n);
+          const verdict = reasons.length === 0 ? 'PASS' : 'FAIL';
+          const evidence = {
+            schema: 1,
+            expectedRuns: EXPECTED,
+            g5StepOutcome: outcome,
+            verdict,
+            reasons,
+            observedRunCount: runs.length,
+            passCount: passRuns.length,
+            failCount: failingRuns.length,
+            executedRuns: executed,
+            expectedButNotExecutedRuns: notExecuted,
+            firstFailingRun,
+            winners,
+            bothBranchesObserved: winners.A > 0 && winners.B > 0,
+            completion,
+            withheldLines: withheld,
+            malformedLines: malformed,
+            runs,
+            failedRunRecords: failedRecords,
+          };
+          fs.writeFileSync(process.env.G5_EVIDENCE, JSON.stringify(evidence, null, 2) + '\n');
+          const summary = [
+            `### G5 feasibility evidence: ${verdict}`,
+            '',
+            `- G5 step outcome: ${outcome}`,
+            `- runs observed: ${runs.length} of ${EXPECTED} (PASS ${passRuns.length}, FAIL ${failingRuns.length}); expected but not executed: ${notExecuted.length === 0 ? 'none' : notExecuted.join(', ')}`,
+            `- first failing run: ${firstFailingRun === null ? 'none' : firstFailingRun}`,
+            `- winners (per-run lines): A ${winners.A}, B ${winners.B}`,
+            `- final completion marker: ${completion.present ? completion.line : 'MISSING'}`,
+            ...(reasons.length > 0 ? ['', 'Reasons:', ...reasons.map((r) => `- ${r}`)] : []),
+          ].join('\n');
+          console.log(summary);
+          if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
+          if (verdict !== 'PASS') {
+            console.log(`::error title=G5 evidence::${reasons[0]}`);
+            process.exit(1);
+          }
+          EOF
+
+      - name: Database cleanup verification (no disposable database may remain)
+        if: ${{ always() }}
+        run: |
+          # The evidence directory is outside the checkout; only the explicit allowlist below is ever uploaded.
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          mkdir -p "${S0_10_DIR}"
+          list_status=0
+          pnpm --filter @sdris/database exec node - > "${S0_10_DIR}/databases-after.txt" 2> "${S0_10_DIR}/databases-after.err" <<'EOF' || list_status=$?
+          const { Client } = require('pg');
+          const url = 'postgresql://sdris_local:sdris_local@localhost:5432/sdris_local';
+          (async () => {
+            const client = new Client({ connectionString: url });
+            await client.connect();
+            const { rows } = await client.query('select datname from pg_database order by 1');
+            await client.end();
+            for (const row of rows) console.log(row.datname);
+          })().catch((error) => {
+            console.error(error.message);
+            process.exit(1);
+          });
+          EOF
+          cat "${S0_10_DIR}/databases-after.txt"
+          if [ "${list_status}" -ne 0 ]; then
+            echo "cleanup verification could not list the databases (exit ${list_status}); it is not a pass" | tee "${S0_10_DIR}/leftover.txt"
+            cat "${S0_10_DIR}/databases-after.err" >&2
+            : > "${S0_10_DIR}/databases-after.txt"
+            rm -f "${S0_10_DIR}/databases-after.err"
+            echo "::error title=database cleanup::the databases could not be listed"
+            exit 1
+          fi
+          rm -f "${S0_10_DIR}/databases-after.err"
+          leftover="$(grep -E '^sdris_test_' "${S0_10_DIR}/databases-after.txt" || true)"
+          if [ -n "${leftover}" ]; then
+            printf '%s\n' "${leftover}" | tee "${S0_10_DIR}/leftover.txt"
+            echo "::error title=database cleanup::disposable databases remain after the run"
+            exit 1
+          fi
+          echo "none: no sdris_test_ database remains" | tee "${S0_10_DIR}/leftover.txt"
+
+      # Failure only. Statement, detail and context lines are dropped (they can quote SQL text) and any quoted PASSWORD value
+      # is redacted, so the log keeps the server's own messages (startup, errors, disconnects) and nothing sensitive.
+      - name: PostgreSQL service log (failure only, filtered)
+        if: ${{ failure() }}
+        run: |
+          S0_10_DIR="${RUNNER_TEMP}/s0-10"
+          mkdir -p "${S0_10_DIR}"
+          container="$(docker ps -a --filter publish=5432 --format '{{.ID}}' | head -n 1)"
+          if [ -z "${container}" ]; then
+            echo "no PostgreSQL service container was found" > "${S0_10_DIR}/postgres-service.log"
+            exit 0
+          fi
+          docker logs "${container}" 2>&1 \
+            | awk '/UTC \[[0-9]+\] [A-Z]+:/ { skip = ($0 ~ /\] (STATEMENT|DETAIL|CONTEXT|QUERY|HINT):/) } !skip { print }' \
+            | sed -E "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd][[:space:]]+)'[^']*'/\1'[redacted]'/g" \
+            > "${S0_10_DIR}/postgres-service.log"
+
+      # Evidence completeness: when the job succeeded every expected file must exist (a missing file is an error). When it
+      # failed, partial evidence is expected and the missing files are listed as a warning. It is never a reason to pass.
+      - name: Evidence completeness (g5)
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          dir="${RUNNER_TEMP}/s0-10"
+          missing=""
+          for f in g5.log g5-evidence.json databases-before.txt databases-after.txt leftover.txt versions.txt; do
+            [ -s "${dir}/${f}" ] || missing="${missing} ${f}"
+          done
+          if [ -z "${missing}" ]; then
+            echo "all expected evidence files exist: g5.log g5-evidence.json databases-before.txt databases-after.txt leftover.txt versions.txt"
+          elif [ "${JOB_STATUS}" = "success" ]; then
+            echo "::error title=evidence incomplete::the job succeeded but these expected evidence files are missing:${missing}"
+            exit 1
+          else
+            echo "::warning title=partial evidence::the job status is ${JOB_STATUS}; these expected files do not exist:${missing}"
+          fi
+
+      # Explicit file allowlist, never a directory or the workspace. An upload that finds no file, or fails, fails the job.
+      - name: Upload evidence (g5)
+        id: evidence
+        if: ${{ always() }}
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: s0-10-golden-g5-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/s0-10/g5.log
+            ${{ runner.temp }}/s0-10/g5-evidence.json
+            ${{ runner.temp }}/s0-10/databases-before.txt
+            ${{ runner.temp }}/s0-10/databases-after.txt
+            ${{ runner.temp }}/s0-10/leftover.txt
+            ${{ runner.temp }}/s0-10/versions.txt
+            ${{ runner.temp }}/s0-10/postgres-service.log
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Evidence artifact summary (g5)
+        if: ${{ always() }}
+        env:
+          ARTIFACT_NAME: s0-10-golden-g5-${{ github.run_id }}-${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.evidence.outputs.artifact-url }}
+          ARTIFACT_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}
+        run: |
+          {
+            echo "evidence artifact: ${ARTIFACT_NAME} (id ${ARTIFACT_ID:-none}, retention 30 days)"
+            echo "url: ${ARTIFACT_URL:-none}"
+            echo "digest: ${ARTIFACT_DIGEST:-none}"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
