@@ -59,6 +59,55 @@ export async function createIsolatedDatabase(): Promise<IsolatedDatabase> {
 }
 
 /**
+ * Every checkout of a test pool hands out an idempotent `release`. A forced release by a timed-out teardown and the release of
+ * the checkout's own owner can therefore never race: the first one wins and the later one is a no-op. This matters because the
+ * pool cannot tell who owns a checkout: `pool.query()` and Drizzle release the client themselves when their query settles, a
+ * Drizzle transaction releases it in a `finally`, and a manual `pool.connect()` is released (or leaked) by its caller. The driver
+ * throws on a second release, which in the first cases would be an uncaught exception and a query that never settles.
+ *
+ * Only the public `connect()` and the public `release` of a checked-out client are used. `pool.query()` checks its client out
+ * through `this.connect(callback)` and releases it through `client.release`, so both go through this wrapper.
+ */
+class TestPool extends Pool {
+  override connect(): Promise<PoolClient>;
+  override connect(
+    callback: (
+      error: Error | undefined,
+      client: PoolClient | undefined,
+      done: (release?: Error | boolean) => void,
+    ) => void,
+  ): void;
+  override connect(
+    callback?: (
+      error: Error | undefined,
+      client: PoolClient | undefined,
+      done: (release?: Error | boolean) => void,
+    ) => void,
+  ): Promise<PoolClient> | void {
+    if (callback === undefined) return super.connect().then(releaseOnlyOnce);
+    super.connect((error, client, done) => {
+      if (client !== undefined) releaseOnlyOnce(client);
+      callback(
+        error,
+        client,
+        client === undefined ? done : (client.release.bind(client) as typeof done),
+      );
+    });
+  }
+}
+
+function releaseOnlyOnce(client: PoolClient): PoolClient {
+  const release = client.release.bind(client);
+  let released = false;
+  client.release = (error?: Error | boolean): void => {
+    if (released) return;
+    released = true;
+    release(error);
+  };
+  return client;
+}
+
+/**
  * A finite bound on acquiring a connection for the test pool. The pool itself cuts off a client whose startup handshake never
  * completes (it destroys the socket and removes the client), so a stalled PostgreSQL cannot keep a test process alive: this is
  * the documented `connectionTimeoutMillis` pool option. It is generous (a healthy local connection takes milliseconds) because
@@ -77,7 +126,7 @@ export function createTestConnection(
   options: { readonly connectionTimeoutMillis?: number } = {},
 ): DatabaseConnection {
   assertDisposableLocalTarget(url, 'open a test connection');
-  const pool = new Pool({
+  const pool = new TestPool({
     connectionString: url,
     max: 20,
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? TEST_POOL_CONNECTION_TIMEOUT_MS,
