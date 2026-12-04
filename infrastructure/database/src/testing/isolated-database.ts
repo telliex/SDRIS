@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
+import net from 'node:net';
 import path from 'node:path';
-import { Client, type QueryConfig } from 'pg';
+import { Client, type Pool, type QueryConfig } from 'pg';
 import { loadLocalEnvFile, resolveDatabaseUrl } from '../config';
 import { createDatabase, type DatabaseConnection } from '../connection';
 import { assertDisposableLocalTarget } from '../safety';
@@ -43,6 +44,7 @@ export async function createIsolatedDatabase(): Promise<IsolatedDatabase> {
     await admin.close();
   }
   const connection = createDatabase(url, { max: 20 });
+  trackPoolClients(connection.pool);
   return {
     url,
     name,
@@ -55,6 +57,69 @@ export async function createIsolatedDatabase(): Promise<IsolatedDatabase> {
         connection,
       }),
   };
+}
+
+/**
+ * The clients this helper's own pool has created, tracked through the driver's documented `connect` event. They are what a
+ * timed-out teardown may terminate: a client that was checked out of the pool is held by a caller, so `pool.end()` waits for it
+ * and nothing else would ever close its socket. A pool that was not created here has no tracked clients and is never touched.
+ */
+const ownedClients = new WeakMap<Pool, { clients: Set<Client>; stopTracking: () => void }>();
+
+function trackPoolClients(pool: Pool): void {
+  const clients = new Set<Client>();
+  const onConnect = (client: Client): void => {
+    clients.add(client);
+  };
+  pool.on('connect', onConnect);
+  ownedClients.set(pool, { clients, stopTracking: () => pool.off('connect', onConnect) });
+}
+
+type CloseCleanup = { readonly clients: number; readonly failed: boolean };
+
+/**
+ * Called only after the normal close deadline has expired. Ends every client the helper's own pool created (a documented
+ * `Client.end()`; with a query in flight the driver itself disconnects), bounded by `cleanupMs`, and destroys the socket of a
+ * client that does not end in time. Errors of the ended clients are recorded, never ignored. It never touches the maintenance
+ * connection, another pool or another database.
+ */
+async function terminateOwnedClients(
+  clients: ReadonlySet<Client> | undefined,
+  cleanupMs: number,
+  record: (error: unknown) => void,
+): Promise<CloseCleanup> {
+  const owned = [...(clients ?? [])];
+  if (owned.length === 0) return { clients: 0, failed: false };
+  let failed = false;
+  const reportClientError = (error: unknown): void => {
+    failed = true;
+    record(error);
+  };
+  for (const client of owned) client.on('error', reportClientError);
+  try {
+    const ending = await settleWithin(
+      Promise.allSettled(owned.map((client) => client.end())),
+      cleanupMs,
+    );
+    if (ending.timedOut) {
+      failed = true;
+      // Keep the error listeners attached until every socket has really closed: the driver reports a connection that is
+      // destroyed before it was ended as an error event, after the destroy call has returned.
+      await Promise.all(owned.map((client) => destroySocketAndWait(client, cleanupMs)));
+      record(
+        new Error(
+          `${owned.length} client(s) of the test pool did not end within ${cleanupMs} ms; their sockets were destroyed.`,
+        ),
+      );
+    } else {
+      for (const result of ending.value) {
+        if (result.status === 'rejected') reportClientError(result.reason);
+      }
+    }
+  } finally {
+    for (const client of owned) client.off('error', reportClientError);
+  }
+  return { clients: owned.length, failed };
 }
 
 /**
@@ -138,9 +203,22 @@ export async function teardownIsolatedDatabase(
     try {
       const closing = await settleWithin(connection.close(), remaining());
       if (closing.timedOut) {
+        // The close is still pending (a client is checked out or busy). The timeout is a failure in every case; the
+        // remaining clients of this helper's pool are then terminated, so that no socket keeps the process alive, and the
+        // outcome of that cleanup is part of the error.
+        const cleanup = await terminateOwnedClients(
+          ownedClients.get(connection.pool)?.clients,
+          budget.cleanupMs,
+          record,
+        );
         record(
           new Error(
-            `The test pool of ${name} did not finish closing within ${budget.sessionWaitMs} ms.`,
+            `The test pool of ${name} did not finish closing within ${budget.sessionWaitMs} ms; ` +
+              (cleanup.clients === 0
+                ? 'it had no tracked client to terminate.'
+                : cleanup.failed
+                  ? `terminating its ${cleanup.clients} remaining client(s) did not fully succeed.`
+                  : `its ${cleanup.clients} remaining client(s) were terminated.`),
           ),
         );
       }
@@ -252,6 +330,8 @@ export async function teardownIsolatedDatabase(
       }
     }
     connection.pool.off('error', record);
+    ownedClients.get(connection.pool)?.stopTracking();
+    ownedClients.delete(connection.pool);
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) {
@@ -281,6 +361,19 @@ async function settleWithin<T>(promise: Promise<T>, ms: number): Promise<Settled
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Destroys the client's socket and waits (bounded) for it to close, so that the resulting driver events are observed. */
+async function destroySocketAndWait(client: Client, ms: number): Promise<void> {
+  const stream = (client as unknown as { connection?: { stream?: net.Socket } }).connection?.stream;
+  if (stream === undefined || stream.destroyed) {
+    await pause(0);
+    return;
+  }
+  const closed = new Promise<void>((resolve) => stream.once('close', () => resolve()));
+  stream.destroy();
+  await settleWithin(closed, ms);
+  await pause(0); // let the driver's own 'end' handling run before the listeners are removed
+}
 
 /** Destroys the socket of a maintenance client that cannot be ended gracefully (the supported `pg` way to unblock `end()`). */
 function destroySocket(client: Client): void {
