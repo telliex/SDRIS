@@ -27,6 +27,9 @@
  * --drain-ms (default 30000). It then leaves through `process.exitCode` and the natural end of its event loop. Only when the
  * drain failed (a consumer that stopped reading, or a stream error) does it fall back to `process.exit`, report the delivery
  * failure, keep an already failing exit status, and never return 0.
+ * The final diagnostic line is part of the same contract: it is written with a completion callback within a bounded finalization
+ * step (min(--drain-ms, 5 s)); a destination that blocks, errors or closes first makes the delivery incomplete (exit status as
+ * above, never 0). A write callback means the stream accepted the data, not that a downstream CI service has stored it.
  * Errors are observed while the runner and its file processes are alive (until their natural exit); an error raised after that
  * point is outside what any runner can see. The supervisor never force-exits a runner that is still working.
  */
@@ -91,6 +94,47 @@ function flushWithin(stream, ms) {
       resolveFlush(false);
     }
   });
+}
+
+/**
+ * Writes one final line to a stream and resolves true only when the stream reported that write complete. It resolves false when
+ * the stream errors, closes or does not complete within `ms`. It settles exactly once: a completion that arrives after a timeout
+ * can never turn the result into a late success. The callback confirms the writable stream's own completion semantics only.
+ */
+export function deliverFinal(stream, text, ms) {
+  return new Promise((resolveDelivery) => {
+    let settled = false;
+    let timer;
+    const finish = (delivered) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stream.off('close', onClose);
+      resolveDelivery(delivered);
+    };
+    const onClose = () => finish(false);
+    timer = setTimeout(() => finish(false), Math.max(0, ms));
+    stream.once('close', onClose);
+    try {
+      stream.write(text, (error) => finish(!error));
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+/** The exit status once the final diagnostic's delivery is known: a failing status is kept, a clean one never survives a loss. */
+export const finalExitCode = (code, deliveryComplete) =>
+  deliveryComplete || code !== 0 ? code : 126;
+
+/**
+ * The last step of a stage: delivers the final diagnostic within its own bounded budget and decides the exit status and whether the
+ * process may leave through the natural end of its event loop. `natural` is true only when everything the runner wrote was
+ * delivered AND the final diagnostic was acknowledged; otherwise the caller must use the bounded explicit exit.
+ */
+export async function conclude({ stream, text, code, drainComplete, finalMs }) {
+  const delivered = await deliverFinal(stream, text, finalMs);
+  return { code: finalExitCode(code, delivered), natural: drainComplete && delivered, delivered };
 }
 
 /**
@@ -405,22 +449,31 @@ async function main() {
     if (code === 0) code = 126; // a stage whose evidence could not be delivered is never a pass
   }
   const forwarded = trackers.map((tracker) => `${tracker.name} ${tracker.bytes} B`).join(', ');
-  say(
-    `${code === 0 ? 'ok' : 'FAIL'} after ${Math.round(performance.now() - started)} ms: ${code === 0 ? summaryLine : problems.join(' | ')}; forwarded ${forwarded} (exit ${code})`,
-  );
-  if (drain.complete) {
-    // Everything was read and flushed: leave through the exit status and the natural end of the event loop.
+  // The final diagnostic is written exactly once, within its own bounded step, and its delivery decides the exit status too.
+  const concluded = await conclude({
+    stream: process.stderr,
+    drainComplete: drain.complete,
+    code,
+    finalMs: Math.min(options.drainMs, 5000),
+    text: `[run-test-stage] ${code === 0 ? 'ok' : 'FAIL'} after ${Math.round(performance.now() - started)} ms: ${code === 0 ? summaryLine : problems.join(' | ')}; forwarded ${forwarded} (exit ${code})\n`,
+  });
+  code = concluded.code;
+  if (concluded.natural) {
+    // Everything was read, flushed and acknowledged: leave through the exit status and the natural end of the event loop.
     process.exitCode = code;
     return;
   }
-  // A consumer that stopped reading would keep the event loop alive forever: this is the bounded, reported fallback.
-  await flushWithin(process.stderr, 500);
+  // A destination that stopped accepting data would keep the event loop alive forever: this is the bounded, reported fallback.
   process.exit(code);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main().catch((error) => {
-    say(`unexpected supervisor error: ${error.stack ?? error.message}`);
-    process.exit(2);
+  main().catch(async (error) => {
+    await deliverFinal(
+      process.stderr,
+      `[run-test-stage] unexpected supervisor error: ${error.stack ?? error.message}\n`,
+      1000,
+    );
+    process.exit(2); // nonzero whether or not the message could be delivered
   });
 }

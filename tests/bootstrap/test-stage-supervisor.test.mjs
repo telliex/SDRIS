@@ -6,8 +6,16 @@ import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
-import { drainOutput, forwardOutput, validateRecords } from '../../scripts/ci/run-test-stage.mjs';
+import {
+  conclude,
+  deliverFinal,
+  drainOutput,
+  finalExitCode,
+  forwardOutput,
+  validateRecords,
+} from '../../scripts/ci/run-test-stage.mjs';
 
 /**
  * S0-10 D-M-F4: the fail-closed test-stage supervisor (scripts/ci/run-test-stage.mjs). Every scenario is a synthetic test
@@ -17,6 +25,7 @@ import { drainOutput, forwardOutput, validateRecords } from '../../scripts/ci/ru
  */
 const SUPERVISOR = fileURLToPath(new URL('../../scripts/ci/run-test-stage.mjs', import.meta.url));
 const directories = [];
+const supervisorGroups = new Set();
 const temporary = () => {
   const directory = mkdtempSync(join(tmpdir(), 'sdris-stage-test-'));
   directories.push(directory);
@@ -24,6 +33,23 @@ const temporary = () => {
 };
 after(() => {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });
+  // J: no supervisor group created by these tests may still be alive once they are done
+  const alive = [...supervisorGroups].filter((pgid) => {
+    try {
+      process.kill(-pgid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  for (const pgid of alive) {
+    try {
+      process.kill(-pgid, 'SIGKILL');
+    } catch {
+      // already gone
+    }
+  }
+  assert.deepEqual(alive, [], 'no process group created by these tests is left behind');
 });
 
 const HEADER = "import { describe, it, test, after } from 'node:test';\n";
@@ -85,6 +111,7 @@ async function stage(
   child.stderr.on('data', (chunk) => (output += chunk));
   const started = performance.now();
   // A supervisor that itself hangs must fail the test, never hang it: the watchdog only makes the test FAIL.
+  supervisorGroups.add(child.pid);
   const watchdog = setTimeout(() => {
     try {
       process.kill(-child.pid, 'SIGKILL');
@@ -137,6 +164,12 @@ describe('test stage supervisor: outcomes of real runs', { concurrency: 4 }, () 
   test('a clean suite exits 0, keeps the TAP stream and accounts for every file', async () => {
     const run = await stage({ 'a.test.mjs': PROGRAMS.clean, 'b.test.mjs': PROGRAMS.clean });
     assert.equal(run.code, 0, run.output);
+    assert.equal(
+      run.output.split('\n').filter((line) => /^\[run-test-stage\] (ok|FAIL) after/.test(line))
+        .length,
+      1,
+      'exactly one final diagnostic',
+    );
     assert.match(
       run.message,
       /ok after \d+ ms: 2 test\(s\), 2 expected file\(s\), all accounted for; forwarded stdout \d+ B, stderr \d+ B \(exit 0\)/,
@@ -362,7 +395,16 @@ function consume(child, mode) {
 /** Like `stage`, but the test controls how fast the supervisor's stdout is consumed. */
 async function streamingStage(
   files,
-  { consumer = 'fast', deadlineMs = 30000, drainMs, graceMs = 800, confirmMs = 800, runner } = {},
+  {
+    consumer = 'fast',
+    stderrConsumer = 'fast',
+    deadlineMs = 30000,
+    drainMs,
+    graceMs = 800,
+    confirmMs = 800,
+    runner,
+    env = {},
+  } = {},
 ) {
   const directory = temporary();
   for (const [name, text] of Object.entries(files)) writeFileSync(join(directory, name), text);
@@ -389,11 +431,15 @@ async function streamingStage(
       '--',
       ...command.map((part) => part.replace('<dir>', directory)),
     ],
-    { detached: true, stdio: ['ignore', 'pipe', 'pipe'] },
+    { env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] },
   );
+  supervisorGroups.add(child.pid);
   const out = consume(child, consumer);
   let stderr = '';
-  child.stderr.on('data', (chunk) => (stderr += chunk));
+  if (stderrConsumer === 'fast') child.stderr.on('data', (chunk) => (stderr += chunk));
+  else if (stderrConsumer === 'blocked')
+    child.stderr.pause(); // never read
+  else if (stderrConsumer === 'closed') child.stderr.destroy(); // the consumer closed its end
   const started = performance.now();
   // A supervisor that itself hangs must fail the test, never hang it: the watchdog only makes the test FAIL.
   const watchdog = setTimeout(() => {
@@ -415,11 +461,15 @@ async function streamingStage(
     .filter((line) => line.startsWith('[run-test-stage]'))
     .join('\n');
   const forwardedStdout = Number(/forwarded stdout (\d+) B/.exec(message)?.[1] ?? NaN);
+  let leftover = false;
   try {
-    process.kill(-child.pid, 'SIGKILL'); // the test's own cleanup of the group it created
+    process.kill(-child.pid, 0);
+    leftover = true;
+    process.kill(-child.pid, 'SIGKILL'); // the test's own cleanup, reported below
   } catch {
     // already gone
   }
+  assert.equal(leftover, false, "the supervisor's own process group is empty once it has returned");
   return {
     code,
     out,
@@ -468,10 +518,14 @@ describe('test stage supervisor: lossless output forwarding', { concurrency: 2 }
     writeFileSync(join(directory, 'a.test.mjs'), payloadProgram(25000, { fail: true }));
     const environment = { ...process.env };
     delete environment.NODE_TEST_CONTEXT;
-    const plain = spawn(process.execPath, ['--test', join(directory, 'a.test.mjs')], {
-      env: environment,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const plain = spawn(
+      process.execPath,
+      ['--test', '--test-reporter=tap', join(directory, 'a.test.mjs')],
+      {
+        env: environment,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
     const plainOut = consume(plain, 'slow');
     plain.stderr.resume();
     await new Promise((resolve) => plain.once('close', resolve));
@@ -546,6 +600,233 @@ describe('test stage supervisor: lossless output forwarding', { concurrency: 2 }
     assert.equal(run.code, 124, run.stderr);
     assert.match(run.message, /exceeded its 2500 ms deadline/);
     assert.match(run.message, /output delivery INCOMPLETE/);
+  });
+});
+
+describe('test stage supervisor: bounded delivery of the final diagnostic', () => {
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const writable = (write) => new Writable({ highWaterMark: 1, write });
+
+  test('the exit status keeps a failing status and never lets a lost diagnostic leave a clean one', () => {
+    assert.equal(finalExitCode(0, true), 0);
+    assert.equal(finalExitCode(0, false), 126, 'an otherwise clean stage is not a pass');
+    assert.equal(finalExitCode(1, false), 1);
+    assert.equal(finalExitCode(124, false), 124);
+    assert.equal(finalExitCode(125, false), 125);
+    assert.equal(finalExitCode(126, false), 126);
+  });
+
+  test(
+    'a diagnostic that the stream completes is delivered once, and leaves no listener behind',
+    { timeout: 20_000 },
+    async () => {
+      const received = [];
+      const stream = writable((chunk, _encoding, callback) => {
+        received.push(chunk.toString());
+        callback();
+      });
+      assert.equal(await deliverFinal(stream, 'final line\n', 1000), true);
+      assert.deepEqual(received, ['final line\n']);
+      assert.equal(stream.listenerCount('close'), 0, 'no close listener leaks');
+    },
+  );
+
+  test(
+    'a stream that never completes the write is a bounded failure',
+    { timeout: 20_000 },
+    async () => {
+      const stream = writable(() => undefined);
+      const started = performance.now();
+      assert.equal(await deliverFinal(stream, 'final line\n', 200), false);
+      assert.ok(performance.now() - started < 3000, 'bounded');
+      assert.equal(stream.listenerCount('close'), 0);
+    },
+  );
+
+  test(
+    'a completion that arrives after the timeout can never become a late success',
+    { timeout: 20_000 },
+    async () => {
+      let complete;
+      const stream = writable((_chunk, _encoding, callback) => (complete = callback));
+      const result = await deliverFinal(stream, 'final line\n', 100);
+      assert.equal(result, false);
+      complete(); // the destination finally accepts the data
+      await delay(100);
+      assert.equal(result, false, 'the verdict does not change');
+    },
+  );
+
+  test(
+    'a write error, a close before completion and a throwing write are failures',
+    { timeout: 20_000 },
+    async () => {
+      const failing = writable((_chunk, _encoding, callback) =>
+        callback(new Error('EPIPE simulated')),
+      );
+      failing.on('error', () => undefined); // the supervisor records stream errors elsewhere
+      assert.equal(await deliverFinal(failing, 'x\n', 1000), false);
+      const closing = writable(function () {
+        this.destroy();
+      });
+      assert.equal(await deliverFinal(closing, 'x\n', 1000), false);
+      const throwing = {
+        write() {
+          throw new Error('write threw');
+        },
+        once() {},
+        off() {},
+      };
+      assert.equal(await deliverFinal(throwing, 'x\n', 1000), false);
+    },
+  );
+
+  test('a close without any write completion is a prompt failure, not a wait for the timeout', async () => {
+    const stream = new EventEmitter();
+    stream.write = () => true; // accepted, never completed
+    setTimeout(() => stream.emit('close'), 50);
+    const started = performance.now();
+    assert.equal(await deliverFinal(stream, 'x\n', 10000), false);
+    assert.ok(performance.now() - started < 3000, 'the close ended the wait');
+    assert.equal(stream.listenerCount('close'), 0);
+  });
+
+  test('the conclusion: everything delivered exits naturally with the unchanged status', async () => {
+    const stream = writable((_chunk, _encoding, callback) => callback());
+    const result = await conclude({
+      stream,
+      text: 'final\n',
+      code: 1,
+      drainComplete: true,
+      finalMs: 1000,
+    });
+    assert.deepEqual(result, { code: 1, natural: true, delivered: true });
+  });
+
+  test('the conclusion after a complete drain but a lost final diagnostic is never a clean exit', async () => {
+    const lost = () =>
+      writable((_chunk, _encoding, callback) => callback(new Error('EPIPE simulated'))).on(
+        'error',
+        () => undefined,
+      );
+    for (const [code, expected] of [
+      [0, 126],
+      [1, 1],
+      [124, 124],
+      [125, 125],
+    ]) {
+      const result = await conclude({
+        stream: lost(),
+        text: 'final\n',
+        code,
+        drainComplete: true,
+        finalMs: 1000,
+      });
+      assert.equal(result.code, expected, `status ${code} with a lost diagnostic`);
+      assert.equal(result.natural, false, 'the bounded explicit exit is used, not the natural one');
+      assert.equal(result.delivered, false);
+    }
+  });
+
+  test('the conclusion with a blocked final write is bounded, nonzero and not natural', async () => {
+    const started = performance.now();
+    const result = await conclude({
+      stream: writable(() => undefined),
+      text: 'final\n',
+      code: 0,
+      drainComplete: true,
+      finalMs: 200,
+    });
+    assert.equal(result.code, 126);
+    assert.equal(result.natural, false);
+    assert.ok(performance.now() - started < 3000, 'bounded');
+  });
+
+  test('the conclusion never exits naturally after an incomplete drain, even if the diagnostic is delivered', async () => {
+    const stream = writable((_chunk, _encoding, callback) => callback());
+    const result = await conclude({
+      stream,
+      text: 'final\n',
+      code: 126,
+      drainComplete: false,
+      finalMs: 1000,
+    });
+    assert.deepEqual(result, { code: 126, natural: false, delivered: true });
+  });
+
+  test('a closed stderr never turns a clean stage into exit 0', async () => {
+    const run = await streamingStage(
+      { 'a.test.mjs': PROGRAMS.clean },
+      { stderrConsumer: 'closed', drainMs: 1500 },
+    );
+    assert.equal(run.code, 126, 'the stage was clean but its diagnostic was lost');
+    assert.match(run.out.text(), /^# pass 1$/m, 'the TAP stream on stdout was still delivered');
+  });
+
+  test('a closed stderr keeps the original failure status of a failing stage', async () => {
+    const run = await streamingStage(
+      { 'a.test.mjs': PROGRAMS.assertion },
+      { stderrConsumer: 'closed', drainMs: 1500 },
+    );
+    assert.equal(run.code, 1);
+  });
+
+  test('a closed stderr keeps the timeout status 124', async () => {
+    const run = await streamingStage(
+      { 'a.test.mjs': PROGRAMS.hang },
+      { stderrConsumer: 'closed', deadlineMs: 1500, drainMs: 1500 },
+    );
+    assert.equal(run.code, 124);
+  });
+
+  test('a closed stderr keeps the unconfirmed-termination status 125, boundedly', async () => {
+    const hangWithPid = `${HEADER}import { writeFileSync } from 'node:fs';
+      import { dirname, join } from 'node:path';
+      import { fileURLToPath } from 'node:url';
+      test('hang', () => {
+        writeFileSync(join(dirname(fileURLToPath(import.meta.url)), 'runner.pid'), String(process.ppid));
+        setInterval(() => undefined, 1000);
+      });`;
+    const run = await streamingStage(
+      { 'a.test.mjs': hangWithPid },
+      {
+        stderrConsumer: 'closed',
+        deadlineMs: 1500,
+        graceMs: 600,
+        confirmMs: 600,
+        drainMs: 1500,
+        env: { SDRIS_TEST_STAGE_SIMULATE_KILL_FAILURE: '1' },
+      },
+    );
+    const runnerGroup = Number(readFileSync(join(run.directory, 'runner.pid'), 'utf8'));
+    try {
+      assert.equal(run.code, 125);
+      assert.ok(run.elapsedMs < 15000, `bounded (${Math.round(run.elapsedMs)} ms)`);
+      assert.equal(
+        groupAlive(runnerGroup),
+        true,
+        'the simulated failure really left the runner group alive',
+      );
+    } finally {
+      try {
+        process.kill(-runnerGroup, 'SIGKILL'); // the test's own cleanup of the group it created
+      } catch {
+        // already gone
+      }
+    }
+    for (let i = 0; i < 100 && groupAlive(runnerGroup); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    assert.equal(groupAlive(runnerGroup), false, 'nothing is left behind');
+  });
+
+  test('a stderr that nobody reads, with a runner that fills it, ends boundedly and nonzero', async () => {
+    const noisy = `${HEADER}test('fills stderr', () => { setInterval(() => console.error('E'.repeat(8000)), 1); });`;
+    const run = await streamingStage(
+      { 'a.test.mjs': noisy },
+      { stderrConsumer: 'blocked', deadlineMs: 2500, drainMs: 800 },
+    );
+    assert.notEqual(run.code, 0);
+    assert.ok(run.elapsedMs < 30000, `bounded (${Math.round(run.elapsedMs)} ms)`);
   });
 });
 
