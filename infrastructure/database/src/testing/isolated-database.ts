@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { Client, Pool, type PoolClient, type QueryConfig } from 'pg';
+import { Client, Pool, type QueryConfig } from 'pg';
 import { loadLocalEnvFile, resolveDatabaseUrl } from '../config';
 import { createDatabase, type DatabaseConnection } from '../connection';
 import { assertDisposableLocalTarget } from '../safety';
@@ -59,189 +59,36 @@ export async function createIsolatedDatabase(): Promise<IsolatedDatabase> {
 }
 
 /**
- * Every checkout of a test pool hands out an idempotent `release`. A forced release by a timed-out teardown and the release of
- * the checkout's own owner can therefore never race: the first one wins and the later one is a no-op. This matters because the
- * pool cannot tell who owns a checkout: `pool.query()` and Drizzle release the client themselves when their query settles, a
- * Drizzle transaction releases it in a `finally`, and a manual `pool.connect()` is released (or leaked) by its caller. The driver
- * throws on a second release, which in the first cases would be an uncaught exception and a query that never settles.
- *
- * Only the public `connect()` and the public `release` of a checked-out client are used. `pool.query()` checks its client out
- * through `this.connect(callback)` and releases it through `client.release`, so both go through this wrapper.
- */
-class TestPool extends Pool {
-  override connect(): Promise<PoolClient>;
-  override connect(
-    callback: (
-      error: Error | undefined,
-      client: PoolClient | undefined,
-      done: (release?: Error | boolean) => void,
-    ) => void,
-  ): void;
-  override connect(
-    callback?: (
-      error: Error | undefined,
-      client: PoolClient | undefined,
-      done: (release?: Error | boolean) => void,
-    ) => void,
-  ): Promise<PoolClient> | void {
-    if (callback === undefined) return super.connect().then(releaseOnlyOnce);
-    super.connect((error, client, done) => {
-      if (client !== undefined) releaseOnlyOnce(client);
-      callback(
-        error,
-        client,
-        client === undefined ? done : (client.release.bind(client) as typeof done),
-      );
-    });
-  }
-}
-
-function releaseOnlyOnce(client: PoolClient): PoolClient {
-  const release = client.release.bind(client);
-  let released = false;
-  client.release = (error?: Error | boolean): void => {
-    if (released) return;
-    released = true;
-    release(error);
-  };
-  return client;
-}
-
-/**
- * A finite bound on acquiring a connection for the test pool. The pool itself cuts off a client whose startup handshake never
- * completes (it destroys the socket and removes the client), so a stalled PostgreSQL cannot keep a test process alive: this is
- * the documented `connectionTimeoutMillis` pool option. It is generous (a healthy local connection takes milliseconds) because
- * a test that exceeds it fails; it is finite so that a stalled server cannot hang a test process. Only this helper's pool gets
- * it; `createDatabase` is not changed.
+ * A finite bound on acquiring a connection for the test pool: the documented `connectionTimeoutMillis` pool option. The pool
+ * itself cuts off a client whose startup handshake never completes (it destroys that socket and removes the client), so a
+ * stalled PostgreSQL cannot keep a test process alive through an unanswered connection attempt. It is generous (a healthy local
+ * connection takes milliseconds) because a test that exceeds it fails. Only this helper's pool gets it; `createDatabase` is not
+ * changed.
  */
 export const TEST_POOL_CONNECTION_TIMEOUT_MS = 10_000;
 
 /**
- * The pool of an isolated test database. Same shape as `createDatabase` (a `pg` pool, a Drizzle handle, `close()`), built here
- * so that it can have a connection timeout and so that its clients can be tracked through the pool's documented events. The
- * target must be a disposable local database, as everywhere in this file.
+ * The pool of an isolated test database: a plain `pg` pool with the same shape as `createDatabase` (pool, Drizzle handle,
+ * `close()`) and a connection timeout. It does not intercept checkouts or releases: whoever checks a client out, or starts a
+ * query, owns it. The target must be a disposable local database, as everywhere in this file.
  */
 export function createTestConnection(
   url: string,
   options: { readonly connectionTimeoutMillis?: number } = {},
 ): DatabaseConnection {
   assertDisposableLocalTarget(url, 'open a test connection');
-  const pool = new TestPool({
+  const pool = new Pool({
     connectionString: url,
     max: 20,
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? TEST_POOL_CONNECTION_TIMEOUT_MS,
   });
-  trackPoolClients(pool);
   return { pool, db: drizzle(pool), close: () => pool.end() };
 }
 
 /**
- * What a timed-out teardown may release: the clients of this helper's own pool, tracked through the pool's documented
- * `connect`, `acquire`, `release` and `remove` events. A client that is checked out is held by a caller, so `pool.end()` waits
- * for it; releasing it with `release(true)` is the driver's way to remove and end it. A pool that was not created here has no
- * tracking and is never touched.
- */
-interface PoolTracking {
-  readonly connected: Set<PoolClient>;
-  readonly checkedOut: Set<PoolClient>;
-  stop(): void;
-}
-const poolTracking = new WeakMap<Pool, PoolTracking>();
-
-function trackPoolClients(pool: Pool): void {
-  const connected = new Set<PoolClient>();
-  const checkedOut = new Set<PoolClient>();
-  const onConnect = (client: PoolClient): void => {
-    connected.add(client);
-  };
-  const onAcquire = (client: PoolClient): void => {
-    checkedOut.add(client);
-  };
-  const onRelease = (_error: Error | undefined, client: PoolClient): void => {
-    checkedOut.delete(client);
-  };
-  const onRemove = (client: PoolClient): void => {
-    connected.delete(client);
-    checkedOut.delete(client);
-  };
-  pool.on('connect', onConnect);
-  pool.on('acquire', onAcquire);
-  pool.on('release', onRelease);
-  pool.on('remove', onRemove);
-  poolTracking.set(pool, {
-    connected,
-    checkedOut,
-    stop: () => {
-      pool.off('connect', onConnect);
-      pool.off('acquire', onAcquire);
-      pool.off('release', onRelease);
-      pool.off('remove', onRemove);
-    },
-  });
-}
-
-interface PoolCleanup {
-  readonly released: number;
-  readonly destroyed: number;
-  readonly settled: boolean;
-}
-
-/**
- * Called only after the normal close deadline has expired, with the still pending close of the helper's own pool. Releases every
- * client that is checked out (`release(true)`: the driver removes and ends it, which lets `pool.end()` complete), then waits,
- * bounded by `cleanupMs`, for the close to settle. If it does not, the sockets of the remaining tracked clients are destroyed
- * and the close is awaited once more. Whether the close finally settled is part of the result and of the reported error; a
- * pending close is never reported as cleaned up. It never touches the maintenance connection, another pool or database.
- */
-async function releasePoolClients(
-  pool: Pool,
-  closing: Promise<'closed' | 'failed'>,
-  cleanupMs: number,
-  record: (error: unknown) => void,
-): Promise<PoolCleanup | undefined> {
-  const tracking = poolTracking.get(pool);
-  if (tracking === undefined) return undefined;
-  let released = 0;
-  for (const client of [...tracking.checkedOut]) {
-    try {
-      client.release(true);
-      released += 1;
-    } catch (error) {
-      record(error);
-    }
-  }
-  let settled = !(await settleWithin(closing, cleanupMs)).timedOut;
-  let destroyed = 0;
-  if (!settled) {
-    const remaining = [...tracking.connected];
-    for (const client of remaining) client.on('error', record);
-    try {
-      await Promise.all(remaining.map((client) => destroySocketAndWait(client, cleanupMs)));
-      destroyed = remaining.length;
-    } finally {
-      for (const client of remaining) client.off('error', record);
-    }
-    settled = !(await settleWithin(closing, cleanupMs)).timedOut;
-  }
-  return { released, destroyed, settled };
-}
-
-const describeCleanup = (pool: Pool, cleanup: PoolCleanup | undefined): string => {
-  if (cleanup === undefined)
-    return 'the pool was not created by this helper, so nothing was released.';
-  const done =
-    `${cleanup.released} checked-out client(s) were released` +
-    (cleanup.destroyed > 0 ? ` and ${cleanup.destroyed} socket(s) had to be destroyed` : '');
-  return cleanup.settled
-    ? `${done}, and the pool then closed.`
-    : `${done}, but the pool close is still pending (${pool.totalCount} client(s) in the pool, ended=${pool.ended}); ` +
-        'only the pool connection timeout can still end it.';
-};
-
-/**
  * The time budget of a teardown. `sessionWaitMs` is ONE monotonic deadline that covers closing the test pool, opening the
  * maintenance connection, every `pg_stat_activity` query and the pauses between them. `dropMs` bounds the final DROP
- * DATABASE, which only runs once no session is left. `cleanupMs` bounds ending the maintenance connection.
+ * DATABASE, which only runs once no session is left. `cleanupMs` bounds ending the helper's own maintenance connection.
  */
 export interface TeardownBudget {
   readonly sessionWaitMs: number;
@@ -276,19 +123,29 @@ interface RemainingSession {
 type TimedQuery = QueryConfig & { query_timeout: number };
 
 /**
- * Drops a disposable database safely. `pool.end()` resolves before the server has ended the backends, so a force drop right
- * after it can terminate a backend that is still alive and surface SQLSTATE 57P01 as an uncaught pool error after the suite has
- * finished. This teardown instead closes the pool, waits (bounded) until the server shows no client session of exactly this
- * database, and only then drops it WITHOUT force.
+ * Drops a disposable database safely, by an orderly shutdown.
  *
- * Fail closed: when a session outlives the deadline, or any maintenance operation stalls or fails, the database is NOT dropped
- * and is left in place, and the failure is thrown. Every failure (closing the pool, an unexpected pool or maintenance error, a
- * refusal, the drop, ending the maintenance connection) is recorded and reported; none is swallowed.
+ * Ownership: the test case owns every client it checks out and every query or transaction it starts, and must finish or release
+ * them before calling this. The fixture owns only its own maintenance connection and the database. The driver releases the
+ * clients of `pool.query()` and Drizzle statements itself when they settle. This teardown never releases, ends or interrupts a
+ * client or query that it does not own.
+ *
+ * Algorithm: close the pool (`pool.end()`) within one deadline. If the pool does not finish closing, a checkout or query is
+ * still held by its owner: report the pool state and stop (no maintenance session, no drop). `pool.end()` resolves before the
+ * server has ended the backends, so a closed pool is not enough either: through a bounded maintenance connection, wait until
+ * the server shows no client session of exactly this database, and only then drop it WITHOUT force.
+ *
+ * Fail closed: when the pool stays open, a session outlives the deadline, or any maintenance operation stalls or fails, the
+ * database is NOT dropped and is left in place, and the failure is thrown. Every failure (closing the pool, an unexpected pool
+ * or maintenance error, a refusal, the drop, ending the maintenance connection) is recorded and reported; none is swallowed.
+ * A close timeout is never a successful teardown.
+ *
+ * Limits: a client or query that its owner never releases keeps the process alive; only the owner, the test runner or the CI
+ * job can end that. After an incomplete close, a later error on the still-open pool is reported as a process warning.
  *
  * Bounded operations: pool close (remaining time), connection (`connectionTimeoutMillis`), each query (`query_timeout` of the
  * remaining time, plus a server-side `statement_timeout`), the drop (`dropMs`) and ending the maintenance connection
- * (`cleanupMs`, then its socket is destroyed). It never ends a session, never reads query text and never looks at another
- * database.
+ * (`cleanupMs`, then its own socket is destroyed). It never reads query text and never looks at another database.
  */
 export async function teardownIsolatedDatabase(
   target: TeardownTarget,
@@ -309,11 +166,12 @@ export async function teardownIsolatedDatabase(
   const deadline = performance.now() + budget.sessionWaitMs;
   const remaining = (): number => deadline - performance.now();
 
-  // The recording listener stands in for the missing pool `error` handler while the teardown runs, so a late server error
-  // becomes a reported failure of this call instead of an uncaught exception after the test has ended.
+  // The recording listener stands in for the missing pool `error` handler while the teardown runs, so a server error
+  // becomes a reported failure of this call instead of an uncaught exception.
   connection.pool.on('error', record);
   let maintenance: Client | undefined;
   let connectFailed = false;
+  let incomplete = false;
   // Every early `return` below ends the work only; the failures it recorded are thrown after the cleanup.
   const work = async (): Promise<void> => {
     try {
@@ -326,24 +184,24 @@ export async function teardownIsolatedDatabase(
       );
       const closed = await settleWithin(closing, remaining());
       if (closed.timedOut) {
-        // The close is still pending (a client is checked out, busy or still connecting). The timeout is a failure in every
-        // case. The clients of this helper's pool are then released, and whether the pool really closed is part of the error.
-        const cleanup = await releasePoolClients(
-          connection.pool,
-          closing,
-          budget.cleanupMs,
-          record,
-        );
+        // The pool cannot finish closing because a checkout or a query is still held by its owner. Nothing is forced: the
+        // pool state is reported and the database is left in place.
+        const pool = connection.pool;
+        incomplete = true;
         record(
           new Error(
-            `The test pool of ${name} did not finish closing within ${budget.sessionWaitMs} ms; ` +
-              describeCleanup(connection.pool, cleanup),
+            `The test pool of ${name} did not finish closing within ${budget.sessionWaitMs} ms: ` +
+              `${pool.totalCount} client(s) in the pool, ${pool.idleCount} idle, ${pool.waitingCount} waiting. ` +
+              'A client or query is still held by its owner; nothing was forced, and the pool is still open. ' +
+              'The database was left in place.',
           ),
         );
       }
     } catch (error) {
       record(error);
     }
+
+    if (incomplete) return; // the failure is recorded; nothing more is attempted
 
     if (remaining() < MIN_POLL_BUDGET_MS) {
       record(
@@ -449,8 +307,7 @@ export async function teardownIsolatedDatabase(
       }
     }
     connection.pool.off('error', record);
-    poolTracking.get(connection.pool)?.stop();
-    poolTracking.delete(connection.pool);
+    if (incomplete) reportLateErrors(connection.pool, name);
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) {
@@ -459,6 +316,25 @@ export async function teardownIsolatedDatabase(
       `Teardown of ${name} failed: ${failures.map((f) => f.message).join(' | ')}`,
     );
   }
+}
+
+const lateErrorReporters = new WeakSet<Pool>();
+
+/**
+ * After an incomplete close the pool is still open and the teardown has returned, so a later server error on a client that its
+ * owner still holds would be an uncaught exception, possibly in an unrelated test. This listener reports such an error as a
+ * process warning (with the database name) instead, once per pool. It does not close or release anything and does not make the
+ * failed teardown succeed; an error raised after the teardown returned cannot fail the test that already ended.
+ */
+function reportLateErrors(pool: Pool, name: string): void {
+  if (lateErrorReporters.has(pool)) return;
+  lateErrorReporters.add(pool);
+  pool.on('error', (error: Error) => {
+    process.emitWarning(`Pool error after an incomplete teardown of ${name}: ${error.message}`, {
+      type: 'SdrisIsolatedDatabaseWarning',
+      detail: error.stack,
+    });
+  });
 }
 
 type Settled<T> = { readonly timedOut: false; readonly value: T } | { readonly timedOut: true };
@@ -480,19 +356,6 @@ async function settleWithin<T>(promise: Promise<T>, ms: number): Promise<Settled
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Destroys the client's socket and waits (bounded) for it to close, so that the resulting driver events are observed. */
-async function destroySocketAndWait(client: Client, ms: number): Promise<void> {
-  const stream = client.connection.stream;
-  if (stream.destroyed) {
-    await pause(0);
-    return;
-  }
-  const closed = new Promise<void>((resolve) => stream.once('close', () => resolve()));
-  stream.destroy();
-  await settleWithin(closed, ms);
-  await pause(0); // let the driver's own 'end' handling run before the listeners are removed
-}
 
 /** Destroys the socket of a maintenance client that cannot be ended gracefully. */
 function destroySocket(client: Client): void {
