@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { validateRecords } from '../../scripts/ci/run-test-stage.mjs';
+import { createHash } from 'node:crypto';
+import { PassThrough, Writable } from 'node:stream';
+import { drainOutput, forwardOutput, validateRecords } from '../../scripts/ci/run-test-stage.mjs';
 
 /**
  * S0-10 D-M-F4: the fail-closed test-stage supervisor (scripts/ci/run-test-stage.mjs). Every scenario is a synthetic test
@@ -82,8 +84,21 @@ async function stage(
   child.stdout.on('data', (chunk) => (output += chunk));
   child.stderr.on('data', (chunk) => (output += chunk));
   const started = performance.now();
+  // A supervisor that itself hangs must fail the test, never hang it: the watchdog only makes the test FAIL.
+  const watchdog = setTimeout(() => {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // already gone
+    }
+  }, 90000);
   const [code, signal] = await new Promise((resolve) =>
     child.once('exit', (c, s) => resolve([c, s])),
+  );
+  clearTimeout(watchdog);
+  assert.ok(
+    performance.now() - started < 89000,
+    'the supervisor returned by itself (not killed by the test watchdog)',
   );
   const message = output
     .split('\n')
@@ -124,7 +139,7 @@ describe('test stage supervisor: outcomes of real runs', { concurrency: 4 }, () 
     assert.equal(run.code, 0, run.output);
     assert.match(
       run.message,
-      /ok after \d+ ms: 2 test\(s\), 2 expected file\(s\), all accounted for \(exit 0\)/,
+      /ok after \d+ ms: 2 test\(s\), 2 expected file\(s\), all accounted for; forwarded stdout \d+ B, stderr \d+ B \(exit 0\)/,
     );
     assert.match(run.output, /^TAP version 13$/m, 'the original TAP stream is preserved');
     assert.match(run.output, /^# tests 2$/m);
@@ -293,6 +308,346 @@ describe('test stage supervisor: outcomes of real runs', { concurrency: 4 }, () 
     child.stderr.on('data', (chunk) => (output += chunk));
     const [code] = await new Promise((resolve) => child.once('exit', (c) => resolve([c])));
     assert.equal(code, 2, output);
+  });
+});
+
+/** A synthetic test that prints `lines` lines of 99 bytes (as TAP diagnostics) and optionally then fails with a known assertion. */
+const payloadProgram = (
+  lines,
+  { fail = false } = {},
+) => `${HEADER}test('prints a large payload', () => {
+  for (let i = 0; i < ${lines}; i += 1) console.log('PAYLOAD ' + String(i).padStart(7, '0') + ' ' + 'z'.repeat(80));
+  ${fail ? "throw new Error('THE ASSERTION MESSAGE');" : ''}
+});`;
+/**
+ * The Node test runner re-chunks the output of a test file and starts every chunk as a new `# ` line, so a long line may be split
+ * (identically with and without the supervisor). Removing those inserted `\n# ` markers restores the original lines, and every
+ * restored line must be complete: the index and exactly 80 `z`.
+ */
+const payloadOf = (text) =>
+  [...text.replace(/\n# /g, '').matchAll(/PAYLOAD (\d{7}) (z+)/g)].map(
+    (match) => `${match[1]} ${match[2].length}`,
+  );
+const expectedPayload = (lines) =>
+  Array.from({ length: lines }, (_, i) => `${String(i).padStart(7, '0')} 80`);
+const sha = (lines) => createHash('sha256').update(lines.join('\n')).digest('hex');
+const tapSummary = (text) =>
+  text
+    .split('\n')
+    .filter((line) => /^# (tests|suites|pass|fail|cancelled|skipped|todo) /.test(line));
+
+/** How the test consumes the output of a spawned process: promptly, in small delayed reads, or not at all. */
+function consume(child, mode) {
+  const chunks = [];
+  let bytes = 0;
+  child.stdout.on('data', (chunk) => {
+    chunks.push(chunk);
+    bytes += chunk.length;
+    if (mode === 'slow') {
+      child.stdout.pause();
+      setTimeout(() => child.stdout.resume(), 4);
+    }
+  });
+  if (mode === 'slow') {
+    child.stdout.pause();
+    setTimeout(() => child.stdout.resume(), 700);
+  } else if (mode === 'blocked') {
+    child.stdout.pause(); // never resumed: the consumer stopped reading
+  } else if (mode === 'closed') {
+    child.stdout.destroy(); // the consumer closed its end of the pipe: the supervisor's writes fail
+  }
+  return { text: () => Buffer.concat(chunks).toString('utf8'), bytes: () => bytes };
+}
+
+/** Like `stage`, but the test controls how fast the supervisor's stdout is consumed. */
+async function streamingStage(
+  files,
+  { consumer = 'fast', deadlineMs = 30000, drainMs, graceMs = 800, confirmMs = 800, runner } = {},
+) {
+  const directory = temporary();
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(directory, name), text);
+  const command = runner ?? [
+    process.execPath,
+    '--test',
+    ...Object.keys(files).map((name) => join(directory, name)),
+  ];
+  const child = spawn(
+    process.execPath,
+    [
+      SUPERVISOR,
+      '--deadline-ms',
+      String(deadlineMs),
+      '--grace-ms',
+      String(graceMs),
+      '--confirm-ms',
+      String(confirmMs),
+      ...(drainMs ? ['--drain-ms', String(drainMs)] : []),
+      '--expect-dir',
+      directory,
+      '--expect-suffix',
+      '.test.mjs',
+      '--',
+      ...command.map((part) => part.replace('<dir>', directory)),
+    ],
+    { detached: true, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  const out = consume(child, consumer);
+  let stderr = '';
+  child.stderr.on('data', (chunk) => (stderr += chunk));
+  const started = performance.now();
+  // A supervisor that itself hangs must fail the test, never hang it: the watchdog only makes the test FAIL.
+  const watchdog = setTimeout(() => {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // already gone
+    }
+  }, 90000);
+  // `close`, not `exit`: only then has the test read everything the supervisor wrote
+  const [code] = await new Promise((resolve) => child.once('close', (c, sig) => resolve([c, sig])));
+  clearTimeout(watchdog);
+  assert.ok(
+    performance.now() - started < 89000,
+    'the supervisor returned by itself (not killed by the test watchdog)',
+  );
+  const message = stderr
+    .split('\n')
+    .filter((line) => line.startsWith('[run-test-stage]'))
+    .join('\n');
+  const forwardedStdout = Number(/forwarded stdout (\d+) B/.exec(message)?.[1] ?? NaN);
+  try {
+    process.kill(-child.pid, 'SIGKILL'); // the test's own cleanup of the group it created
+  } catch {
+    // already gone
+  }
+  return {
+    code,
+    out,
+    stderr,
+    message,
+    forwardedStdout,
+    elapsedMs: performance.now() - started,
+    directory,
+  };
+}
+
+describe('test stage supervisor: lossless output forwarding', { concurrency: 2 }, () => {
+  const LINES = 60000; // about 6 MB
+  test('a large successful output is preserved exactly and counted', async () => {
+    const run = await streamingStage({ 'a.test.mjs': payloadProgram(LINES) });
+    assert.equal(run.code, 0, run.stderr);
+    assert.deepEqual(
+      payloadOf(run.out.text()),
+      expectedPayload(LINES),
+      'every payload line arrived, complete, in order',
+    );
+    assert.equal(
+      run.out.bytes(),
+      run.forwardedStdout,
+      'the consumer received exactly the bytes the supervisor reports forwarding',
+    );
+    assert.match(run.out.text(), /^# pass 1$/m);
+    assert.match(run.message, /ok after .*forwarded stdout \d+ B/);
+  });
+
+  test('a large failing output keeps the assertion, the stack, the TAP summary and the supervisor line', async () => {
+    const run = await streamingStage({ 'a.test.mjs': payloadProgram(25000, { fail: true }) });
+    assert.notEqual(run.code, 0, run.stderr);
+    const text = run.out.text();
+    assert.deepEqual(payloadOf(text), expectedPayload(25000), 'no payload line was truncated');
+    assert.match(text, /THE ASSERTION MESSAGE/);
+    assert.match(text, /^\s+stack: \|-$/m, 'the stack trace is present in the TAP failure record');
+    assert.match(text, /a\.test\.mjs:\d+:\d+/, 'and points into the failing test file');
+    assert.match(text, /^# fail 1$/m, 'the TAP failure summary is complete');
+    assert.equal(run.out.bytes(), run.forwardedStdout);
+    assert.match(run.message, /FAIL after .*failed or cancelled record.*; forwarded stdout \d+ B/);
+  });
+
+  test('a slow consumer receives the same output as an unsupervised runner, plus the supervisor line', async () => {
+    const directory = temporary();
+    writeFileSync(join(directory, 'a.test.mjs'), payloadProgram(25000, { fail: true }));
+    const environment = { ...process.env };
+    delete environment.NODE_TEST_CONTEXT;
+    const plain = spawn(process.execPath, ['--test', join(directory, 'a.test.mjs')], {
+      env: environment,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const plainOut = consume(plain, 'slow');
+    plain.stderr.resume();
+    await new Promise((resolve) => plain.once('close', resolve));
+    const run = await streamingStage(
+      { 'a.test.mjs': payloadProgram(25000, { fail: true }) },
+      { consumer: 'slow' },
+    );
+    assert.notEqual(run.code, 0);
+    assert.equal(
+      sha(payloadOf(run.out.text())),
+      sha(payloadOf(plainOut.text())),
+      'the payload is identical',
+    );
+    assert.deepEqual(
+      tapSummary(run.out.text()).filter((line) => !/^# duration/.test(line)),
+      tapSummary(plainOut.text()).filter((line) => !/^# duration/.test(line)),
+    );
+    assert.equal(run.out.bytes(), run.forwardedStdout);
+    assert.match(run.message, /FAIL after/, 'the additional supervisor diagnostic is present');
+  });
+
+  test('a runner that exits right after writing a large output to a slow consumer loses not one byte', async () => {
+    const writer = `const text = Array.from({ length: 30000 }, (_, i) => 'PAYLOAD ' + String(i).padStart(7, '0') + ' ' + 'z'.repeat(80)).join('\\n') + '\\n';
+      process.stdout.write(text, () => process.exit(0));`;
+    const run = await streamingStage(
+      { 'a.test.mjs': 'export {};', 'writer.mjs': writer },
+      { consumer: 'slow', runner: [process.execPath, '<dir>/writer.mjs', '--test'] },
+    );
+    const lines = run.out
+      .text()
+      .split('\n')
+      .filter((line) => line.length > 0);
+    assert.equal(lines.length, 30000, 'every line written before the exit was delivered');
+    assert.ok(
+      lines.every((line, i) => line === `PAYLOAD ${String(i).padStart(7, '0')} ${'z'.repeat(80)}`),
+      'exactly, in order',
+    );
+    assert.equal(run.out.bytes(), run.forwardedStdout);
+    assert.notEqual(run.code, 0, 'the missing structured evidence still fails the stage');
+  });
+
+  test('a consumer that stops reading cannot hang the supervisor: a nonzero, bounded, reported outcome', async () => {
+    const run = await streamingStage(
+      { 'a.test.mjs': payloadProgram(LINES) },
+      { consumer: 'blocked', deadlineMs: 3000, drainMs: 1500 },
+    );
+    assert.ok(
+      [124, 126].includes(run.code),
+      `never a pass (got ${run.code}):\n${run.stderr.slice(-600)}`,
+    );
+    assert.ok(run.elapsedMs < 20000, `bounded (${Math.round(run.elapsedMs)} ms)`);
+    assert.match(run.message, /output delivery INCOMPLETE/);
+    assert.match(run.message, /FAIL/);
+  });
+
+  test('a consumer that closed its end makes an otherwise clean stage exit 126, never 0', async () => {
+    const run = await streamingStage(
+      { 'a.test.mjs': payloadProgram(2000) },
+      { consumer: 'closed', drainMs: 3000 },
+    );
+    assert.equal(run.code, 126, run.stderr);
+    assert.match(run.message, /output delivery INCOMPLETE/);
+    assert.match(run.message, /writing stdout: .*(EPIPE|closed)/i);
+  });
+
+  test('a runner blocked by an unread consumer keeps its timeout status 124 and reports the incomplete delivery', async () => {
+    const endless = `${HEADER}test('prints forever', () => { setInterval(() => console.log('PAYLOAD ' + 'z'.repeat(80)), 1); });`;
+    const run = await streamingStage(
+      { 'a.test.mjs': endless },
+      { consumer: 'blocked', deadlineMs: 2500, drainMs: 1500 },
+    );
+    assert.equal(run.code, 124, run.stderr);
+    assert.match(run.message, /exceeded its 2500 ms deadline/);
+    assert.match(run.message, /output delivery INCOMPLETE/);
+  });
+});
+
+describe('test stage supervisor: exit versus close and bounded draining', () => {
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const sink = () => {
+    const received = [];
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        received.push(chunk);
+        callback();
+      },
+    });
+    return { stream, text: () => Buffer.concat(received).toString('utf8') };
+  };
+
+  test('waits for the stdio close after the runner exited, and delivers the late output', async () => {
+    const source = new PassThrough();
+    const target = sink();
+    const tracker = forwardOutput('stdout', source, target.stream);
+    let close;
+    const closed = new Promise((resolve) => (close = resolve));
+    source.write('before the exit\n');
+    let finished = false;
+    const draining = drainOutput({ closed, trackers: [tracker], drainMs: 5000 }).then((result) => {
+      finished = true;
+      return result;
+    });
+    await delay(150);
+    assert.equal(finished, false, 'the drain does not finish merely because the runner exited');
+    source.write('late output after the exit\n');
+    source.end();
+    close();
+    const result = await draining;
+    assert.equal(result.complete, true, result.problems.join('; '));
+    assert.equal(target.text(), 'before the exit\nlate output after the exit\n');
+    assert.equal(tracker.bytes, Buffer.byteLength(target.text()));
+  });
+
+  test('a close that never comes is a reported, bounded failure, not a hang', async () => {
+    const source = new PassThrough();
+    const tracker = forwardOutput('stderr', source, sink().stream);
+    const started = performance.now();
+    const result = await drainOutput({
+      closed: new Promise(() => undefined),
+      trackers: [tracker],
+      drainMs: 300,
+    });
+    assert.equal(result.complete, false);
+    assert.match(result.problems.join('|'), /did not close within 300 ms/);
+    assert.ok(performance.now() - started < 3000, 'bounded');
+    assert.equal(
+      source.destroyed,
+      true,
+      'the runner pipe was released only after the budget expired',
+    );
+  });
+
+  test('a destination that never flushes is a reported, bounded failure', async () => {
+    const source = new PassThrough();
+    const stuck = new Writable({ highWaterMark: 1, write() {} });
+    const tracker = forwardOutput('stdout', source, stuck);
+    source.write('data that the consumer will not take\n');
+    source.end();
+    const started = performance.now();
+    const result = await drainOutput({
+      closed: Promise.resolve(),
+      trackers: [tracker],
+      drainMs: 300,
+    });
+    assert.equal(result.complete, false);
+    assert.match(
+      result.problems.join('|'),
+      /stdout did not accept the forwarded output within 300 ms/,
+    );
+    assert.ok(performance.now() - started < 3000, 'bounded');
+  });
+
+  test('a failing destination is recorded, never swallowed, and the runner pipe keeps being read', async () => {
+    const source = new PassThrough();
+    const broken = new Writable({
+      write(_chunk, _encoding, callback) {
+        callback(new Error('EPIPE simulated'));
+      },
+    });
+    const tracker = forwardOutput('stdout', source, broken);
+    source.write('first\n');
+    await delay(50);
+    source.write('second\n');
+    source.end();
+    const result = await drainOutput({
+      closed: Promise.resolve(),
+      trackers: [tracker],
+      drainMs: 1000,
+    });
+    assert.equal(result.complete, false);
+    assert.match(result.problems.join('|'), /EPIPE simulated/);
+    assert.equal(
+      source.readableFlowing,
+      true,
+      'the source is still being consumed, so the runner cannot block',
+    );
   });
 });
 

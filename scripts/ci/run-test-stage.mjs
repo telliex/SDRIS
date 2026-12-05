@@ -3,7 +3,7 @@
  * S0-10 D-M-F4: the outer, fail-closed boundary of one database test stage.
  *
  *   node scripts/ci/run-test-stage.mjs --deadline-ms <n> --expect-dir <dir> --expect-suffix <suffix>
- *        [--grace-ms <n>] [--confirm-ms <n>] -- <runner command ... --test ... <test files or globs>>
+ *        [--grace-ms <n>] [--confirm-ms <n>] [--drain-ms <n>] -- <runner command ... --test ... <test files or globs>>
  *
  * It starts the runner in its OWN process group (POSIX), lets the unchanged TAP output pass through, adds a second structured
  * reporter (`test-stage-reporter.mjs`), enforces a monotonic deadline and decides the outcome from BOTH the child's exit
@@ -16,11 +16,17 @@
  *        exited nonzero; or a descendant outlived the runner
  *   2    wrong usage or an unexpected supervisor error
  *   124  the deadline was exceeded and the owned process group was terminated and confirmed gone
+ *   126  the stage itself passed but its output could NOT be delivered completely (a stalled or broken consumer)
  *   125  the deadline was exceeded and termination of the owned process group could NOT be confirmed
  *   130 / 143  the supervisor itself received SIGINT / SIGTERM; it terminated its own group first
  *
  * What it owns: only the runner's process group. It never signals another process. Killing a runner does not close PostgreSQL
  * sessions or drop a leftover test database; the fixture reports that, and the CI database cleanup verification fails on it.
+ * Output: the runner's stdout and stderr are forwarded with backpressure and every byte is counted. The supervisor waits for the
+ * runner's `close` event (its stdio ended), not merely `exit`, then for its own forwarded writes to be flushed, within
+ * --drain-ms (default 30000). It then leaves through `process.exitCode` and the natural end of its event loop. Only when the
+ * drain failed (a consumer that stopped reading, or a stream error) does it fall back to `process.exit`, report the delivery
+ * failure, keep an already failing exit status, and never return 0.
  * Errors are observed while the runner and its file processes are alive (until their natural exit); an error raised after that
  * point is outside what any runner can see. The supervisor never force-exits a runner that is still working.
  */
@@ -33,6 +39,81 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const REPORTER = fileURLToPath(new URL('./test-stage-reporter.mjs', import.meta.url));
 const say = (message) => process.stderr.write(`[run-test-stage] ${message}\n`);
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+/** True when the promise settled within `ms`, false otherwise; the timer is always cleared so that it never holds the process. */
+async function within(promise, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise((resolveTimeout) => {
+        timer = setTimeout(() => resolveTimeout(false), Math.max(0, ms));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Forwards one runner stream to the supervisor's own stream with backpressure (`pipe` pauses the runner's pipe while the
+ * destination is busy) and counts every byte. A broken destination is recorded, never ignored, and the runner's pipe keeps
+ * being read, so that a dead consumer can never block the runner.
+ */
+export function forwardOutput(name, source, destination) {
+  const tracker = { name, source, destination, bytes: 0, errors: [] };
+  source.on('data', (chunk) => {
+    tracker.bytes += chunk.length;
+  });
+  source.on('error', (error) =>
+    tracker.errors.push(`reading the runner's ${name}: ${error.message}`),
+  );
+  destination.on('error', (error) => {
+    tracker.errors.push(`writing ${name}: ${error.message}`);
+    source.unpipe(destination);
+    source.resume();
+  });
+  source.pipe(destination, { end: false });
+  return tracker;
+}
+
+/** Resolves true when every write issued so far to the stream has been flushed (the write callbacks run in order). */
+function flushWithin(stream, ms) {
+  return new Promise((resolveFlush) => {
+    const timer = setTimeout(() => resolveFlush(false), Math.max(0, ms));
+    try {
+      stream.write('', (error) => {
+        clearTimeout(timer);
+        resolveFlush(!error);
+      });
+    } catch {
+      clearTimeout(timer);
+      resolveFlush(false);
+    }
+  });
+}
+
+/**
+ * Waits, within one bounded budget, until the runner's stdio has closed (not merely until the runner exited: its last output may
+ * still be unread) and until everything forwarded has been flushed to the supervisor's own streams. `complete` is false when the
+ * budget ran out or a stream failed, and `problems` says why. The runner's pipes are destroyed only after the budget expired.
+ */
+export async function drainOutput({ closed, trackers, drainMs }) {
+  const deadline = performance.now() + drainMs;
+  const left = () => deadline - performance.now();
+  const problems = [];
+  if (!(await within(closed, left()))) {
+    problems.push(`the runner's output pipes did not close within ${drainMs} ms`);
+    for (const tracker of trackers) tracker.source?.destroy();
+  }
+  for (const tracker of trackers) problems.push(...tracker.errors);
+  for (const tracker of trackers) {
+    if (!(await flushWithin(tracker.destination, left()))) {
+      problems.push(`${tracker.name} did not accept the forwarded output within ${drainMs} ms`);
+    }
+  }
+  return { complete: problems.length === 0, problems };
+}
 
 function parseArguments(argv) {
   const separator = argv.indexOf('--');
@@ -62,6 +143,7 @@ function parseArguments(argv) {
     deadlineMs: number('deadline-ms'),
     graceMs: number('grace-ms', 5000),
     confirmMs: number('confirm-ms', 5000),
+    drainMs: number('drain-ms', 30000),
     expectDir,
     expectSuffix,
     command,
@@ -215,8 +297,10 @@ async function main() {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const pgid = child.pid;
-  child.stdout.pipe(process.stdout, { end: false });
-  child.stderr.pipe(process.stderr, { end: false });
+  const trackers = [
+    forwardOutput('stdout', child.stdout, process.stdout),
+    forwardOutput('stderr', child.stderr, process.stderr),
+  ];
   let exit = null;
   let spawnError = null;
   const exited = new Promise((resolveExit) => {
@@ -230,6 +314,11 @@ async function main() {
       resolveExit();
     });
   });
+  // `close` comes after `exit`, once the runner's stdio streams have ended: only then has all its output been read.
+  const closed = new Promise((resolveClosed) => {
+    child.once('close', resolveClosed);
+    child.once('error', resolveClosed);
+  });
 
   let interrupted = null;
   for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -240,7 +329,7 @@ async function main() {
 
   let timedOut = false;
   while (exit === null && !timedOut && interrupted === null) {
-    await Promise.race([exited, sleep(50)]);
+    await within(exited, 50);
     if (performance.now() - started >= options.deadlineMs) timedOut = exit === null;
   }
 
@@ -253,7 +342,7 @@ async function main() {
       `the run ${why} after ${Math.round(performance.now() - started)} ms: terminating its own process group ${pgid} (SIGTERM, then SIGKILL after ${options.graceMs} ms)`,
     );
     unconfirmed = !(await terminateGroup(pgid, options.graceMs, options.confirmMs));
-    await Promise.race([exited, sleep(options.confirmMs)]);
+    await within(exited, options.confirmMs);
   }
 
   // Descendants that outlive the runner's own exit belong to the same owned group.
@@ -263,6 +352,14 @@ async function main() {
     say('descendant process(es) of the runner outlived its exit; terminating them');
     if (!(await terminateGroup(pgid, 0, options.confirmMs))) unconfirmed = true;
   }
+
+  // A process group that could not be terminated still holds the runner's pipes, so they cannot close: do not wait the full
+  // drain budget for it, only the confirmation period.
+  const drain = await drainOutput({
+    closed,
+    trackers,
+    drainMs: unconfirmed ? Math.min(options.drainMs, options.confirmMs) : options.drainMs,
+  });
 
   const problems = [];
   if (spawnError) problems.push(`the runner could not be started: ${spawnError.message}`);
@@ -303,9 +400,21 @@ async function main() {
   else if (interrupted) code = interrupted === 'SIGINT' ? 130 : 143;
   else if (unconfirmed) code = 125;
   else if (problems.length > 0) code = 1;
+  if (!drain.complete) {
+    problems.push(`output delivery INCOMPLETE: ${drain.problems.join('; ')}`);
+    if (code === 0) code = 126; // a stage whose evidence could not be delivered is never a pass
+  }
+  const forwarded = trackers.map((tracker) => `${tracker.name} ${tracker.bytes} B`).join(', ');
   say(
-    `${code === 0 ? 'ok' : 'FAIL'} after ${Math.round(performance.now() - started)} ms: ${code === 0 ? summaryLine : problems.join(' | ')} (exit ${code})`,
+    `${code === 0 ? 'ok' : 'FAIL'} after ${Math.round(performance.now() - started)} ms: ${code === 0 ? summaryLine : problems.join(' | ')}; forwarded ${forwarded} (exit ${code})`,
   );
+  if (drain.complete) {
+    // Everything was read and flushed: leave through the exit status and the natural end of the event loop.
+    process.exitCode = code;
+    return;
+  }
+  // A consumer that stopped reading would keep the event loop alive forever: this is the bounded, reported fallback.
+  await flushWithin(process.stderr, 500);
   process.exit(code);
 }
 
