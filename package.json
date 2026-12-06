@@ -24,7 +24,9 @@
     "db:seed": "pnpm --filter @sdris/database run cli seed",
     "db:reset": "pnpm --filter @sdris/database run cli reset",
     "db:test": "pnpm --filter @sdris/database run test:integration && pnpm --filter @sdris/investigation run test:integration && pnpm --filter @sdris/api run test:integration && pnpm test:runtime",
-    "test:runtime": "node scripts/ci/run-test-stage.mjs --deadline-ms 60000 --expect-dir tests/runtime --expect-suffix .test.mjs -- node --test \"tests/runtime/*.test.mjs\""
+    "test:runtime": "node scripts/ci/run-test-stage.mjs --deadline-ms 60000 --expect-dir tests/runtime --expect-suffix .test.mjs -- node --test \"tests/runtime/*.test.mjs\"",
+    "mvp:demo": "node scripts/mvp/build-demo-zips.mjs",
+    "mvp:smoke": "node scripts/mvp/smoke.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9",

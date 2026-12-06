@@ -1,0 +1,34 @@
+# MVP v1 manual log ingestion: run and demo
+
+Synthetic data only. The import API has **no authentication**: it starts only with `SDRIS_ENV=local` or `test`, `NODE_ENV` not
+`production`, and a local development/test database.
+
+## Run
+
+```bash
+pnpm install --frozen-lockfile
+pnpm db:up                       # PostgreSQL 16 on localhost:5432 (or set SDRIS_POSTGRES_PORT)
+cp .env.example .env.local       # contains SDRIS_ENV=local and the synthetic local DATABASE_URL
+pnpm db:migrate                  # applies 0001 to 0004
+pnpm --filter @sdris/api dev     # API on :4000
+pnpm --filter @sdris/web dev     # web on :3000 (proxies /backend/* to API_URL, default http://localhost:4000)
+```
+
+## Demo
+
+1. `pnpm mvp:demo` builds `fixtures/synthetic/mvp-v1/out/scenario-{1-dimm,2-nvme}.zip`.
+2. Open http://localhost:3000/import.
+   - **Scenario 1 (DIMM):** "Multiple files", select the three files in `fixtures/synthetic/mvp-v1/scenario-1-dimm/`. Expect MEMORY findings for `DIMM_A1` (correctable and uncorrectable ECC, CRITICAL) and a failed `memtest86` result; open "Evidence" for the original lines.
+   - **Scenario 2 (NVMe):** "ZIP upload", `scenario-2-nvme.zip`. Expect the failed SAT test `fio_nvme_randrw` and STORAGE findings for `nvme0n1`; the page notes the OS name is not a physical SSD identity.
+   - **Scenario 3 (raw text):** "Paste text", paste `fixtures/synthetic/mvp-v1/scenario-3-raw-text/paste.txt` with no serial number. Expect unassociated DRAFT findings.
+3. Accept or reject a finding; link the batch to a case id (a UUID) and open the case view; repeat an import and see "duplicate content" while the first import is unchanged.
+4. Automated live check (API and web running): `pnpm mvp:smoke`.
+
+## Tests
+
+`pnpm --filter @sdris/evidence test` (parsers, ZIP safety, service); `pnpm --filter @sdris/api test:integration` (real PostgreSQL, real
+uploads; needs `DATABASE_URL` to a local server).
+
+## Limits
+
+Per file 10 MiB, per batch 50 MiB, 50 files, pasted text 2 MiB, ZIP 25 MiB / 200 entries / 10 MiB per entry / 50 MiB expanded.
