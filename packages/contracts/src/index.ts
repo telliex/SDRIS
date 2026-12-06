@@ -41,3 +41,19 @@ export type {
   UutDto,
   UutRefDto,
 } from './investigation';
+export type {
+  EvidenceReferenceDto,
+  FindingConfidenceDto,
+  FindingDraftDto,
+  FindingSeverityDto,
+  FindingStatusDto,
+  IdentityStatusDto,
+  ImportBatchDto,
+  ImportBatchSummaryDto,
+  ImportErrorDto,
+  ImportMethodDto,
+  ImportedLogDto,
+  ParsedTestResultDto,
+  RejectedEntryDto,
+  UnparsedSectionDto,
+} from './evidence-import';

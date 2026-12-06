@@ -145,6 +145,13 @@ importers:
         version: 5.9.3
 
   modules/evidence:
+    dependencies:
+      '@sdris/contracts':
+        specifier: workspace:^
+        version: link:../../packages/contracts
+      '@sdris/shared-kernel':
+        specifier: workspace:^
+        version: link:../../packages/shared-kernel
     devDependencies:
       '@types/node':
         specifier: ^22.10.0
