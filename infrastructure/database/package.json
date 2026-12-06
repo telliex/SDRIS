@@ -7,7 +7,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx --conditions=sdris-source --test \"src/**/*.spec.ts\"",
-    "test:integration": "tsx --conditions=sdris-source --test --test-concurrency=1 \"src/**/*.integration.test.ts\"",
+    "test:integration": "node ../../scripts/ci/run-test-stage.mjs --deadline-ms 180000 --expect-dir src --expect-suffix .integration.test.ts -- tsx --conditions=sdris-source --test --test-concurrency=1 \"src/**/*.integration.test.ts\"",
     "cli": "tsx --conditions=sdris-source src/cli.ts",
     "build": "tsc -p tsconfig.build.json"
   },

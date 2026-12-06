@@ -7,7 +7,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "tsx --conditions=sdris-source --test \"src/**/*.spec.ts\"",
-    "test:integration": "tsx --conditions=sdris-source --test --test-concurrency=1 \"src/**/*.integration.test.ts\""
+    "test:integration": "node ../../scripts/ci/run-test-stage.mjs --deadline-ms 240000 --expect-dir src --expect-suffix .integration.test.ts -- tsx --conditions=sdris-source --test --test-concurrency=1 \"src/**/*.integration.test.ts\""
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",
