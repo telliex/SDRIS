@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import type { FindingDraftDto } from '@sdris/contracts';
+import type { FindingDraftDto } from '@sdris/evidence';
 
 export function FindingCard({ finding }: { finding: FindingDraftDto }) {
   const router = useRouter();

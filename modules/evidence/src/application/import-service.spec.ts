@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
-import type { FindingDraftDto, ImportBatchDto } from '@sdris/contracts';
+import type { FindingDraftDto, ImportBatchDto } from '../public/import-dto';
 import {
   DEFAULT_IMPORT_LIMITS,
   ImportRejectedError,

@@ -5,7 +5,7 @@ import type {
   FindingStatusDto,
   ImportBatchDto,
   ImportBatchSummaryDto,
-} from '@sdris/contracts';
+} from '../public/import-dto';
 import { analyzeLog } from '../domain/analyze-log';
 import {
   DEFAULT_IMPORT_LIMITS,

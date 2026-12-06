@@ -3,7 +3,7 @@ import type {
   ImportBatchDto,
   ImportBatchSummaryDto,
   ImportErrorDto,
-} from '@sdris/contracts';
+} from '@sdris/evidence';
 
 /** Server-side base URL of the API (server components call it directly). */
 export const apiBase = (): string => process.env.API_URL ?? 'http://localhost:4000';

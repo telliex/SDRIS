@@ -18,3 +18,19 @@ export type {
   UnparsedReason,
   UnparsedSection,
 } from '../domain/types';
+export type {
+  EvidenceReferenceDto,
+  FindingConfidenceDto,
+  FindingDraftDto,
+  FindingSeverityDto,
+  FindingStatusDto,
+  IdentityStatusDto,
+  ImportBatchDto,
+  ImportBatchSummaryDto,
+  ImportErrorDto,
+  ImportMethodDto,
+  ImportedLogDto,
+  ParsedTestResultDto,
+  RejectedEntryDto,
+  UnparsedSectionDto,
+} from './import-dto';

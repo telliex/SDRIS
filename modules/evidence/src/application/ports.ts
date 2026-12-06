@@ -3,7 +3,7 @@ import type {
   ImportBatchDto,
   ImportBatchSummaryDto,
   FindingDraftDto,
-} from '@sdris/contracts';
+} from '../public/import-dto';
 import type { LogAnalysis, LogSourceKind } from '../domain/types';
 import type { RejectedEntry } from '../domain/import-errors';
 

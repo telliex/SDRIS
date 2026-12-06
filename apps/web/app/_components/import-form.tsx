@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
-import type { ImportBatchDto, ImportErrorDto } from '@sdris/contracts';
+import type { ImportBatchDto, ImportErrorDto } from '@sdris/evidence';
 
 type Mode = 'zip' | 'files' | 'text';
 
