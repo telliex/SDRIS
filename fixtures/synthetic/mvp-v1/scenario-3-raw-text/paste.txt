@@ -1,0 +1,5 @@
+[ 8821.100231] pcieport 0000:3a:00.0: AER: Uncorrected (Non-Fatal) error received: 0000:3b:00.0
+[ 8821.100301] nvme 0000:3b:00.0: AER: PCIe Bus Error: severity=Uncorrected (Non-Fatal), type=Transaction Layer
+[ 8822.004411] nvme nvme1: I/O 77 QID 3 timeout, aborting
+   12 | 12/02/2026 | 09:02:44 | Power Supply #0x52 | Power Supply AC lost | Asserted
+   13 | 12/02/2026 | 09:02:45 | Power Supply #0x52 | Power Supply AC lost | Deasserted

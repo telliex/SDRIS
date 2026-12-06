@@ -89,7 +89,7 @@ test('the default matrix grants no module-to-module dependency', async () => {
   assert.deepEqual(matrix.moduleDependencies, {});
 });
 
-test('the committed policy authorises only the Investigation context, and nothing else', async () => {
+test('the committed policy authorises only the Investigation and Evidence contexts (ADR-025 A1/A2, ADR-026), and nothing else', async () => {
   const { default: matrix } = await import('../../scripts/architecture/dependency-matrix.json', {
     with: { type: 'json' },
   });
@@ -99,15 +99,20 @@ test('the committed policy authorises only the Investigation context, and nothin
       workspacePackages: ['@sdris/database'],
       externalPackages: ['drizzle-orm'],
     },
+    '@sdris/evidence': {
+      workspacePackages: ['@sdris/database'],
+      externalPackages: ['drizzle-orm'],
+    },
   });
 });
 
-test('the committed policy authorises exactly apps/api/src/composition/** for Investigation, and no worker', async () => {
+test('the committed policy authorises exactly apps/api/src/composition/** for Investigation and apps/api/src/evidence/** for Evidence, and no worker', async () => {
   const { default: matrix } = await import('../../scripts/architecture/dependency-matrix.json', {
     with: { type: 'json' },
   });
   assert.deepEqual(matrix.compositionRoots, {
     '@sdris/investigation': { packages: ['@sdris/api'], paths: ['apps/api/src/composition/**'] },
+    '@sdris/evidence': { packages: ['@sdris/api'], paths: ['apps/api/src/evidence/**'] },
   });
   assert.ok(!JSON.stringify(matrix.compositionRoots).includes('worker'));
 });

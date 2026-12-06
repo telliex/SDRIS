@@ -1,0 +1,5 @@
+=== IST Summary ===
+cpu_stress ........ PASS
+memtest86 ......... FAIL
+nic_loopback ...... PASS
+Overall Result: FAIL

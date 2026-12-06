@@ -24,6 +24,7 @@ Acceptance and closure are **pending** (see section 7), and ADR-025 and A1 to A4
 | 7   | S0-05 Architecture Acceptance record                                   | DRAFT, pending Owner sign-off                                                                | [acceptance record](../specs/S0-05-architecture-acceptance.md)              |
 | 8   | S0-05 Closure record                                                   | DRAFT, closure pending                                                                       | [closure record](../specs/S0-05-closure-record.md)                          |
 | 9   | Amendment A5 — Investigation-owned audit persistence (S0-06)           | ACCEPTED                                                                                     | same file, "Proposed Amendment A5"                                          |
+| 10  | ADR-026 — Evidence Context Persistence Dependencies                    | ACCEPTED                                                                                     | [ADR-026](ADR-026-evidence-persistence-dependencies.md)                     |
 
 ADR-024 is outside this checklist (also PROPOSED). Supporting documents: the
 [gap analysis](../specs/S0-05-gap-analysis.md), the
@@ -355,6 +356,60 @@ Ratification"):**
 - _Independent verification status:_ **PENDING.** One consolidated independent verification of the G-2 adoption and this
   ratification is required before documentation integration resumes.
   **Completed later: see the independent verification record in "Phase 0 - ADR governance G-2".**
+
+---
+
+## 5B. ADR-026 — Evidence Context Persistence Dependencies (MVP v1)
+
+Commits: `4de3250dba2a49c202ea5a3a31b6da3bc436d204` (ADR text, drafted as PROPOSED). The ADR-026 sections 1 to 4 are frozen from the first Status change of its record. This section records ADR-026 in the existing checklist mechanism; it concerns no other record, and the sections above are unchanged.
+
+| Item                                                                                                                                                                              | Evidence                                          | Owner confirms |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------------- |
+| Evidence owns Evidence persistence; the `evidence` schema is read and written only by `modules/evidence/src/infrastructure/**` behind an application-layer port                   | ADR-026 section 2, items 1 and 2                  | ☑              |
+| Only Evidence Context Infrastructure may use `@sdris/database` and `drizzle-orm`; domain, application and public code stay persistence-free                                       | ADR-026 section 2, item 2; section 3              | ☑              |
+| `@sdris/evidence/composition` is importable only by `@sdris/api`, only from `apps/api/src/evidence/**`; it exposes factories and contracts, never the adapter or driver types     | ADR-026 section 2, item 3; section 3              | ☑              |
+| The API never issues SQL against `evidence.*` tables                                                                                                                              | ADR-026 section 2, item 4                         | ☑              |
+| No module-to-module edge, no shared utility package, no checker change; `case_id` stays a plain reference with no cross-context foreign key; Investigation ownership is unchanged | ADR-026 section 2, items 5 and 6                  | ☑              |
+| No cross-module or production-security exception, no object-storage decision, no authentication or audit design                                                                   | ADR-026 section 2, item 7; section 4, last bullet | ☑              |
+
+**Open points / trade-offs:** MVP raw log bytes live in PostgreSQL (`bytea`) with immutability triggers; object storage, production authentication of the import API, audit of finding decisions and retention stay open decisions; OBL-AUD-1 and OBL-SEC-1 are unaffected and remain open.
+
+**Sign-off**
+
+Decision: ☑ APPROVED ☐ APPROVED WITH CHANGES ☐ REJECTED
+
+Changes required: none (the Owner approved the text without substantive changes).
+
+Conditions and notes recorded by the Owner (non-text):
+
+- The approval is not a blanket authorization to change architecture rules.
+- It authorizes exactly the two dependency-matrix additions of ADR-026 section 3, executed after the Status commit.
+- It does not override a tool-enforced permission restriction: if the editing environment denies a write, execution stops.
+
+Owner statement, quoted from the project conversation of 2026-12-06 (instruction "SDRIS MVP v1 — Engineering Owner ADR-026 Acceptance and G-2 Delegated Execution Authorization"):
+
+> ADR-026: Evidence Context Persistence Dependencies — ACCEPTED. Decision authority: SDRIS Engineering Owner. Authorized executor: Claude Code. Execution mode: Owner-authorized delegated execution under ADR governance G-2. Decision date: December 6, 2026. The Engineering Owner has reviewed the complete ADR-026 text supplied in the project conversation and approves it without substantive changes. The approved decision authorizes the exact Evidence infrastructure and composition dependencies specified in ADR-026 section 3. This is not blanket authorization to change architecture rules.
+
+Approver (Engineering Owner): Engineering Owner, by explicit written instruction in the project conversation (recorded by Claude Code). Date: 2026-12-06. Recorded in (link or commit): this checklist, section 5B; commit `docs(adr): record the Owner decision on ADR-026`.
+
+**Delegated execution record (ADR governance G-2, principle G2-06):**
+
+- _Decision authority:_ SDRIS Engineering Owner. _Executing actor:_ Claude Code (Claude Sonnet 5.5), execution mode: Owner-authorized delegated execution under G-2. _Authorization reference:_ the Owner instruction of 2026-12-06 quoted above. Git author identity is not evidence of Owner approval.
+- _Reviewed content:_ commit `4de3250dba2a49c202ea5a3a31b6da3bc436d204`, ADR-026 file blob `2a6696d52703d89674b2622e0bad285381afbfaa`. _Execution-start HEAD:_ `4de3250dba2a49c202ea5a3a31b6da3bc436d204` (branch `feat/mvp-v1-manual-log-ingestion`). _Upstream `main` baseline:_ `be6613a2deb683c0f7c2ec5cb208da707aed57ef`, which is the branch's merge base; the branch is not merged into `main`.
+- _Permitted operations (closed list):_ record this decision; create the ADR-026 effective-policy record; change the ADR-026 Status line and its mirrors; record the Status commit SHA; add the two dependency-matrix entries of ADR-026 section 3. _Exclusions:_ any other ADR or matrix change, checker changes, push or merge, workflow or settings changes, production use.
+- _Baseline checks made by the executing agent before any change (not independent verification):_ `4de3250` resolves to the full SHA above; HEAD equals it; the ADR-026 file in the working tree is identical to its content at `4de3250`; its Status was PROPOSED; no ADR-026 text existed in the approval checklist or the effective-policy file; the working tree held no tracked changes; `git merge-base HEAD origin/main` equals the `main` baseline. The executing agent compared the file with the ADR text the Owner had selected in the editor (sections 1 to 5) by reading, and found no difference; this comparison is not independent.
+- _Independent verification status:_ **PENDING.** One consolidated independent verification of this governance transaction is required (G2-07). The executing agent's own checks are not independent verification. The result will be recorded here when it exists; nothing is recorded as verified before then.
+
+This records the decision only: ADR-026 stays PROPOSED until its Status commit (Approval workflow, Phase 3). No effective-policy record exists yet.
+
+Status commit (subject `docs(adr): accept ADR-026`; its SHA is added by the step 4 commit): `d3c259882a7dd29f6aee7ba9fbd8e0b0d21d61bc`
+
+**Independent verification record, ADR-026 (G2-07), appended after the transaction.** The earlier "PENDING" and "stays PROPOSED / no effective-policy record exists yet" statements above are dated snapshots written by step 1 and are not edited.
+
+- _Verifier:_ a separate Claude Code agent instance with no part in executing the transaction, working read-only from the repository artifacts, instructed by the executing agent at the Owner's request ("obtain the independent G-2 verification"). It is independent of the executing context but is **not** the Engineering Owner and **not** the Codex reviewer; the Owner may require a further review.
+- _Range verified:_ `4de3250dba2a49c202ea5a3a31b6da3bc436d204..` the branch HEAD at that time (transaction commits `b75ff00`, `81ae157`, `d3c2598`, `b3663b6`, `da5b5a6`, then three MVP code commits that touch no governance file).
+- _Result:_ **PASS WITH FINDINGS.** Ordering, commit scope, unchanged ADR-026 sections 1 to 5, README and checklist mirrors, the recorded Status SHA, the effective-policy content, the exactly-two-entry matrix diff (no checker change, `moduleDependencies` unchanged) and `pnpm check:architecture` all passed.
+- _Findings:_ (1) the step 1 text of this section still says ADR-026 "stays PROPOSED" and that no effective-policy record exists (true when written; now superseded by the Status commit); (2) the ADR-026 Date line still reads "(proposal)"; (3) `tests/architecture/boundaries.test.mjs` tests "the committed policy authorises only the Investigation context, and nothing else" and "...exactly apps/api/src/composition/** for Investigation, and no worker" fail because the matrix now also authorizes Evidence; updating them needs a separate Owner disposition and has not been done; (4) the Owner quote recorded in this section was transcribed by the executing agent and cannot be confirmed from repository artifacts alone.
 
 ---
 

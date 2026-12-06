@@ -8,3 +8,4 @@ coverage/
 !.env.example
 *.tsbuildinfo
 .DS_Store
+fixtures/synthetic/mvp-v1/out/

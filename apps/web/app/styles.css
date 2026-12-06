@@ -1,0 +1,151 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  line-height: 1.45;
+}
+.top {
+  display: flex;
+  gap: 1.25rem;
+  align-items: center;
+  padding: 0.75rem 1.25rem;
+  border-bottom: 1px solid #8884;
+}
+.top nav {
+  display: flex;
+  gap: 1rem;
+  flex: 1;
+}
+.brand {
+  font-weight: 700;
+  text-decoration: none;
+  color: inherit;
+}
+.badge {
+  font-size: 0.75rem;
+  opacity: 0.7;
+}
+main {
+  max-width: 64rem;
+  margin: 1.5rem auto;
+  padding: 0 1.25rem 4rem;
+}
+h1 {
+  margin-top: 0;
+}
+a {
+  color: #2f6fed;
+}
+fieldset {
+  border: 1px solid #8886;
+  border-radius: 0.5rem;
+  margin: 1rem 0;
+  padding: 0.75rem 1rem;
+}
+label {
+  display: block;
+  margin: 0.5rem 0 0.2rem;
+  font-weight: 600;
+}
+input[type='text'],
+textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.4rem;
+  font: inherit;
+}
+textarea {
+  min-height: 12rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
+button {
+  padding: 0.45rem 0.9rem;
+  font: inherit;
+  cursor: pointer;
+}
+.tabs {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.tabs button[aria-pressed='true'] {
+  font-weight: 700;
+  outline: 2px solid #2f6fed;
+}
+.error {
+  border: 1px solid #c0392b;
+  color: #c0392b;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.4rem;
+}
+.note {
+  opacity: 0.75;
+  font-size: 0.9rem;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+th,
+td {
+  text-align: left;
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid #8884;
+  vertical-align: top;
+}
+.pill {
+  display: inline-block;
+  padding: 0 0.45rem;
+  border-radius: 1rem;
+  font-size: 0.75rem;
+  border: 1px solid #8886;
+}
+.sev-CRITICAL {
+  background: #c0392b;
+  color: #fff;
+}
+.sev-MAJOR {
+  background: #e67e22;
+  color: #fff;
+}
+.sev-MINOR {
+  background: #f1c40f;
+  color: #222;
+}
+.sev-INFO {
+  background: #bdc3c7;
+  color: #222;
+}
+pre.evidence {
+  background: #8882;
+  padding: 0.6rem;
+  overflow-x: auto;
+  border-radius: 0.4rem;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+details {
+  margin: 0.4rem 0;
+}
+.finding {
+  border: 1px solid #8886;
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.9rem;
+  margin: 0.6rem 0;
+}
+.finding.accepted {
+  border-color: #27ae60;
+}
+.finding.rejected {
+  opacity: 0.55;
+}
+.row {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  align-items: center;
+}

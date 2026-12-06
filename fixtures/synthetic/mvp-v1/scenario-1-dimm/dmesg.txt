@@ -1,0 +1,6 @@
+[    0.000000] Linux version 6.8.0-synthetic (build@example) #1 SMP
+[    1.204113] pci 0000:00:01.0: [8086:1234] type 00 class 0x060400
+[ 5120.331201] EDAC MC0: 1 CE memory read error on CPU_SrcID#0_Ha#0_Chan#0_DIMM#0 (channel:0 slot:0 page:0x1a2b3c offset:0x0 grain:32 syndrome:0x0 - area:DRAM err_code:0001:0090 socket:0 ha:0 channel_mask:1 rank:0)
+[ 5121.331455] EDAC MC0: 1 CE memory read error on CPU_SrcID#0_Ha#0_Chan#0_DIMM#0 (channel:0 slot:0 page:0x1a2b3d offset:0x0 grain:32 syndrome:0x0 - area:DRAM err_code:0001:0090 socket:0 ha:0 channel_mask:1 rank:0)
+[ 5190.771002] EDAC MC0: 1 UE memory read error on CPU_SrcID#0_Ha#0_Chan#0_DIMM#0 (channel:0 slot:0 page:0x1a2b40 offset:0x0 grain:32 - area:DRAM err_code:0002:0091 socket:0 ha:0 channel_mask:1 rank:0)
+[ 5190.771300] mce: [Hardware Error]: CPU 0: Machine Check: 0 Bank 7: bea0000000000108

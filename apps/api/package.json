@@ -15,6 +15,7 @@
     "@nestjs/platform-express": "^10",
     "@sdris/contracts": "workspace:^",
     "@sdris/database": "workspace:^",
+    "@sdris/evidence": "workspace:^",
     "@sdris/investigation": "workspace:^",
     "@sdris/shared-kernel": "workspace:^",
     "reflect-metadata": "^0.2.2",
