@@ -1,15 +1,16 @@
 # ADR-026: Evidence Context Persistence Dependencies
 
-- **Status:** PROPOSED — prepared by Claude Code for review. The Engineering Owner approved the two dependency relationships
-  below in principle on 2026-12-06 (MVP v1 authorization "Evidence Persistence Architecture Authorization"), subject to recording
-  them through ADR governance. This record has **not** been reviewed or accepted as text; it binds nothing until its Status is
-  ACCEPTED by the Engineering Owner.
+- **Status:** ACCEPTED — accepted by the Engineering Owner on 2026-12-06, without substantive change to the text, through Owner-authorized
+  delegated execution under ADR governance G-2 (decision record: approval checklist section 5B; effective policy:
+  `ADR-026-effective-policy.md`). Reviewed content: commit `4de3250dba2a49c202ea5a3a31b6da3bc436d204`. Accepting an ADR is not
+  security acceptance.
 - **Date:** 2026-12-06 (proposal)
 - **Decision Owner:** SDRIS Engineering Owner
 - **Scope:** MVP v1 manual log ingestion (`feat/mvp-v1-manual-log-ingestion`); the Evidence bounded context only
 - **Related:** ADR-025 (Amendments A1 and A2: persistence dependency policy and dedicated composition entry point), AGENTS.md sections
   3, 4 and 6, `scripts/architecture/dependency-matrix.json`
-- **Implementation reference:** none yet; the matrix edit and the Evidence adapter are not applied while this record is PROPOSED.
+- **Implementation reference:** the dependency-matrix entries of section 3 are applied in the commit that follows the Status commit;
+  the Evidence adapter is MVP v1 work on branch `feat/mvp-v1-manual-log-ingestion`.
 
 ## 1. Context
 

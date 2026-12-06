@@ -24,7 +24,7 @@ Acceptance and closure are **pending** (see section 7), and ADR-025 and A1 to A4
 | 7   | S0-05 Architecture Acceptance record                                   | DRAFT, pending Owner sign-off                                                                | [acceptance record](../specs/S0-05-architecture-acceptance.md)              |
 | 8   | S0-05 Closure record                                                   | DRAFT, closure pending                                                                       | [closure record](../specs/S0-05-closure-record.md)                          |
 | 9   | Amendment A5 — Investigation-owned audit persistence (S0-06)           | ACCEPTED                                                                                     | same file, "Proposed Amendment A5"                                          |
-| 10  | ADR-026 — Evidence Context Persistence Dependencies                    | PROPOSED                                                                                     | [ADR-026](ADR-026-evidence-persistence-dependencies.md)                     |
+| 10  | ADR-026 — Evidence Context Persistence Dependencies                    | ACCEPTED                                                                                     | [ADR-026](ADR-026-evidence-persistence-dependencies.md)                     |
 
 ADR-024 is outside this checklist (also PROPOSED). Supporting documents: the
 [gap analysis](../specs/S0-05-gap-analysis.md), the
