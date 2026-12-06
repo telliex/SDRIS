@@ -25,7 +25,8 @@ export function ImportForm() {
       }
       let path = '/backend/imports/text';
       if (mode === 'text') {
-        body.set('text', String(form.get('text') ?? ''));
+        // A file part keeps the pasted bytes exactly; a plain form field would have its line breaks normalised.
+        body.set('text', new Blob([String(form.get('text') ?? '')]), 'text');
       } else if (mode === 'files') {
         path = '/backend/imports/files';
         for (const file of form.getAll('files'))
