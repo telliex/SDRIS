@@ -59,12 +59,18 @@ describe('migrations against real PostgreSQL', () => {
       assert.equal(row.description, SCHEMA_OWNERSHIP[row.nspname as keyof typeof SCHEMA_OWNERSHIP]);
   });
 
-  it('creates only the tracking table and the Investigation tables, each in its owning schema', async () => {
+  it('creates only the tracking table, the Investigation tables and the Evidence import tables, each in its owning schema', async () => {
     const rows = await q(
       `select table_schema, table_name from information_schema.tables where table_schema = any($1) order by 1, 2`,
       [SCHEMA_NAMES],
     );
     assert.deepEqual(rows, [
+      { table_schema: 'evidence', table_name: 'evidence_reference' },
+      { table_schema: 'evidence', table_name: 'finding_draft' },
+      { table_schema: 'evidence', table_name: 'import_batch' },
+      { table_schema: 'evidence', table_name: 'imported_log' },
+      { table_schema: 'evidence', table_name: 'parsed_test_result' },
+      { table_schema: 'evidence', table_name: 'unparsed_section' },
       { table_schema: 'investigation', table_name: 'audit_record' },
       { table_schema: 'investigation', table_name: 'case_test_attempt_link' },
       { table_schema: 'investigation', table_name: 'investigation_case' },
@@ -142,19 +148,19 @@ describe('migrations against real PostgreSQL', () => {
 
   it('rejects a new migration numbered below one already applied', async () => {
     await q(
-      `insert into system.schema_migrations (version, name, checksum) values ('0005', 'later', 'x')`,
+      `insert into system.schema_migrations (version, name, checksum) values ('0006', 'later', 'x')`,
     );
-    const dir = scratchMigrations({ '0004_late.sql': 'create schema late_schema;' });
-    // 0005 has no file here, so supply a file for it to isolate the ordering rule.
-    writeFileSync(path.join(dir, '0005_later.sql'), 'x');
-    await q(`update system.schema_migrations set checksum = $1 where version = '0005'`, [
+    const dir = scratchMigrations({ '0005_late.sql': 'create schema late_schema;' });
+    // 0006 has no file here, so supply a file for it to isolate the ordering rule.
+    writeFileSync(path.join(dir, '0006_later.sql'), 'x');
+    await q(`update system.schema_migrations set checksum = $1 where version = '0006'`, [
       (await import('./migrations')).checksumOf('x'),
     ]);
     assert.equal(
       await codeOf(applyScripts(target.connection.pool, 'migration', dir)),
       'OUT_OF_ORDER',
     );
-    await q(`delete from system.schema_migrations where version = '0005'`);
+    await q(`delete from system.schema_migrations where version = '0006'`);
   });
 
   it('rolls back a failing migration, records nothing, and reports the file', async () => {
