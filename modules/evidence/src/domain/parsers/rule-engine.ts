@@ -51,6 +51,11 @@ interface Group {
 export class FindingCollector {
   private readonly groups = new Map<string, Group>();
 
+  /** Number of finding drafts collected so far (one per rule and location). */
+  get size(): number {
+    return this.groups.size;
+  }
+
   add(rule: LineRule, line: LogLine, match: RegExpExecArray): void {
     const location = rule.location?.(line.text, match) ?? null;
     const key = `${rule.id}\u0000${location?.kind ?? ''}\u0000${location?.label ?? ''}`;

@@ -130,3 +130,104 @@ describe('request boundary (real HTTP on loopback)', () => {
     }
   });
 });
+
+describe('aggregate upload budget (enforced while the body is received)', () => {
+  const sent: string[] = [];
+  const spy = {
+    imports: {
+      listBatches: async () => [],
+      importFiles: async () => (sent.push('files'), {}),
+      importZip: async () => (sent.push('zip'), {}),
+      importText: async () => (sent.push('text'), {}),
+    },
+    close: async () => undefined,
+  } as unknown as ComposedEvidence;
+
+  async function startSpy() {
+    class Root {}
+    Module({ imports: [EvidenceModule.register(spy)] })(Root);
+    const app = await NestFactory.create(Root, { logger: false });
+    await app.listen(0, '127.0.0.1');
+    return { app, port: (app.getHttpServer().address() as AddressInfo).port };
+  }
+
+  /** A raw multipart POST streamed in 1 MiB chunks, optionally without Content-Length (chunked transfer). */
+  const upload = (port: number, route: string, totalBytes: number, chunked: boolean) =>
+    new Promise<{ status: number; code?: string }>((resolve) => {
+      const boundary = '----sdris';
+      const headers: http.OutgoingHttpHeaders = {
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+      };
+      if (!chunked) headers['content-length'] = String(totalBytes);
+      let answered = false;
+      const done = (v: { status: number; code?: string }) => {
+        if (!answered) {
+          answered = true;
+          resolve(v);
+        }
+      };
+      const req = http.request(
+        { host: '127.0.0.1', port, path: route, method: 'POST', headers },
+        (res) => {
+          let body = '';
+          res.on('data', (c) => (body += c));
+          res.on('end', () =>
+            done({
+              status: res.statusCode ?? 0,
+              code: (JSON.parse(body || '{}') as { code?: string }).code,
+            }),
+          );
+        },
+      );
+      req.on('error', () => done({ status: -1 })); // the server closed the connection after answering 413
+      const chunk = Buffer.alloc(1024 * 1024, 0x61);
+      let sentBytes = 0;
+      const write = () => {
+        while (sentBytes < totalBytes) {
+          const piece = Math.min(chunk.length, totalBytes - sentBytes);
+          sentBytes += piece;
+          if (!req.write(piece === chunk.length ? chunk : chunk.subarray(0, piece))) {
+            req.once('drain', write);
+            return;
+          }
+        }
+        req.end();
+      };
+      write();
+    });
+
+  it('refuses a chunked multipart body (no Content-Length) over the budget with 413 and never calls the service', async () => {
+    const { app, port } = await startSpy();
+    try {
+      for (const route of ['/imports/files', '/imports/zip', '/imports/text']) {
+        const result = await upload(port, route, 60 * 1024 * 1024, true);
+        assert.equal(result.status, 413, route);
+        assert.equal(result.code, 'BATCH_TOO_LARGE', route);
+      }
+      assert.deepEqual(sent, []);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('refuses an over-budget declared Content-Length before reading the body', async () => {
+    const { app, port } = await startSpy();
+    try {
+      const result = await upload(port, '/imports/files', 60 * 1024 * 1024, false);
+      assert.equal(result.status, 413);
+      assert.deepEqual(sent, []);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('keeps serving after an aborted oversized upload (cleanup)', async () => {
+    const { app, port } = await startSpy();
+    try {
+      await upload(port, '/imports/files', 60 * 1024 * 1024, true);
+      assert.equal((await request(port)).status, 200);
+    } finally {
+      await app.close();
+    }
+  });
+});

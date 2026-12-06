@@ -6,6 +6,7 @@ export type ImportRejectionCode =
   | 'BATCH_TOO_LARGE'
   | 'TOO_MANY_FILES'
   | 'NO_SUPPORTED_FILES'
+  | 'ANALYSIS_TOO_LARGE'
   | 'ZIP_INVALID'
   | 'ZIP_TOO_LARGE'
   | 'ZIP_TOO_MANY_ENTRIES'
@@ -39,6 +40,11 @@ export interface ImportLimits {
   readonly maxFileBytes: number;
   readonly maxBatchBytes: number;
   readonly maxPasteBytes: number;
+  /**
+   * Ceiling on the derived records one batch may persist: parsed test results, finding drafts, their evidence references
+   * (one per finding) and unparsed sections. Exceeding it is a controlled rejection, never a silent truncation.
+   */
+  readonly maxDerivedRecords: number;
   readonly zip: {
     readonly maxArchiveBytes: number;
     readonly maxEntries: number;
@@ -54,6 +60,7 @@ export const DEFAULT_IMPORT_LIMITS: ImportLimits = {
   maxFileBytes: 10 * 1024 * 1024,
   maxBatchBytes: 50 * 1024 * 1024,
   maxPasteBytes: 2 * 1024 * 1024,
+  maxDerivedRecords: 10_000,
   zip: {
     maxArchiveBytes: 25 * 1024 * 1024,
     maxEntries: 200,

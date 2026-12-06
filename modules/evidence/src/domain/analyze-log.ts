@@ -1,3 +1,4 @@
+import { ImportRejectedError } from './import-errors';
 import { DMESG_LINE, DMESG_RULES } from './parsers/dmesg';
 import { cleanForDisplay, excerptOf } from './parsers/excerpt';
 import { FindingCollector, matchRule, type LineRule } from './parsers/rule-engine';
@@ -42,7 +43,10 @@ const empty = (unparsed: UnparsedSection[], lineCount = 0): LogAnalysis => ({
  * never throws on content: binary, empty, oversized-line and unknown inputs produce an explicit unparsed record.
  * The text is only ever matched against fixed patterns; nothing in it can change what the analysis does.
  */
-export function analyzeLog(content: Uint8Array | string): LogAnalysis {
+export function analyzeLog(
+  content: Uint8Array | string,
+  options: { readonly recordBudget?: number } = {},
+): LogAnalysis {
   // The whole bounded input is checked: a NUL anywhere would be rejected by PostgreSQL text columns later.
   const hasNul = typeof content === 'string' ? content.includes('\u0000') : content.includes(0);
   if (hasNul) {
@@ -60,6 +64,7 @@ export function analyzeLog(content: Uint8Array | string): LogAnalysis {
     return empty([{ reason: 'EMPTY_CONTENT', lineStart: 0, lineEnd: 0, excerpt: '' }]);
   }
 
+  const budget = options.recordBudget ?? Number.POSITIVE_INFINITY;
   const lines = splitLines(text);
   const collector = new FindingCollector();
   const testResults: ParsedTestResultData[] = [];
@@ -69,8 +74,19 @@ export function analyzeLog(content: Uint8Array | string): LogAnalysis {
   let recognized = 0;
   let stage: TestStage = 'UNKNOWN';
 
+  // Derived records this log would persist: results, unparsed sections, and per finding the draft plus its evidence reference.
+  const derived = (): number =>
+    testResults.length + unparsed.length + 2 * (testFindings.length + collector.size);
+
   for (const line of lines) {
     if (line.text.trim() === '') continue;
+    if (derived() > budget) {
+      throw new ImportRejectedError(
+        'ANALYSIS_TOO_LARGE',
+        `The log would produce more than ${budget} derived records (test results, findings, evidence references and unparsed sections). ` +
+          'Split it or remove the repetitive lines; nothing was imported.',
+      );
+    }
     if (line.text.length > MAX_ANALYZED_LINE) {
       unparsed.push({
         reason: 'LINE_TOO_LONG',
@@ -151,6 +167,14 @@ export function analyzeLog(content: Uint8Array | string): LogAnalysis {
         });
       }
     }
+  }
+
+  if (derived() > budget) {
+    throw new ImportRejectedError(
+      'ANALYSIS_TOO_LARGE',
+      `The log would produce more than ${budget} derived records (test results, findings, evidence references and unparsed sections). ` +
+        'Split it or remove the repetitive lines; nothing was imported.',
+    );
   }
 
   if (recognized === 0 && unparsed.length === 0) {

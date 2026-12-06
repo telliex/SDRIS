@@ -14,6 +14,7 @@ const TOO_LARGE = new Set([
   'ZIP_TOO_LARGE',
   'ZIP_ENTRY_TOO_LARGE',
   'ZIP_EXPANSION_LIMIT',
+  'ANALYSIS_TOO_LARGE',
 ]);
 
 const MULTER_STATUS: Readonly<Record<string, number>> = {
@@ -26,6 +27,7 @@ const MULTER_STATUS: Readonly<Record<string, number>> = {
 };
 
 interface ReplyLike {
+  readonly headersSent?: boolean;
   status(code: number): ReplyLike;
   json(body: unknown): void;
 }
@@ -41,6 +43,8 @@ export class EvidenceExceptionFilter implements ExceptionFilter {
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const reply = host.switchToHttp().getResponse<ReplyLike>();
+    // The upload budget may already have answered 413 and is closing the connection: never answer twice.
+    if (reply.headersSent === true) return;
     const send = (status: number, body: ImportErrorDto): void => {
       reply.status(status).json(body);
     };

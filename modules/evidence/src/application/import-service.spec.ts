@@ -386,3 +386,43 @@ describe('repeated imports, decisions and links', () => {
     );
   });
 });
+
+describe('analysis record budget', () => {
+  const BIG = 'ab: FAIL\n'.repeat(100_000);
+
+  it('rejects a 900 KB log of repeated failures before anything is stored or any lookup is made', async () => {
+    const { service, repository } = setup();
+    let lookups = 0;
+    const original = repository.findEarliestLogsBySha256.bind(repository);
+    repository.findEarliestLogsBySha256 = async (hashes) => {
+      lookups += 1;
+      return original(hashes);
+    };
+    await refuses(service.importText({ text: BIG }), 'ANALYSIS_TOO_LARGE');
+    assert.equal(repository.batches.length, 0);
+    assert.equal(lookups, 0);
+  });
+
+  it('applies one budget across all logs of a batch and rejects the whole batch', async () => {
+    const { service, repository } = setup({ ...DEFAULT_IMPORT_LIMITS, maxDerivedRecords: 30 });
+    const ten = Buffer.from('ab: FAIL\n'.repeat(10)); // 30 records
+    await refuses(
+      service.importFiles({
+        files: [
+          { name: 'a.txt', content: ten },
+          { name: 'b.txt', content: Buffer.from('cd: FAIL\n') },
+        ],
+      }),
+      'ANALYSIS_TOO_LARGE',
+    );
+    assert.equal(repository.batches.length, 0);
+    const ok = await service.importFiles({ files: [{ name: 'a.txt', content: ten }] });
+    assert.equal(ok.logs[0]?.testResults.length, 10);
+  });
+
+  it('keeps a normal import under the default budget working', async () => {
+    const { service } = setup();
+    const batch = await service.importText({ text: EDAC + SEL });
+    assert.equal(batch.logs[0]?.findings.length, 2);
+  });
+});

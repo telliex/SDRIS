@@ -1,8 +1,8 @@
 import { Injectable, type CanActivate, type ExecutionContext } from '@nestjs/common';
-import { DEFAULT_IMPORT_LIMITS, ImportRejectedError } from '@sdris/evidence/composition';
+import { ImportRejectedError } from '@sdris/evidence/composition';
+import { MAX_REQUEST_BYTES } from './upload-budget.middleware';
 
-/** Largest request the import endpoints accept: the batch limit plus multipart framing. */
-export const MAX_REQUEST_BYTES = DEFAULT_IMPORT_LIMITS.maxBatchBytes + 1024 * 1024;
+export { MAX_REQUEST_BYTES };
 
 /**
  * Refuses a request whose declared Content-Length is over the batch limit, before any body is read. A request without a

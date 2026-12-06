@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { analyzeLog } from './analyze-log';
+import { ImportRejectedError } from './import-errors';
 
 const fixture = (name: string): string =>
   readFileSync(path.join(__dirname, '../../../../fixtures/synthetic/mvp-v1', name), 'utf8');
@@ -244,5 +245,53 @@ describe('unsupported input is recorded, not fatal', () => {
     assert.ok(find(a, 'PCIE_AER_UNCORRECTED'));
     assert.ok(find(a, 'NVME_CONTROLLER_ERROR'));
     assert.equal(find(a, 'PSU_FAULT_EVENT')?.occurrenceCount, 1);
+  });
+});
+
+describe('derived-record budget', () => {
+  const rejected = (work: () => unknown) =>
+    assert.throws(
+      work,
+      (error: unknown) =>
+        error instanceof ImportRejectedError && error.code === 'ANALYSIS_TOO_LARGE',
+    );
+
+  it('bounds the Codex reproduction: 900 KB of repeated failure lines is rejected quickly, not expanded', () => {
+    const text = 'ab: FAIL\n'.repeat(100_000);
+    assert.equal(text.length, 900_000);
+    const started = Date.now();
+    rejected(() => analyzeLog(text, { recordBudget: 10_000 }));
+    assert.ok(Date.now() - started < 3000, 'rejection must not first build 100,000 records');
+  });
+
+  it('accepts exactly the budget and rejects one record more (each FAIL line is 3 records)', () => {
+    const lines = (n: number) => 'ab: FAIL\n'.repeat(n);
+    assert.equal(analyzeLog(lines(100), { recordBudget: 300 }).testResults.length, 100);
+    rejected(() => analyzeLog(lines(101), { recordBudget: 300 }));
+    assert.equal(analyzeLog(lines(100), { recordBudget: 300 }).findings.length, 100);
+  });
+
+  it('counts unparsed sections and distinct-location findings, not only test results', () => {
+    const long = `${'x'.repeat(4001)}\n`.repeat(50);
+    rejected(() => analyzeLog(long, { recordBudget: 49 }));
+    assert.equal(analyzeLog(long, { recordBudget: 50 }).unparsed.length, 50);
+    const pci = Array.from(
+      { length: 40 },
+      (_, i) =>
+        `[ 1.0] pcieport 0000:${(i + 16).toString(16).padStart(2, '0')}:00.0: AER: Corrected error received`,
+    ).join('\n');
+    rejected(() => analyzeLog(pci, { recordBudget: 79 }));
+    assert.equal(analyzeLog(pci, { recordBudget: 80 }).findings.length, 40);
+  });
+
+  it('leaves normal and medium logs untouched, and an unlimited call unchanged', () => {
+    const medium = Array.from(
+      { length: 500 },
+      (_, i) => `test_${i}: ${i % 50 === 0 ? 'FAIL' : 'PASS'}`,
+    ).join('\n');
+    const a = analyzeLog(medium, { recordBudget: 10_000 });
+    assert.equal(a.testResults.length, 500);
+    assert.equal(a.findings.length, 10);
+    assert.deepEqual(analyzeLog(medium), a);
   });
 });

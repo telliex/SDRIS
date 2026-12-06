@@ -14,7 +14,7 @@ import {
   type RejectedEntry,
 } from '../domain/import-errors';
 import { isSupportedLogName, provenanceName } from '../domain/source-names';
-import type { LogSourceKind } from '../domain/types';
+import type { LogAnalysis, LogSourceKind } from '../domain/types';
 import { inspectZip } from '../domain/zip-inspector';
 import type { ImportRepository, NewImportBatch, NewImportedLog } from './ports';
 
@@ -98,13 +98,22 @@ export function createImportService(options: ImportServiceOptions): ImportServic
     }
 
     const hashes = sources.map((s) => createHash('sha256').update(s.content).digest('hex'));
-    const earlier = await repository.findEarliestLogsBySha256(hashes);
     const firstInBatch = new Map<string, string>();
 
+    // Every log is analysed, within one batch-wide record budget, before any id is allocated or any transaction starts.
+    let remaining = limits.maxDerivedRecords;
+    const analyses = sources.map((source) => {
+      const analysis = analyzeLog(source.content, { recordBudget: remaining });
+      remaining -=
+        analysis.testResults.length + analysis.unparsed.length + 2 * analysis.findings.length;
+      return analysis;
+    });
+
+    const earlier = await repository.findEarliestLogsBySha256(hashes);
     const logs: NewImportedLog[] = sources.map((source, index) => {
       const sha256 = hashes[index] as string;
       const id = newEntityId<'ImportedLog'>();
-      const analysis = analyzeLog(source.content);
+      const analysis = analyses[index] as LogAnalysis;
       const binary = analysis.unparsed.some((u) => u.reason === 'BINARY_CONTENT');
       const duplicateOfLogId = firstInBatch.get(sha256) ?? earlier.get(sha256) ?? null;
       if (!firstInBatch.has(sha256)) firstInBatch.set(sha256, id);
