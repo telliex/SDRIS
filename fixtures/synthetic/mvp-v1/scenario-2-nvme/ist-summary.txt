@@ -1,0 +1,6 @@
+=== SAT Summary ===
+Stage: SAT
+fio_nvme_randrw : FAIL
+nvme_smart_check : PASS
+cpu_stress : PASS
+Overall Result: FAIL

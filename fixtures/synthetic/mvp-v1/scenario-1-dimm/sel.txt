@@ -1,0 +1,6 @@
+   1 | 12/01/2026 | 02:11:07 | System Event #0x83 | Timestamp Clock Sync | Asserted
+   2 | 12/01/2026 | 02:14:52 | Memory #0x87 | Correctable ECC (DIMM_A1) | Asserted
+   3 | 12/01/2026 | 02:14:53 | Memory #0x87 | Correctable ECC (DIMM_A1) | Asserted
+   4 | 12/01/2026 | 02:20:10 | Memory #0x87 | Uncorrectable ECC (DIMM_A1) | Asserted
+   5 | 12/01/2026 | 02:20:11 | Processor #0x62 | IERR | Asserted
+   6 | 12/01/2026 | 02:31:40 | Fan #0x30 | Upper Critical going high | Asserted

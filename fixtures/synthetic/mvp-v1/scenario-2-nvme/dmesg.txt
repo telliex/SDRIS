@@ -1,0 +1,8 @@
+[    2.101010] nvme nvme0: pci function 0000:3b:00.0
+[    2.411212] nvme nvme0: 16/0/0 default/read/poll queues
+[ 3301.552201] nvme nvme0: I/O 412 QID 7 timeout, aborting
+[ 3301.552260] nvme nvme0: Abort status: 0x0
+[ 3331.812100] nvme nvme0: I/O 412 QID 7 timeout, reset controller
+[ 3332.101201] blk_update_request: I/O error, dev nvme0n1, sector 83886080 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 0
+[ 3332.101340] Buffer I/O error on dev nvme0n1, logical block 10485760, async page read
+[ 3340.881000] nvme nvme0: controller is down; will reset: CSTS=0xffffffff, PCI_STATUS=0x10
