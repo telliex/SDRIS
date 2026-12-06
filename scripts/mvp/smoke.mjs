@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Live smoke test of the MVP flow: web proxy -> API -> Evidence service -> PostgreSQL -> findings -> rendered web pages.
-// Needs the API (API_URL, default http://localhost:4000) and the web app (WEB_URL, default http://localhost:3000) running
+// Needs the API (API_URL, default http://127.0.0.1:4000) and the web app (WEB_URL, default http://127.0.0.1:3000) running
 // against a migrated local database. Synthetic fixtures only. Exits non-zero on the first failed check.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const WEB = process.env.WEB_URL ?? 'http://localhost:3000';
+const WEB = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
 const fixtures = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',

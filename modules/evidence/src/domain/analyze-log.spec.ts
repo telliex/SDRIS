@@ -196,6 +196,18 @@ describe('unsupported input is recorded, not fatal', () => {
     assert.equal(a.findings.length, 0);
   });
 
+  it('finds a NUL byte after the first 8192 bytes (Codex reproduction) and does not parse the log', () => {
+    const adversarial = Buffer.concat([
+      Buffer.alloc(8192, 0x78),
+      Buffer.from('\n[FAIL] mem\u0000test\n'),
+    ]);
+    const a = analyzeLog(adversarial);
+    assert.equal(a.unparsed[0]?.reason, 'BINARY_CONTENT');
+    assert.equal(a.testResults.length, 0);
+    assert.equal(a.findings.length, 0);
+    assert.equal(analyzeLog(adversarial.toString('utf8')).unparsed[0]?.reason, 'BINARY_CONTENT');
+  });
+
   it('records empty and unknown content', () => {
     assert.equal(analyzeLog('  \n\n').unparsed[0]?.reason, 'EMPTY_CONTENT');
     const unknown = analyzeLog('just some notes\nnothing structured here\nthird line');

@@ -24,6 +24,7 @@ import type {
   FindingStatusDto,
 } from '@sdris/evidence';
 import { ContentLengthGuard } from './content-length.guard';
+import { LoopbackGuard } from './loopback';
 import { EvidenceExceptionFilter } from './evidence.filter';
 
 export const EVIDENCE_IMPORTS = Symbol('EVIDENCE_IMPORTS');
@@ -82,7 +83,7 @@ const meta = (body: MetaBody | undefined) => ({
  */
 @Controller()
 @UseFilters(EvidenceExceptionFilter)
-@UseGuards(ContentLengthGuard)
+@UseGuards(LoopbackGuard, ContentLengthGuard)
 export class EvidenceController {
   constructor(@Inject(EVIDENCE_IMPORTS) private readonly imports: ImportService) {}
 

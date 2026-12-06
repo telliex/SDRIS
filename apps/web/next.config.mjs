@@ -1,5 +1,7 @@
-/** The browser talks to `/backend/*`; Next forwards it to the API so no CORS configuration is needed. */
-const apiBase = process.env.API_URL ?? 'http://localhost:4000';
+import { assertLoopbackApiUrl } from './lib/loopback.mjs';
+
+/** The browser talks to `/backend/*`; Next forwards it to the loopback-only API, so no CORS configuration is needed. */
+const apiBase = assertLoopbackApiUrl(process.env.API_URL ?? 'http://127.0.0.1:4000');
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {

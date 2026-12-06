@@ -70,6 +70,13 @@ export class EvidenceExceptionFilter implements ExceptionFilter {
         send(413, { code: 'PAYLOAD_TOO_LARGE', message: 'The upload exceeds a size limit.' });
         return;
       }
+      if (status === 403) {
+        send(403, {
+          code: 'FORBIDDEN',
+          message: 'This API accepts only local (loopback) requests.',
+        });
+        return;
+      }
       send(status, {
         code: status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST',
         message: status === 404 ? 'Not found.' : 'The request is not valid.',

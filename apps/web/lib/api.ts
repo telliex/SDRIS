@@ -1,3 +1,4 @@
+import { assertLoopbackApiUrl } from './loopback.mjs';
 import type {
   FindingDraftDto,
   ImportBatchDto,
@@ -6,7 +7,8 @@ import type {
 } from '@sdris/evidence';
 
 /** Server-side base URL of the API (server components call it directly). */
-export const apiBase = (): string => process.env.API_URL ?? 'http://localhost:4000';
+export const apiBase = (): string =>
+  assertLoopbackApiUrl(process.env.API_URL ?? 'http://127.0.0.1:4000');
 
 export class ApiError extends Error {
   constructor(

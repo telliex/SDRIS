@@ -14,8 +14,6 @@ import {
   type UnparsedSection,
 } from './types';
 
-const BINARY_PROBE_BYTES = 8192;
-
 const firstRule = (rules: readonly LineRule[], text: string) => {
   for (const rule of rules) {
     const match = matchRule(rule, text);
@@ -45,19 +43,9 @@ const empty = (unparsed: UnparsedSection[], lineCount = 0): LogAnalysis => ({
  * The text is only ever matched against fixed patterns; nothing in it can change what the analysis does.
  */
 export function analyzeLog(content: Uint8Array | string): LogAnalysis {
-  if (typeof content !== 'string') {
-    const probe = content.subarray(0, BINARY_PROBE_BYTES);
-    if (probe.includes(0)) {
-      return empty([
-        {
-          reason: 'BINARY_CONTENT',
-          lineStart: 0,
-          lineEnd: 0,
-          excerpt: 'The content contains NUL bytes and was not interpreted as text.',
-        },
-      ]);
-    }
-  } else if (content.includes('\u0000')) {
+  // The whole bounded input is checked: a NUL anywhere would be rejected by PostgreSQL text columns later.
+  const hasNul = typeof content === 'string' ? content.includes('\u0000') : content.includes(0);
+  if (hasNul) {
     return empty([
       {
         reason: 'BINARY_CONTENT',
