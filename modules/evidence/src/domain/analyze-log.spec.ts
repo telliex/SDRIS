@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { analyzeLog } from './analyze-log';
+import { analyzeLog, iterateLines, splitLines } from './analyze-log';
 import { ImportRejectedError } from './import-errors';
 
 const fixture = (name: string): string =>
@@ -293,5 +293,174 @@ describe('derived-record budget', () => {
     assert.equal(a.testResults.length, 500);
     assert.equal(a.findings.length, 10);
     assert.deepEqual(analyzeLog(medium), a);
+  });
+});
+
+describe('bounded line iteration (Codex: 10 MiB of repeated "x\\n")', () => {
+  const tooLarge = (work: () => unknown) =>
+    assert.throws(
+      work,
+      (error: unknown) =>
+        error instanceof ImportRejectedError && error.code === 'ANALYSIS_TOO_LARGE',
+    );
+
+  it('rejects the 10 MiB reproduction in bounded time and memory instead of allocating 5 million lines', () => {
+    const big = Buffer.from('x\n'.repeat(5 * 1024 * 1024));
+    assert.equal(big.length, 10 * 1024 * 1024);
+    const rssBefore = process.memoryUsage().rss;
+    const started = Date.now();
+    tooLarge(() => analyzeLog(big, { recordBudget: 10_000 }));
+    assert.ok(Date.now() - started < 2000, 'rejection must not process millions of lines');
+    assert.ok(
+      process.memoryUsage().rss - rssBefore < 120 * 1024 * 1024,
+      'rejection must not materialise the lines',
+    );
+  });
+
+  it('accepts exactly the line ceiling and rejects one line more, never returning a partial analysis', () => {
+    const lines = (n: number) => Array.from({ length: n }, () => 'x').join('\n');
+    assert.equal(analyzeLog(lines(1000), { maxLines: 1000 }).lineCount, 1000);
+    tooLarge(() => analyzeLog(lines(1001), { maxLines: 1000 }));
+    // Default ceiling is the documented 200,000 lines.
+    assert.equal(analyzeLog(lines(200_000)).lineCount, 200_000);
+    tooLarge(() => analyzeLog(lines(200_001)));
+  });
+
+  it('iterates exactly like split(): CRLF, CR, LF, mixed, leading and trailing terminators, 1-based numbers', () => {
+    const samples = [
+      '',
+      'a',
+      'a\n',
+      '\n',
+      '\r\n',
+      'a\r\nb\rc\nd',
+      'a\r\n\r\nb',
+      '\r\r\n\n',
+      'a\n\nb\n\n',
+      'x\ry\r',
+      'a\r\n',
+    ];
+    let seed = 12345;
+    const next = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff);
+    for (let i = 0; i < 300; i += 1) {
+      samples.push(
+        Array.from(
+          { length: next() % 40 },
+          () => ['a', 'b', '\n', '\r', '\r\n', ' '][next() % 6],
+        ).join(''),
+      );
+    }
+    for (const text of samples) {
+      const expected = text.split(/\r\n|\r|\n/);
+      const actual = [...iterateLines(text)];
+      assert.deepEqual(
+        actual.map((l) => l.text),
+        expected,
+        JSON.stringify(text),
+      );
+      assert.deepEqual(
+        actual.map((l) => l.number),
+        expected.map((_, i) => i + 1),
+      );
+      assert.deepEqual(splitLines(text), actual);
+    }
+  });
+
+  it('keeps evidence line numbers exact across mixed terminators', () => {
+    const text = [
+      'noise',
+      '[ 1.0] EDAC MC0: 1 CE memory read error on DIMM_A1',
+      'noise',
+      'noise',
+      '[ 2.0] pcieport 0000:3a:00.0: AER: Uncorrected (Fatal) error received',
+    ];
+    const mixed = `${text[0]}\r\n${text[1]}\r${text[2]}\n${text[3]}\r\n${text[4]}\n`;
+    const a = analyzeLog(mixed);
+    assert.equal(find(a, 'ECC_CORRECTABLE')?.evidence.lineStart, 2);
+    assert.equal(find(a, 'PCIE_AER_FATAL')?.evidence.lineStart, 5);
+    assert.match(find(a, 'PCIE_AER_FATAL')?.evidence.excerpt ?? '', /^L5: /);
+    assert.equal(a.lineCount, 6);
+    // Identical to the LF-only form of the same log.
+    const lf = analyzeLog(`${text.join('\n')}\n`);
+    assert.deepEqual(a.findings, lf.findings);
+    assert.equal(a.lineCount, lf.lineCount);
+  });
+
+  it('reports the same unparsed range for unknown content as before (first three non-blank lines, last non-blank line)', () => {
+    const a = analyzeLog('\n\nfirst\nsecond\n\nthird\nfourth\n\n');
+    assert.equal(a.unparsed[0]?.reason, 'NO_RECOGNIZED_CONTENT');
+    assert.equal(a.unparsed[0]?.lineStart, 3);
+    assert.equal(a.unparsed[0]?.lineEnd, 7);
+    assert.match(a.unparsed[0]?.excerpt ?? '', /^L3: first\nL4: second\nL6: third$/);
+  });
+});
+
+describe('summary results take precedence over broad kernel rules (Codex: "power supply: FAIL")', () => {
+  it('keeps the SAT test result, its failure status, the POWER finding and the exact line', () => {
+    const a = analyzeLog('SAT Summary\ncpu_stress ..... PASS\npower supply: FAIL\n');
+    assert.deepEqual(
+      a.testResults.map((t) => [t.stage, t.testName, t.result, t.scope, t.evidence.lineStart]),
+      [
+        ['SAT', 'cpu_stress', 'PASS', 'TEST', 2],
+        ['SAT', 'power supply', 'FAIL', 'TEST', 3],
+      ],
+    );
+    assert.equal(a.findings.length, 1);
+    const f = a.findings[0];
+    assert.equal(f?.ruleId, 'summary.test-fail');
+    assert.equal(f?.category, 'POWER');
+    assert.equal(f?.origin, 'TEST_SUMMARY');
+    assert.equal(f?.evidence.lineStart, 3);
+    assert.ok(
+      a.findings.every((x) => x.ruleId !== 'dmesg.psu'),
+      'no duplicate or misclassified kernel finding',
+    );
+  });
+
+  it('still detects a genuine kernel power-supply diagnostic, with no test result', () => {
+    for (const line of [
+      '[ 12.3] ACPI: power supply failure detected on PS1',
+      'Dec  1 02:00:00 host kernel: [ 9.1] power supply fault: input lost',
+      '[ 1.0] power supply: degraded',
+    ]) {
+      const a = analyzeLog(line);
+      assert.equal(a.findings[0]?.ruleId, 'dmesg.psu', line);
+      assert.equal(a.testResults.length, 0, line);
+    }
+  });
+
+  it('records both the test result and the kernel diagnostic when a log holds both, once each', () => {
+    const a = analyzeLog(
+      'IST Summary\npower supply: FAIL\n[ 5.0] power supply failure detected\nOverall Result: FAIL\n',
+    );
+    assert.equal(a.testResults.filter((t) => t.testName === 'power supply').length, 1);
+    assert.deepEqual(a.findings.map((f) => [f.ruleId, f.evidence.lineStart]).sort(), [
+      ['dmesg.psu', 3],
+      ['summary.overall-fail', 4],
+      ['summary.test-fail', 2],
+    ]);
+  });
+
+  it('treats ambiguous text by its shape: only upper-case PASS/FAIL tokens are summary results', () => {
+    const pass = analyzeLog('SAT Summary\nPower Supply: PASS\n');
+    assert.deepEqual(
+      pass.testResults.map((t) => [t.testName, t.result]),
+      [['Power Supply', 'PASS']],
+    );
+    assert.equal(pass.findings.length, 0);
+    // Lower-case prose is not a test result; the kernel-style rule still reads it as a diagnostic observation.
+    const prose = analyzeLog('power supply: failed to start\n');
+    assert.equal(prose.testResults.length, 0);
+    assert.equal(prose.findings[0]?.ruleId, 'dmesg.psu');
+  });
+
+  it('does not change how SEL rows or other kernel messages are read', () => {
+    const sel = analyzeLog(
+      '21 | 12/01/2026 | 02:14:53 | Power Supply #0x52 | Failure detected | Asserted',
+    );
+    assert.equal(sel.findings[0]?.ruleId, 'sel.power-supply');
+    assert.equal(sel.testResults.length, 0);
+    const nvme = analyzeLog('[ 3.0] blk_update_request: I/O error, dev nvme0n1, sector 8');
+    assert.equal(nvme.findings[0]?.ruleId, 'dmesg.block.io-error');
   });
 });

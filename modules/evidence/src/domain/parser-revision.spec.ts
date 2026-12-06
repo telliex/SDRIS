@@ -12,6 +12,7 @@ import { LEGACY_UNKNOWN_PARSER_REVISION, PARSER_REVISION } from './parser-revisi
  */
 const PINNED: Readonly<Record<string, string>> = {
   'sdris-evidence-rules/1': 'e74f0ec031d7e36b79ec99c398c06a40a434fb60f661b869d9a3a248ba2a3df3',
+  'sdris-evidence-rules/2': '447c9927474fe7c079e6f9ee6f44e36a01f21861933b8b36e62fe5c3fc1976ef',
 };
 
 function parserSourceFingerprint(): string {

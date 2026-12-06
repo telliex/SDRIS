@@ -428,3 +428,22 @@ describe('analysis record budget', () => {
     assert.equal(batch.logs[0]?.findings.length, 2);
   });
 });
+
+describe('line ceiling', () => {
+  it('refuses a log over the line ceiling before anything is stored or looked up', async () => {
+    const { service, repository } = setup({ ...DEFAULT_IMPORT_LIMITS, maxLinesPerLog: 100 });
+    let lookups = 0;
+    const original = repository.findEarliestLogsBySha256.bind(repository);
+    repository.findEarliestLogsBySha256 = async (hashes) => {
+      lookups += 1;
+      return original(hashes);
+    };
+    await refuses(service.importText({ text: 'x\n'.repeat(500) }), 'ANALYSIS_TOO_LARGE');
+    assert.equal(repository.batches.length, 0);
+    assert.equal(lookups, 0);
+    const ok = await service.importText({
+      text: Array.from({ length: 100 }, () => 'x').join('\n'),
+    });
+    assert.equal(ok.logs[0]?.lineCount, 100);
+  });
+});

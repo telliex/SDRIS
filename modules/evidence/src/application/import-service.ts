@@ -107,7 +107,10 @@ export function createImportService(options: ImportServiceOptions): ImportServic
     // Every log is analysed, within one batch-wide record budget, before any id is allocated or any transaction starts.
     let remaining = limits.maxDerivedRecords;
     const analyses = sources.map((source) => {
-      const analysis = analyzeLog(source.content, { recordBudget: remaining });
+      const analysis = analyzeLog(source.content, {
+        recordBudget: remaining,
+        maxLines: limits.maxLinesPerLog,
+      });
       remaining -=
         analysis.testResults.length + analysis.unparsed.length + 2 * analysis.findings.length;
       return analysis;

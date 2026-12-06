@@ -1,5 +1,5 @@
 /** Public contract boundary for evidence (MVP v1: deterministic log analysis). */
-export { analyzeLog, splitLines } from '../domain/analyze-log';
+export { analyzeLog, iterateLines, splitLines } from '../domain/analyze-log';
 export type {
   EvidenceExcerpt,
   FindingCategory,

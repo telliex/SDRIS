@@ -45,6 +45,8 @@ export interface ImportLimits {
    * (one per finding) and unparsed sections. Exceeding it is a controlled rejection, never a silent truncation.
    */
   readonly maxDerivedRecords: number;
+  /** Ceiling on the lines of one log (counted before any are analysed). Beyond it the import is refused, never truncated. */
+  readonly maxLinesPerLog: number;
   readonly zip: {
     readonly maxArchiveBytes: number;
     readonly maxEntries: number;
@@ -61,6 +63,7 @@ export const DEFAULT_IMPORT_LIMITS: ImportLimits = {
   maxBatchBytes: 50 * 1024 * 1024,
   maxPasteBytes: 2 * 1024 * 1024,
   maxDerivedRecords: 10_000,
+  maxLinesPerLog: 200_000,
   zip: {
     maxArchiveBytes: 25 * 1024 * 1024,
     maxEntries: 200,

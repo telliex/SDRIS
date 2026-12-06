@@ -1,4 +1,4 @@
-import { ImportRejectedError } from './import-errors';
+import { DEFAULT_IMPORT_LIMITS, ImportRejectedError } from './import-errors';
 import { DMESG_LINE, DMESG_RULES } from './parsers/dmesg';
 import { cleanForDisplay, excerptOf } from './parsers/excerpt';
 import { FindingCollector, matchRule, type LineRule } from './parsers/rule-engine';
@@ -23,9 +23,32 @@ const firstRule = (rules: readonly LineRule[], text: string) => {
   return null;
 };
 
-/** Splits on CRLF, CR and LF; the 1-based number of each line is its position in the source. */
+/**
+ * Yields the lines of `text` one at a time: CRLF, CR and LF each end a line (a CRLF pair is one terminator), the 1-based number of
+ * a line is its position in the source, and a terminator at the very end yields a final empty line, exactly like
+ * `text.split(/\r\n|\r|\n/)`. Nothing is allocated for lines that were not asked for, so a caller can stop early.
+ */
+export function* iterateLines(text: string): Generator<LogLine, void, undefined> {
+  const length = text.length;
+  let start = 0;
+  let number = 1;
+  for (;;) {
+    let end = start;
+    while (end < length) {
+      const c = text.charCodeAt(end);
+      if (c === 10 || c === 13) break;
+      end += 1;
+    }
+    yield { number, text: text.slice(start, end) };
+    if (end >= length) return;
+    start = end + (text.charCodeAt(end) === 13 && text.charCodeAt(end + 1) === 10 ? 2 : 1);
+    number += 1;
+  }
+}
+
+/** All lines at once. Unbounded: the analyzer itself uses {@link iterateLines} and a line ceiling; this is for small inputs. */
 export function splitLines(text: string): LogLine[] {
-  return text.split(/\r\n|\r|\n/).map((line, index) => ({ number: index + 1, text: line }));
+  return [...iterateLines(text)];
 }
 
 const empty = (unparsed: UnparsedSection[], lineCount = 0): LogAnalysis => ({
@@ -45,7 +68,7 @@ const empty = (unparsed: UnparsedSection[], lineCount = 0): LogAnalysis => ({
  */
 export function analyzeLog(
   content: Uint8Array | string,
-  options: { readonly recordBudget?: number } = {},
+  options: { readonly recordBudget?: number; readonly maxLines?: number } = {},
 ): LogAnalysis {
   // The whole bounded input is checked: a NUL anywhere would be rejected by PostgreSQL text columns later.
   const hasNul = typeof content === 'string' ? content.includes('\u0000') : content.includes(0);
@@ -65,7 +88,11 @@ export function analyzeLog(
   }
 
   const budget = options.recordBudget ?? Number.POSITIVE_INFINITY;
-  const lines = splitLines(text);
+  const maxLines = options.maxLines ?? DEFAULT_IMPORT_LIMITS.maxLinesPerLog;
+  // For the NO_RECOGNIZED_CONTENT record only: the first non-blank lines and the last non-blank line number.
+  const sample: LogLine[] = [];
+  let lastNonBlank = 0;
+  let lineCount = 0;
   const collector = new FindingCollector();
   const testResults: ParsedTestResultData[] = [];
   const testFindings: FindingDraftData[] = [];
@@ -78,8 +105,17 @@ export function analyzeLog(
   const derived = (): number =>
     testResults.length + unparsed.length + 2 * (testFindings.length + collector.size);
 
-  for (const line of lines) {
+  for (const line of iterateLines(text)) {
+    lineCount = line.number;
+    if (line.number > maxLines) {
+      throw new ImportRejectedError(
+        'ANALYSIS_TOO_LARGE',
+        `The log has more than ${maxLines} lines. Split it or remove the repetitive lines; nothing was imported.`,
+      );
+    }
     if (line.text.trim() === '') continue;
+    lastNonBlank = line.number;
+    if (sample.length < 3) sample.push(line);
     if (derived() > budget) {
       throw new ImportRejectedError(
         'ANALYSIS_TOO_LARGE',
@@ -122,19 +158,8 @@ export function analyzeLog(
       continue;
     }
 
-    const kernel = firstRule(DMESG_RULES, line.text);
-    if (kernel !== null) {
-      recognized += 1;
-      kinds.add('DMESG');
-      collector.add(kernel.rule, line, kernel.match);
-      continue;
-    }
-    if (DMESG_LINE.test(line.text)) {
-      recognized += 1;
-      kinds.add('DMESG');
-      continue;
-    }
-
+    // An explicit IST/SAT summary line is a test execution result: it is read before the broad kernel-message rules, so a
+    // line such as `power supply: FAIL` is never swallowed by a diagnostic pattern. Genuine kernel text does not have this shape.
     const summary = parseSummaryLine(line.text);
     if (summary !== null) {
       recognized += 1;
@@ -166,6 +191,20 @@ export function analyzeLog(
           ],
         });
       }
+      continue;
+    }
+
+    const kernel = firstRule(DMESG_RULES, line.text);
+    if (kernel !== null) {
+      recognized += 1;
+      kinds.add('DMESG');
+      collector.add(kernel.rule, line, kernel.match);
+      continue;
+    }
+    if (DMESG_LINE.test(line.text)) {
+      recognized += 1;
+      kinds.add('DMESG');
+      continue;
     }
   }
 
@@ -178,13 +217,11 @@ export function analyzeLog(
   }
 
   if (recognized === 0 && unparsed.length === 0) {
-    const sample = lines.filter((l) => l.text.trim() !== '');
-    const last = sample[sample.length - 1];
     unparsed.push({
       reason: 'NO_RECOGNIZED_CONTENT',
       lineStart: sample[0]?.number ?? 1,
-      lineEnd: last?.number ?? 1,
-      excerpt: excerptOf(sample.slice(0, 3)).excerpt,
+      lineEnd: lastNonBlank || 1,
+      excerpt: excerptOf(sample).excerpt,
     });
   }
 
@@ -192,7 +229,7 @@ export function analyzeLog(
     (a, b) => a.evidence.lineStart - b.evidence.lineStart,
   );
   return {
-    lineCount: lines.length,
+    lineCount,
     recognizedLineCount: recognized,
     detectedKinds: [...kinds].sort(),
     testResults,
