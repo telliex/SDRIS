@@ -404,6 +404,13 @@ This records the decision only: ADR-026 stays PROPOSED until its Status commit (
 
 Status commit (subject `docs(adr): accept ADR-026`; its SHA is added by the step 4 commit): `d3c259882a7dd29f6aee7ba9fbd8e0b0d21d61bc`
 
+**Independent verification record, ADR-026 (G2-07), appended after the transaction.** The earlier "PENDING" and "stays PROPOSED / no effective-policy record exists yet" statements above are dated snapshots written by step 1 and are not edited.
+
+- _Verifier:_ a separate Claude Code agent instance with no part in executing the transaction, working read-only from the repository artifacts, instructed by the executing agent at the Owner's request ("obtain the independent G-2 verification"). It is independent of the executing context but is **not** the Engineering Owner and **not** the Codex reviewer; the Owner may require a further review.
+- _Range verified:_ `4de3250dba2a49c202ea5a3a31b6da3bc436d204..` the branch HEAD at that time (transaction commits `b75ff00`, `81ae157`, `d3c2598`, `b3663b6`, `da5b5a6`, then three MVP code commits that touch no governance file).
+- _Result:_ **PASS WITH FINDINGS.** Ordering, commit scope, unchanged ADR-026 sections 1 to 5, README and checklist mirrors, the recorded Status SHA, the effective-policy content, the exactly-two-entry matrix diff (no checker change, `moduleDependencies` unchanged) and `pnpm check:architecture` all passed.
+- _Findings:_ (1) the step 1 text of this section still says ADR-026 "stays PROPOSED" and that no effective-policy record exists (true when written; now superseded by the Status commit); (2) the ADR-026 Date line still reads "(proposal)"; (3) `tests/architecture/boundaries.test.mjs` tests "the committed policy authorises only the Investigation context, and nothing else" and "...exactly apps/api/src/composition/** for Investigation, and no worker" fail because the matrix now also authorizes Evidence; updating them needs a separate Owner disposition and has not been done; (4) the Owner quote recorded in this section was transcribed by the executing agent and cannot be confirmed from repository artifacts alone.
+
 ---
 
 ## 6. S0-05 Domain Specification
