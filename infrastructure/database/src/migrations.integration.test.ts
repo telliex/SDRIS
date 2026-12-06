@@ -149,19 +149,19 @@ describe('migrations against real PostgreSQL', () => {
 
   it('rejects a new migration numbered below one already applied', async () => {
     await q(
-      `insert into system.schema_migrations (version, name, checksum) values ('0006', 'later', 'x')`,
+      `insert into system.schema_migrations (version, name, checksum) values ('0007', 'later', 'x')`,
     );
-    const dir = scratchMigrations({ '0005_late.sql': 'create schema late_schema;' });
-    // 0006 has no file here, so supply a file for it to isolate the ordering rule.
-    writeFileSync(path.join(dir, '0006_later.sql'), 'x');
-    await q(`update system.schema_migrations set checksum = $1 where version = '0006'`, [
+    const dir = scratchMigrations({ '0006_late.sql': 'create schema late_schema;' });
+    // 0007 has no file here, so supply a file for it to isolate the ordering rule.
+    writeFileSync(path.join(dir, '0007_later.sql'), 'x');
+    await q(`update system.schema_migrations set checksum = $1 where version = '0007'`, [
       (await import('./migrations')).checksumOf('x'),
     ]);
     assert.equal(
       await codeOf(applyScripts(target.connection.pool, 'migration', dir)),
       'OUT_OF_ORDER',
     );
-    await q(`delete from system.schema_migrations where version = '0006'`);
+    await q(`delete from system.schema_migrations where version = '0007'`);
   });
 
   it('rolls back a failing migration, records nothing, and reports the file', async () => {
