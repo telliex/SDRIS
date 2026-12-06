@@ -34,3 +34,4 @@ export type {
   RejectedEntryDto,
   UnparsedSectionDto,
 } from './import-dto';
+export { PARSER_REVISION, LEGACY_UNKNOWN_PARSER_REVISION } from '../domain/parser-revision';

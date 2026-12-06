@@ -15,6 +15,8 @@ export interface NewImportedLog {
   readonly archiveName: string | null;
   readonly content: Buffer;
   readonly sha256: string;
+  /** The parser revision that actually produced `analysis`. */
+  readonly parserRevision: string;
   readonly analysis: LogAnalysis;
   readonly status: 'ANALYZED' | 'UNSUPPORTED';
   readonly duplicateOfLogId: string | null;

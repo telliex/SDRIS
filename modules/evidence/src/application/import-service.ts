@@ -13,6 +13,7 @@ import {
   type ImportLimits,
   type RejectedEntry,
 } from '../domain/import-errors';
+import { PARSER_REVISION } from '../domain/parser-revision';
 import { isSupportedLogName, provenanceName } from '../domain/source-names';
 import type { LogAnalysis, LogSourceKind } from '../domain/types';
 import { inspectZip } from '../domain/zip-inspector';
@@ -51,6 +52,8 @@ export interface ImportService {
 export interface ImportServiceOptions {
   readonly repository: ImportRepository;
   readonly limits?: ImportLimits | undefined;
+  /** The revision recorded with every analysis. Defaults to the revision of the code; overridable for tests only. */
+  readonly parserRevision?: string | undefined;
   readonly now?: (() => Date) | undefined;
 }
 
@@ -82,6 +85,7 @@ export function createImportService(options: ImportServiceOptions): ImportServic
   const { repository } = options;
   const limits = options.limits ?? DEFAULT_IMPORT_LIMITS;
   const now = options.now ?? (() => new Date());
+  const parserRevision = options.parserRevision ?? PARSER_REVISION;
 
   async function ingest(
     method: NewImportBatch['method'],
@@ -124,6 +128,7 @@ export function createImportService(options: ImportServiceOptions): ImportServic
         archiveName: source.archiveName,
         content: source.content,
         sha256,
+        parserRevision,
         analysis,
         status: binary ? 'UNSUPPORTED' : 'ANALYZED',
         duplicateOfLogId,

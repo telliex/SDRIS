@@ -25,6 +25,8 @@ export interface FindingDraftDto {
   readonly batchId: string;
   readonly logId: string;
   readonly ruleId: string;
+  /** The parsing-rules revision that produced this finding (that of its imported log). */
+  readonly parserRevision: string;
   readonly origin: 'SEL' | 'DMESG' | 'TEST_SUMMARY';
   readonly category: string;
   readonly subcategory: string;
@@ -66,6 +68,8 @@ export interface ImportedLogDto {
   readonly archiveName: string | null;
   readonly sizeBytes: number;
   readonly sha256: string;
+  /** Revision of the Evidence rules that analysed this log; `legacy-unknown` for logs imported before it was recorded. */
+  readonly parserRevision: string;
   readonly lineCount: number;
   readonly recognizedLineCount: number;
   readonly detectedKinds: readonly string[];

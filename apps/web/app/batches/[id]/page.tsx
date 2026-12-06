@@ -45,6 +45,7 @@ export default async function BatchPage({ params }: { params: Promise<{ id: stri
             <th>Size</th>
             <th>Lines (recognised)</th>
             <th>Detected</th>
+            <th>Parser revision</th>
             <th>Status</th>
           </tr>
         </thead>
@@ -60,6 +61,7 @@ export default async function BatchPage({ params }: { params: Promise<{ id: stri
                 {l.lineCount} ({l.recognizedLineCount})
               </td>
               <td>{l.detectedKinds.join(', ') || '—'}</td>
+              <td>{l.parserRevision}</td>
               <td>{l.status}</td>
             </tr>
           ))}

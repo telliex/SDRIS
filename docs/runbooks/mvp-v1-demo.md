@@ -8,10 +8,10 @@ Synthetic data only. The import API has **no authentication**: it starts only wi
 ```bash
 pnpm install --frozen-lockfile
 pnpm db:up                       # PostgreSQL 16 on localhost:5432 (or set SDRIS_POSTGRES_PORT)
-cp .env.example .env.local       # contains SDRIS_ENV=local and the synthetic local DATABASE_URL
-pnpm db:migrate                  # applies 0001 to 0004
-pnpm --filter @sdris/api dev     # API on :4000
-pnpm --filter @sdris/web dev     # web on :3000 (proxies /backend/* to API_URL, default http://localhost:4000)
+cp .env.example .env.local       # contains SDRIS_ENV=local and the synthetic local DATABASE_URL (loaded by the API and the migration CLI, never in production mode)
+pnpm db:migrate                  # applies 0001 to 0005
+pnpm --filter @sdris/api dev     # API on 127.0.0.1:4000 (loopback only; API_HOST may only be a loopback value)
+pnpm --filter @sdris/web dev     # web on 127.0.0.1:3000 (proxies /backend/* to API_URL, default http://127.0.0.1:4000, which must be loopback)
 ```
 
 ## Demo
@@ -31,4 +31,8 @@ uploads; needs `DATABASE_URL` to a local server).
 
 ## Limits
 
-Per file 10 MiB, per batch 50 MiB, 50 files, pasted text 2 MiB, ZIP 25 MiB / 200 entries / 10 MiB per entry / 50 MiB expanded.
+Per file 10 MiB, per batch 50 MiB (enforced while the body is received, also without Content-Length), 50 files, pasted text 2 MiB, ZIP 25 MiB / 200 entries / 10 MiB per entry / 50 MiB expanded, and at most 10,000 derived records per batch (test results, findings, evidence references, unparsed sections) otherwise the import is refused with `ANALYSIS_TOO_LARGE` and nothing is stored.
+
+## Network boundary
+
+The API has no authentication. Both servers bind loopback only, refuse non-loopback `Host`/`Origin`/forwarded values, and refuse to start with a non-loopback `API_HOST` or `API_URL`. Do not expose them through a reverse proxy, tunnel or container port mapping.

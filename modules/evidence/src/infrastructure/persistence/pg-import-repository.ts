@@ -25,7 +25,8 @@ const strings = (value: unknown): readonly string[] =>
 const FINDING_SELECT = sql`
   select f.id, f.batch_id, f.log_id, f.rule_id, f.origin, f.category, f.subcategory, f.severity, f.confidence,
          f.description, f.location_kind, f.location_label, f.occurrence_count, f.status, f.limitations, f.case_id,
-         e.id as evidence_id, e.content_sha256, e.line_start, e.line_end, e.excerpt, l.name as source_name
+         e.id as evidence_id, e.content_sha256, e.line_start, e.line_end, e.excerpt, l.name as source_name,
+         l.parser_revision
   from evidence.finding_draft f
   join evidence.evidence_reference e on e.finding_id = f.id
   join evidence.imported_log l on l.id = f.log_id`;
@@ -38,6 +39,7 @@ function findingDto(row: Row): FindingDraftDto {
     batchId: str(row.batch_id),
     logId: str(row.log_id),
     ruleId: str(row.rule_id),
+    parserRevision: str(row.parser_revision),
     origin: str(row.origin) as FindingDraftDto['origin'],
     category: str(row.category),
     subcategory: str(row.subcategory),
@@ -93,10 +95,10 @@ export class PgImportRepository implements ImportRepository {
       for (const log of batch.logs) {
         await x.execute(sql`
           insert into evidence.imported_log
-            (id, batch_id, source_kind, name, archive_name, size_bytes, sha256, content, line_count,
+            (id, batch_id, source_kind, name, archive_name, size_bytes, sha256, parser_revision, content, line_count,
              recognized_line_count, detected_kinds, status, duplicate_of_log_id, created_at)
           values (${log.id}, ${batch.id}, ${log.sourceKind}, ${log.name}, ${log.archiveName}, ${log.content.length},
-                  ${log.sha256}, ${log.content}, ${log.analysis.lineCount}, ${log.analysis.recognizedLineCount},
+                  ${log.sha256}, ${log.parserRevision}, ${log.content}, ${log.analysis.lineCount}, ${log.analysis.recognizedLineCount},
                   ${JSON.stringify(log.analysis.detectedKinds)}::jsonb, ${log.status}, ${log.duplicateOfLogId},
                   ${batch.createdAt})`);
         for (const [i, result] of log.analysis.testResults.entries()) {
@@ -140,7 +142,7 @@ export class PgImportRepository implements ImportRepository {
     if (!batchRow) return null;
     const logRows = (
       await this.db.execute(sql`
-        select id, source_kind, name, archive_name, size_bytes, sha256, line_count, recognized_line_count,
+        select id, source_kind, name, archive_name, size_bytes, sha256, parser_revision, line_count, recognized_line_count,
                detected_kinds, status, duplicate_of_log_id
         from evidence.imported_log where batch_id = ${id} order by created_at asc, name asc, id asc`)
     ).rows as Row[];
@@ -169,6 +171,7 @@ export class PgImportRepository implements ImportRepository {
         archiveName: strOrNull(row.archive_name),
         sizeBytes: num(row.size_bytes),
         sha256: str(row.sha256),
+        parserRevision: str(row.parser_revision),
         lineCount: num(row.line_count),
         recognizedLineCount: num(row.recognized_line_count),
         detectedKinds: strings(row.detected_kinds),

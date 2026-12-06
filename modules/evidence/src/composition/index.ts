@@ -19,6 +19,22 @@ export interface EvidenceModule {
   readonly imports: ImportService;
 }
 
-export function createEvidenceModule(persistence: PersistenceHandle): EvidenceModule {
-  return { imports: createImportService({ repository: new PgImportRepository(persistence) }) };
+export interface EvidenceModuleOptions {
+  /**
+   * Overrides the parser revision recorded with each analysis. For tests only: production composition never passes it, so
+   * every stored analysis names the revision of the code that produced it.
+   */
+  readonly parserRevisionForTests?: string | undefined;
+}
+
+export function createEvidenceModule(
+  persistence: PersistenceHandle,
+  options: EvidenceModuleOptions = {},
+): EvidenceModule {
+  return {
+    imports: createImportService({
+      repository: new PgImportRepository(persistence),
+      parserRevision: options.parserRevisionForTests,
+    }),
+  };
 }
