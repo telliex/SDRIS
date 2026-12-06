@@ -402,7 +402,7 @@ Approver (Engineering Owner): Engineering Owner, by explicit written instruction
 
 This records the decision only: ADR-026 stays PROPOSED until its Status commit (Approval workflow, Phase 3). No effective-policy record exists yet.
 
-Status commit (subject `docs(adr): accept ADR-026`; its SHA is added by the step 4 commit): _pending_
+Status commit (subject `docs(adr): accept ADR-026`; its SHA is added by the step 4 commit): `d3c259882a7dd29f6aee7ba9fbd8e0b0d21d61bc`
 
 ---
 
