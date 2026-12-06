@@ -46,6 +46,7 @@ export interface ImportRepository {
   saveBatch(batch: NewImportBatch): Promise<void>;
   getBatch(id: string): Promise<ImportBatchDto | null>;
   listBatches(limit: number): Promise<readonly ImportBatchSummaryDto[]>;
+  listBatchesByCase(caseId: string, limit: number): Promise<readonly ImportBatchSummaryDto[]>;
   getFinding(id: string): Promise<FindingDraftDto | null>;
   /** Changes the decision of a finding; returns the updated finding, or null when it does not exist. */
   setFindingStatus(

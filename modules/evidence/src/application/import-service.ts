@@ -39,6 +39,7 @@ export interface ImportService {
   importZip(input: ImportMetadata & UploadedFileInput): Promise<ImportBatchDto>;
   getBatch(id: string): Promise<ImportBatchDto | null>;
   listBatches(limit?: number): Promise<readonly ImportBatchSummaryDto[]>;
+  listBatchesByCase(caseId: string, limit?: number): Promise<readonly ImportBatchSummaryDto[]>;
   getFinding(id: string): Promise<FindingDraftDto | null>;
   decideFinding(
     id: string,
@@ -239,6 +240,11 @@ export function createImportService(options: ImportServiceOptions): ImportServic
 
     getBatch: (id) => repository.getBatch(id),
     listBatches: (limit = 50) => repository.listBatches(Math.min(Math.max(limit, 1), 200)),
+    async listBatchesByCase(caseId, limit = 50) {
+      if (!CASE_ID.test(caseId))
+        throw new ImportRejectedError('INVALID_INPUT', 'caseId is not a UUID.');
+      return repository.listBatchesByCase(caseId, Math.min(Math.max(limit, 1), 200));
+    },
     getFinding: (id) => repository.getFinding(id),
     decideFinding: (id, decision) => repository.setFindingStatus(id, decision, now()),
 

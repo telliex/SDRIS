@@ -133,6 +133,7 @@ describe('WP-04 Investigation audit persistence (isolated PostgreSQL)', () => {
       const { rows } = await pool.query(history);
       assert.deepEqual(await applyScripts(pool, 'migration', migrations), [
         '0003_create_investigation_audit_record.sql',
+        '0004_create_evidence_import_tables.sql',
       ]);
       assert.deepEqual((await pool.query(history)).rows, rows);
       await assertAuditSchemaReady(persistence);

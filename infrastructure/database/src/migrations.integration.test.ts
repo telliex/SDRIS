@@ -48,6 +48,7 @@ describe('migrations against real PostgreSQL', () => {
       '0001_create_bounded_context_schemas.sql',
       '0002_create_investigation_case_tables.sql',
       '0003_create_investigation_audit_record.sql',
+      '0004_create_evidence_import_tables.sql',
     ]);
     const rows = await q(
       `select nspname, obj_description(oid, 'pg_namespace') as description from pg_namespace where nspname = any($1)`,

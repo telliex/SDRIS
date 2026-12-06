@@ -99,6 +99,9 @@ class MemoryRepository implements ImportRepository {
   async listBatches() {
     return [];
   }
+  async listBatchesByCase() {
+    return [];
+  }
   async getFinding(id: string): Promise<FindingDraftDto | null> {
     for (const batch of this.batches) {
       const dto = await this.getBatch(batch.id);
