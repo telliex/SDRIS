@@ -36,3 +36,15 @@ Per file 10 MiB, per batch 50 MiB (enforced while the body is received, also wit
 ## Network boundary
 
 The API has no authentication. Both servers bind loopback only, refuse non-loopback `Host`/`Origin`/forwarded values, and refuse to start with a non-loopback `API_HOST` or `API_URL`. Do not expose them through a reverse proxy, tunnel or container port mapping.
+
+## Known limitations
+
+This is a local MVP demo, not a production system. Its acceptance is limited to the demonstrated scope.
+
+- **No production authentication.** The API and the web app have no users, roles or authorization.
+- **Local-only operation.** Both servers bind loopback and refuse non-loopback requests; this is a development boundary, not a security control. Never expose them (reverse proxy, tunnel, container port mapping).
+- **Raw logs are stored in PostgreSQL** as `bytea`, protected only by immutability triggers. Object storage is not part of MVP v1.
+- **No audit trail for finding decisions.** Accepting or rejecting a finding changes its status only; who decided and when is not recorded beyond the timestamp of the change.
+- **Case ID links without Investigation integration.** A batch can be linked to a case UUID as a plain reference; the Investigation service is not called and the case is not validated.
+- **Parser revision without ParserRun.** Each analysis records the parser revision that produced it (`legacy-unknown` for logs imported before it was recorded), but there is no ParserRun aggregate, parser history view or reprocessing workflow.
+- **No production deployment approval.** Nothing here approves production security, audit compliance or deployment.
