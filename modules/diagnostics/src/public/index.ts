@@ -1,2 +1,72 @@
-/** Public contract boundary for diagnostics. No implementation exported in S0-01. */
-export {};
+/**
+ * Public contract boundary for diagnostics (MVP v1.1, AI-01): the evidence-grounded AI analysis core. Types and pure or
+ * application-level functions only. No persistence, no HTTP and no composition entrypoint exist yet (AI-02).
+ */
+export type {
+  EvidenceSnapshot,
+  SnapshotConfidence,
+  SnapshotFinding,
+  SnapshotIdentityStatus,
+  SnapshotLog,
+  SnapshotSeverity,
+  SnapshotTestResult,
+  SnapshotUnparsedSection,
+} from '../domain/evidence-snapshot';
+export {
+  assessSufficiency,
+  buildInputManifest,
+  fingerprintSnapshot,
+} from '../domain/input-manifest';
+export type {
+  InputManifest,
+  ManifestItem,
+  ManifestItemKind,
+  MissingEvidenceCategory,
+  SufficiencyAssessment,
+} from '../domain/input-manifest';
+export { DEFAULT_ANALYSIS_LIMITS } from '../domain/limits';
+export type { AnalysisLimits } from '../domain/limits';
+export { OUTPUT_JSON_SCHEMA, parseAnalysisOutput } from '../domain/output';
+export type {
+  AnalysisOutput,
+  ComponentClass,
+  IssueClass,
+  IssueLevel,
+  ValidationIssue,
+} from '../domain/output';
+export { PROMPT_INSTRUCTIONS, buildPrompt } from '../domain/prompt';
+export type {
+  AnalysisRecord,
+  AnalysisStatus,
+  BlockReason,
+  FailureCategory,
+  ResolvedCitation,
+} from '../domain/result';
+export {
+  MANIFEST_REVISION,
+  OUTPUT_SCHEMA_REVISION,
+  PROMPT_REVISION,
+  RESULT_SCHEMA_REVISION,
+  VALIDATION_RULES_REVISION,
+} from '../domain/revisions';
+export { screenSensitiveContent } from '../domain/screening';
+export type { ScreeningResult, SensitiveCategory, SensitiveHit } from '../domain/screening';
+export { validateModelText, validateOutput } from '../domain/validation';
+export type { ValidationResult, ValidationStatus } from '../domain/validation';
+export { ProviderError } from '../application/provider-port';
+export type {
+  AIAnalysisProvider,
+  ProviderFailureCategory,
+  ProviderKind,
+  ProviderOutcomeCertainty,
+  ProviderRequest,
+  ProviderResult,
+  ProviderUsage,
+} from '../application/provider-port';
+export { createAnalysisRunner, runAnalysis } from '../application/run-analysis';
+export type {
+  AnalysisPricing,
+  AnalysisRunner,
+  AnalysisRunnerConfig,
+  RunRequest,
+} from '../application/run-analysis';
