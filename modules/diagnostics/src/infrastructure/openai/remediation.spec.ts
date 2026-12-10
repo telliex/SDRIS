@@ -15,6 +15,7 @@ import { SnapshotValidationError } from '../../public';
 import {
   dimmEccSnapshot,
   finding,
+  hypothesisOf,
   log,
   nvmeSatSnapshot,
   testResult,
@@ -215,7 +216,7 @@ test('H-1: a credential split across two evidence items is seen whole and blocke
   }
 });
 
-test('H-1: a blocked record carries no manifest text, only counts and fingerprints', async () => {
+test('H-1: a blocked record carries no manifest text and no fingerprint of the sensitive content, only counts', async () => {
   const record = await createAnalysisRunner({
     provider: new FakeProvider([completed(validOutput())]),
     model: 'm',
@@ -223,7 +224,8 @@ test('H-1: a blocked record carries no manifest text, only counts and fingerprin
   }).run(snapshotWith('L1: password="Sup3rSecretValue"'), declared);
   assert.equal(record.input.manifest, null);
   assert.ok(record.input.itemCount > 0);
-  assert.match(record.input.manifestFingerprint, /^[0-9a-f]{64}$/);
+  assert.equal(record.input.manifestFingerprint, null);
+  assert.equal(record.evidenceSnapshotFingerprint, null);
 });
 
 test('H-1: ordinary content is still sent, and the declared serial and part numbers are never sent', async () => {
@@ -609,17 +611,8 @@ test('M-3: no unit is inferred for a bare number, a timestamp or a counter', () 
 
 test('M-4: a diagnostic hypothesis that cites only the batch context is rejected', () => {
   const manifest = buildInputManifest(dimmEccSnapshot());
-  const hypothesis = {
-    title: 'Possible memory fault',
-    reasoning: 'The unit may have a memory problem.',
-    supportingKeys: ['E1'],
-    contradictingKeys: [],
-    plausibility: 'LOW',
-    componentClass: 'MEMORY',
-    limitations: ['Only metadata is cited.'],
-  };
   const v = validateModelText(
-    JSON.stringify(validOutput({ hypotheses: [hypothesis] })),
+    JSON.stringify(validOutput({ hypotheses: [hypothesisOf({ supportingKeys: ['E1'] })] })),
     manifest,
   ).validation;
   assert.equal(v.status, 'REJECTED');

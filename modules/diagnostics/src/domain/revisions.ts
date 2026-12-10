@@ -2,13 +2,15 @@
  * Revisions recorded with every analysis. Each is pinned by a fingerprint test: changing the text behind a revision
  * without bumping it fails `revisions.spec.ts`, so a stored result always names the exact prompt, schema and rules used.
  *
- * History: `sdris-ai-prompt/1`, `sdris.ai-input-manifest/1`, `sdris.ai-analysis-record/1` and `sdris-ai-validation/1` were the
- * AI-01 revisions (commit c147337). AI-01R changed the manifest (evidence classes, withheld identifiers, coverage), the prompt,
- * the validation rules (units, context-only citations) and the record contract (cost, rejected-output isolation), so each moved
- * to `/2`. The output schema is unchanged.
+ * History: AI-01 (commit c147337) used prompt `/1`, manifest `/1`, record `/1`, validation `/1`, output `/1`. AI-01R moved
+ * prompt, manifest, record and validation to `/2` (evidence classes, withheld identifiers, cost, rejected-output isolation).
+ * AI-01R-F1 changed the output schema (catalog actions, constrained hypothesis status, required uncertainty), the prompt, the
+ * validation rules (output screening, measurement units, cited-evidence checks, prose safety) and the record (provenance,
+ * approved checks, authority, nullable fingerprints), so each of those moved again: output `/2`, prompt `/3`, validation `/3`,
+ * record `/3`. The manifest is unchanged and stays `/2`.
  */
-export const PROMPT_REVISION = 'sdris-ai-prompt/2';
-export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/1';
-export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/2';
+export const PROMPT_REVISION = 'sdris-ai-prompt/3';
+export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
+export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/3';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/2';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/2';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/3';

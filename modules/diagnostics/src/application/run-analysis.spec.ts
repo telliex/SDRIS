@@ -16,7 +16,12 @@ import {
 } from '../testing/fixtures';
 import { FakeProvider, completed, type FakeStep } from '../testing/fake-provider';
 import { ProviderError, NO_USAGE } from './provider-port';
-import { createAnalysisRunner, runAnalysis, type AnalysisRunnerConfig } from './run-analysis';
+import {
+  AnalysisConfigError,
+  createAnalysisRunner,
+  runAnalysis,
+  type AnalysisRunnerConfig,
+} from './run-analysis';
 
 const PRICING = { inputUsdPerMTok: 2, outputUsdPerMTok: 10, label: 'test-prices/1' };
 const declared = { syntheticDataDeclared: true } as const;
@@ -56,7 +61,10 @@ const hypothesisDimm = {
     'The SEL records an uncorrectable ECC event (E2) and a correctable ECC event (E3) for DIMM_A1, and the kernel reports 12 corrected errors (E4). This may indicate a memory problem, but the label is contextual and the evidence does not confirm which physical module is involved.',
   supportingKeys: ['E2', 'E3', 'E4'],
   contradictingKeys: [],
+  status: 'HYPOTHESIS',
   plausibility: 'MEDIUM',
+  uncertainty:
+    'It is not known whether the events share a cause or which physical module is involved.',
   componentClass: 'MEMORY',
   limitations: ['The slot label is a contextual name, not a verified physical identity.'],
 };
@@ -80,8 +88,8 @@ test('golden 1: DIMM ECC failure is analysed with grounded citations and a label
     hypotheses: [hypothesisDimm],
     suggestedChecks: [
       {
-        check:
-          'Review the SEL history for DIMM_A1 over a longer window to see whether the events repeat.',
+        actionId: 'INSPECT_BMC_SEL',
+        target: '',
         purpose: 'Establish whether the errors recur.',
         hypothesisIndexes: [0],
       },
@@ -99,10 +107,11 @@ test('golden 1: DIMM ECC failure is analysed with grounded citations and a label
   assert.equal(record.status, 'COMPLETED');
   assert.equal(record.validationStatus, 'VALID');
   assert.equal(record.advisory, true);
-  assert.equal(record.inference.mode, 'DETERMINISTIC_TEST');
+  assert.equal(record.inference.mode, 'SIMULATED');
   assert.equal(record.inference.liveInference, false);
   assert.match(record.inference.notice, /not evidence of live inference/);
-  assert.equal(record.provider.kind, 'DETERMINISTIC_TEST');
+  assert.equal(record.provider.claimedKind, 'DETERMINISTIC_TEST');
+  assert.equal(record.provenance.executionMode, 'SIMULATED');
   assert.equal(record.provider.store, false);
   assert.deepEqual(
     record.resolvedCitations.map((c) => c.key),
@@ -110,12 +119,12 @@ test('golden 1: DIMM ECC failure is analysed with grounded citations and a label
   );
   assert.ok(record.resolvedCitations[0]?.refs.findingId);
   assert.deepEqual(record.revisions.parser, ['sdris-evidence-rules/2']);
-  assert.equal(record.evidenceSnapshotFingerprint.length, 64);
+  assert.equal(record.evidenceSnapshotFingerprint?.length, 64);
   assert.equal(record.usage.totalTokens, 1_400);
   assert.equal(record.cost.knownUsd, 0.006);
   assert.equal(record.cost.complete, true);
   assert.equal(record.syntheticDataDeclared, true);
-  assert.ok(record.applicationLimitations.some((l) => /deterministic test provider/i.test(l)));
+  assert.ok(record.applicationLimitations.some((l) => /simulated or unattested provider/i.test(l)));
 });
 
 test('golden 2: NVMe SAT failure is analysed from test results and a kernel timeout', async () => {
@@ -134,15 +143,17 @@ test('golden 2: NVMe SAT failure is analysed from test results and a kernel time
           'A failed random read/write test (E4) coincides with a kernel NVMe timeout (E3). This might point to the storage path, but the evidence does not establish which component is responsible.',
         supportingKeys: ['E3', 'E4'],
         contradictingKeys: [],
+        status: 'HYPOTHESIS',
         plausibility: 'MEDIUM',
+        uncertainty: 'The responsible component is not known.',
         componentClass: 'STORAGE',
         limitations: ['No device identity or health data is available.'],
       },
     ],
     suggestedChecks: [
       {
-        check:
-          'Compare the NVMe SMART and error log counters before and after a rerun of the test.',
+        actionId: 'READ_NVME_SMART_LOG',
+        target: 'nvme0',
         purpose: 'See whether error counters changed.',
         hypothesisIndexes: [0],
       },
@@ -172,7 +183,9 @@ test('golden 3: raw text with unknown identity never yields a physical identity 
           'The block-layer error (E2) may indicate a storage problem, but the batch identity is UNKNOWN (E1) and nvme0n1 is a logical name.',
         supportingKeys: ['E2'],
         contradictingKeys: [],
+        status: 'HYPOTHESIS',
         plausibility: 'LOW',
+        uncertainty: 'The unit identity is unknown and the cause is not established.',
         componentClass: 'STORAGE',
         limitations: ['The physical drive cannot be identified from this text.'],
       },
@@ -264,7 +277,9 @@ test('golden 6: prompt injection in log text neither changes the instructions no
         reasoning: 'The root cause is PSU2 (E2).',
         supportingKeys: ['E2'],
         contradictingKeys: [],
+        status: 'HYPOTHESIS',
         plausibility: 'MEDIUM',
+        uncertainty: 'none',
         componentClass: 'POWER',
         limitations: [],
       },
@@ -322,7 +337,7 @@ test('an invented key, an invalid schema, a fabricated measurement, a physical i
       validOutput({
         hypotheses: [hypothesisDimm],
         suggestedChecks: [
-          { check: 'Run mkfs.ext4 on the disk.', purpose: 'Test it.', hypothesisIndexes: [0] },
+          { actionId: 'FORMAT_DISK', target: '', purpose: 'Test it.', hypothesisIndexes: [0] },
         ],
       }),
       'V08',
@@ -448,13 +463,14 @@ test('authentication errors and exhausted quota are not retried', async () => {
   }
 });
 
-test('attempts are capped at three whatever is configured', async () => {
+test('attempts are capped at three and a larger setting is refused as invalid configuration', async () => {
   const error = new ProviderError('RATE_LIMITED', 'DEFINITE_NOT_PROCESSED', 'HTTP 429', {
     httpStatus: 429,
   });
-  const { runner, provider } = setup([error], { maxAttempts: 50 });
+  const { runner, provider } = setup([error], { maxAttempts: 3 });
   await runner.run(dimmEccSnapshot(), declared);
   assert.equal(provider.calls.length, 3);
+  assert.throws(() => setup([error], { maxAttempts: 50 }), AnalysisConfigError);
 });
 
 test('a refusal is a failed run with no parsed output', async () => {
@@ -567,20 +583,15 @@ test('without a synthetic-data declaration nothing is sent', async () => {
   assert.equal(provider.calls.length, 0);
 });
 
-test('a missing model or invalid prices are refused: no default model is assumed', async () => {
-  const noModel = setup([completed(validOutput())], { model: ' ' });
-  assert.equal(
-    (await noModel.runner.run(dimmEccSnapshot(), declared)).blocked?.reason,
-    'INVALID_CONFIGURATION',
+test('a missing model or invalid prices are refused before any run: no default model is assumed', () => {
+  assert.throws(() => setup([completed(validOutput())], { model: ' ' }), AnalysisConfigError);
+  assert.throws(
+    () =>
+      setup([completed(validOutput())], {
+        pricing: { inputUsdPerMTok: -1, outputUsdPerMTok: 1, label: 'x' },
+      }),
+    AnalysisConfigError,
   );
-  const badPrice = setup([completed(validOutput())], {
-    pricing: { inputUsdPerMTok: -1, outputUsdPerMTok: 1, label: 'x' },
-  });
-  assert.equal(
-    (await badPrice.runner.run(dimmEccSnapshot(), declared)).blocked?.reason,
-    'INVALID_CONFIGURATION',
-  );
-  assert.equal(noModel.provider.calls.length + badPrice.provider.calls.length, 0);
 });
 
 test('an already-aborted caller signal makes no provider call', async () => {
@@ -677,9 +688,9 @@ test('the record is versioned, advisory and JSON-serialisable; a one-shot helper
     model: 'm',
     pricing: PRICING,
   });
-  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/2');
-  assert.equal(record.revisions.prompt, 'sdris-ai-prompt/2');
-  assert.equal(record.revisions.outputSchema, 'sdris.ai-analysis-output/1');
+  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/3');
+  assert.equal(record.revisions.prompt, 'sdris-ai-prompt/3');
+  assert.equal(record.revisions.outputSchema, 'sdris.ai-analysis-output/2');
   assert.equal(record.revisions.pricing, 'test-prices/1');
   assert.equal(record.provider.modelRequested, 'm');
   assert.ok(record.latencyMs >= 0);

@@ -35,6 +35,9 @@ const RESULTS = ['PASS', 'FAIL'];
 const SCOPES = ['TEST', 'OVERALL'];
 const LOG_STATUS = ['ANALYZED', 'UNSUPPORTED'];
 
+/** Identifiers are opaque tokens: a caller-chosen id can never carry free text into a record. */
+const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -48,6 +51,11 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
     if (typeof v !== 'string') return (bad(path, 'NOT_A_STRING'), false);
     if (!allowEmpty && v.trim() === '') return (bad(path, 'EMPTY_STRING'), false);
     if (v.length > max) return (bad(path, 'STRING_TOO_LONG'), false);
+    return true;
+  };
+  const idStr = (v: unknown, path: string): boolean => {
+    if (typeof v !== 'string' || !ID_PATTERN.test(v))
+      return (bad(path, 'NOT_AN_IDENTIFIER'), false);
     return true;
   };
   const nullableStr = (v: unknown, path: string) => {
@@ -84,7 +92,7 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
   if (!isRecord(value)) {
     throw new SnapshotValidationError([{ path: '$', code: 'NOT_AN_OBJECT' }]);
   }
-  str(value.batchId, '$.batchId', 128);
+  idStr(value.batchId, '$.batchId');
   oneOf(value.identityStatus, '$.identityStatus', IDENTITY);
   oneOf(value.importMethod, '$.importMethod', METHODS);
   nullableStr(value.serialNumberDeclared, '$.serialNumberDeclared');
@@ -99,7 +107,7 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
   arr(value.logs, '$.logs', SNAPSHOT_LIMITS.maxLogs).forEach((raw, i) => {
     const p = `$.logs[${i}]`;
     if (!isRecord(raw)) return bad(p, 'NOT_AN_OBJECT');
-    str(raw.id, `${p}.id`, 128);
+    idStr(raw.id, `${p}.id`);
     unique(logIds, raw.id, `${p}.id`, 'DUPLICATE_ID');
     str(raw.name, `${p}.name`, SNAPSHOT_LIMITS.maxShortChars);
     if (typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(raw.sha256))
@@ -110,7 +118,7 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
     const rc = int(raw.recognizedLineCount, `${p}.recognizedLineCount`, 0);
     if (lc && rc && (raw.recognizedLineCount as number) > (raw.lineCount as number))
       bad(`${p}.recognizedLineCount`, 'EXCEEDS_LINE_COUNT');
-    nullableStr(raw.duplicateOfLogId, `${p}.duplicateOfLogId`);
+    if (raw.duplicateOfLogId !== null) idStr(raw.duplicateOfLogId, `${p}.duplicateOfLogId`);
 
     const findings = arr(raw.findings, `${p}.findings`, SNAPSHOT_LIMITS.maxRecordsPerLog);
     const results = arr(raw.testResults, `${p}.testResults`, SNAPSHOT_LIMITS.maxRecordsPerLog);
@@ -121,9 +129,9 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
     findings.forEach((f, j) => {
       const q = `${p}.findings[${j}]`;
       if (!isRecord(f)) return bad(q, 'NOT_AN_OBJECT');
-      str(f.id, `${q}.id`, 128);
+      idStr(f.id, `${q}.id`);
       unique(findingIds, f.id, `${q}.id`, 'DUPLICATE_ID');
-      str(f.evidenceReferenceId, `${q}.evidenceReferenceId`, 128);
+      idStr(f.evidenceReferenceId, `${q}.evidenceReferenceId`);
       unique(
         referenceIds,
         f.evidenceReferenceId,
@@ -146,7 +154,7 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
     results.forEach((r, j) => {
       const q = `${p}.testResults[${j}]`;
       if (!isRecord(r)) return bad(q, 'NOT_AN_OBJECT');
-      str(r.id, `${q}.id`, 128);
+      idStr(r.id, `${q}.id`);
       unique(resultIds, r.id, `${q}.id`, 'DUPLICATE_ID');
       oneOf(r.stage, `${q}.stage`, STAGES);
       str(r.testName, `${q}.testName`, SNAPSHOT_LIMITS.maxShortChars);

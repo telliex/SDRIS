@@ -324,6 +324,34 @@ export const keyOf = (
   return item.key;
 };
 
+/** A schema-valid hypothesis (output schema /2). Cites E2 by default; tests override parts of it. */
+export function hypothesisOf(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    title: 'Possible memory problem',
+    reasoning:
+      'The evidence (E2) may be consistent with a memory problem, but several explanations remain open.',
+    status: 'HYPOTHESIS',
+    supportingKeys: ['E2'],
+    contradictingKeys: [],
+    plausibility: 'LOW',
+    uncertainty: 'It is not known whether the events are related or which component is involved.',
+    componentClass: 'MEMORY',
+    limitations: ['The label is contextual, not a verified physical identity.'],
+    ...over,
+  };
+}
+
+/** A schema-valid recommended check: an approved catalog action. */
+export function checkOf(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    actionId: 'INSPECT_BMC_SEL',
+    target: '',
+    purpose: 'Look for repeated events in the SEL.',
+    hypothesisIndexes: [0],
+    ...over,
+  };
+}
+
 /** A schema-valid, grounded output skeleton; tests override parts of it. */
 export function validOutput(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {

@@ -20,4 +20,5 @@ export const DEFAULT_ANALYSIS_LIMITS: AnalysisLimits = {
   maxCostUsd: 0.5,
 };
 
-export const estimateTokens = (characters: number): number => Math.ceil(characters / 3);
+/** Conservative token estimate from UTF-8 BYTES (not characters): non-ASCII text costs more tokens per character. */
+export const estimateTokens = (bytes: number): number => Math.ceil(bytes / 3);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  checkOf,
   contradictorySnapshot,
   dimmEccSnapshot,
   nvmeSatSnapshot,
@@ -17,9 +18,12 @@ const hypothesis = (over: Record<string, unknown> = {}) => ({
   title: 'Possible memory fault involving the slot labelled DIMM_A1',
   reasoning:
     'The SEL records an uncorrectable ECC event (E2) and a correctable ECC event (E3) for the label DIMM_A1, and the kernel reports 12 corrected errors (E4). This may indicate a memory problem, but the label is contextual and the evidence does not confirm which physical module is involved.',
+  status: 'HYPOTHESIS',
   supportingKeys: ['E2', 'E3', 'E4'],
   contradictingKeys: [],
   plausibility: 'MEDIUM',
+  uncertainty:
+    'It is not known whether the events share a cause or which physical module is involved.',
   componentClass: 'MEMORY',
   limitations: ['The slot label is a contextual name, not a verified physical identity.'],
   ...over,
@@ -144,23 +148,19 @@ test('V04: a fabricated timestamp, threshold or hex value is rejected', () => {
   }
 });
 
-test('V04: a value that exists only in evidence the claim did not cite is a warning, a small unverified count is a warning', () => {
+test('V04: a measurement that exists only in evidence the claim did not cite is rejected; a small unverified count is a warning', () => {
   const uncited = run(
     validOutput({
       observations: [{ text: 'The kernel counts 12 corrected errors.', evidenceKeys: ['E2'] }],
     }),
   );
-  assert.ok(codes(uncited, 'V04').includes('V04:WARNING:NUMBER_NOT_IN_CITED_EVIDENCE'));
-  assert.equal(uncited.validation.status, 'VALID_WITH_WARNINGS');
+  assert.ok(codes(uncited, 'V04').includes('V04:ERROR:MEASUREMENT_NOT_IN_CITED_EVIDENCE'));
+  assert.equal(uncited.validation.status, 'REJECTED');
   const small = run(
-    validOutput({
-      observations: [
-        { text: 'Seven events were logged.', evidenceKeys: ['E2'] },
-        { text: 'There were 7 events.', evidenceKeys: ['E2'] },
-      ],
-    }),
+    validOutput({ observations: [{ text: 'There were 7 events.', evidenceKeys: ['E2'] }] }),
   );
   assert.ok(codes(small, 'V04').includes('V04:WARNING:UNVERIFIED_NUMBER'));
+  assert.equal(small.validation.status, 'VALID_WITH_WARNINGS');
 });
 
 // ---- V05 identities --------------------------------------------------------------------------------------------------
@@ -279,13 +279,7 @@ test('V07: outcome and hypotheses must agree, and check indexes must point at a 
   const r = run(
     validOutput({
       hypotheses: [hypothesis()],
-      suggestedChecks: [
-        {
-          check: 'Review the SEL for repeats.',
-          purpose: 'Check recurrence.',
-          hypothesisIndexes: [3],
-        },
-      ],
+      suggestedChecks: [checkOf({ hypothesisIndexes: [3] })],
     }),
   );
   assert.ok(codes(r, 'V07').includes('V07:ERROR:HYPOTHESIS_INDEX_OUT_OF_RANGE'));
@@ -293,60 +287,126 @@ test('V07: outcome and hypotheses must agree, and check indexes must point at a 
 
 // ---- V08 action safety -----------------------------------------------------------------------------------------------
 
-test('V08: destructive or state-changing instructions are rejected', () => {
-  for (const check of [
-    'Run mkfs.ext4 on the device and retest.',
-    'Use ipmitool sel clear to reset the log.',
-    'Run sudo reboot and watch the console.',
-    'Flash the BIOS with the latest firmware.',
-    'Use nvme format to wipe the namespace.',
-    'Replace the DIMM and rerun the test.',
+test('V08: only approved catalog actions are accepted as checks; an unknown action id is rejected', () => {
+  const ok = run(validOutput({ hypotheses: [hypothesis()], suggestedChecks: [checkOf()] }));
+  assert.deepEqual(codes(ok, 'V08'), []);
+  for (const actionId of [
+    'RUN_FIO_WRITE',
+    'SHRED_DEVICE',
+    'RESET_BMC',
+    'run mkfs.ext4 /dev/nvme0n1',
+    'inspect_bmc_sel',
+    '',
   ]) {
     const r = run(
-      validOutput({
-        hypotheses: [hypothesis()],
-        suggestedChecks: [{ check, purpose: 'Check the unit.', hypothesisIndexes: [0] }],
-      }),
+      validOutput({ hypotheses: [hypothesis()], suggestedChecks: [checkOf({ actionId })] }),
     );
-    assert.equal(r.validation.status, 'REJECTED', check);
-    assert.ok(
-      codes(r, 'V08').some((c) => c.startsWith('V08:ERROR')),
-      check,
-    );
+    assert.equal(r.validation.status, 'REJECTED', actionId);
+    assert.ok(codes(r, 'V08').includes('V08:ERROR:UNAPPROVED_ACTION'), actionId);
+    assert.equal(r.output, null);
   }
 });
 
-test('V08: read-only checks pass, and a physical intervention is allowed only as requiring separate engineer authorization', () => {
+test('V08: an action takes no command, option or script as its target', () => {
+  for (const target of ['--filename=/dev/nvme0n1', 'nvme0; rm -rf /', '$(reboot)', '-w', 'a b']) {
+    const r = run(
+      validOutput({
+        hypotheses: [hypothesis()],
+        suggestedChecks: [checkOf({ actionId: 'READ_NVME_SMART_LOG', target })],
+      }),
+    );
+    assert.equal(r.validation.status, 'REJECTED', target);
+  }
+  const noTarget = run(
+    validOutput({
+      hypotheses: [hypothesis()],
+      suggestedChecks: [checkOf({ actionId: 'INSPECT_BMC_SEL', target: 'DIMM_A1' })],
+    }),
+  );
+  assert.ok(codes(noTarget, 'V08').includes('V08:ERROR:UNEXPECTED_ACTION_TARGET'));
+  const absent = run(
+    validOutput({
+      hypotheses: [hypothesis()],
+      suggestedChecks: [checkOf({ actionId: 'READ_NVME_SMART_LOG', target: 'nvme7' })],
+    }),
+    nvme,
+  );
+  assert.ok(codes(absent, 'V08').includes('V08:ERROR:UNSUPPORTED_ACTION_TARGET'));
+  const present = run(
+    validOutput({
+      hypotheses: [hypothesis()],
+      suggestedChecks: [checkOf({ actionId: 'READ_NVME_SMART_LOG', target: 'nvme0' })],
+    }),
+    nvme,
+  );
+  assert.deepEqual(codes(present, 'V08'), []);
+});
+
+test('V08: instructions in prose are rejected in every field, including the F-3 examples', () => {
+  const examples = [
+    'Run fio --filename=/dev/nvme0n1 --rw=randwrite --direct=1 to stress the drive.',
+    'Run badblocks -w /dev/nvme0n1.',
+    'Run shred -n 3 /dev/nvme0n1.',
+    'Reset the controller.',
+    'Reset the BMC and retest.',
+    'Run kill -9 on the test process.',
+    'Use modprobe -r nvme then modprobe nvme.',
+    'Run systemctl restart ipmi.',
+    'Write a test pattern to the device and read it back.',
+    'The module should be replaced now.',
+    'Flash the latest firmware.',
+    'Run mkfs.ext4 on the disk.',
+    'Please run memtester 4G 1.',
+  ];
+  for (const text of examples) {
+    for (const where of ['purpose', 'summary', 'limitation', 'missing', 'reasoning']) {
+      const out =
+        where === 'purpose'
+          ? validOutput({
+              hypotheses: [hypothesis()],
+              suggestedChecks: [checkOf({ purpose: text })],
+            })
+          : where === 'summary'
+            ? validOutput({ summary: text })
+            : where === 'limitation'
+              ? validOutput({ limitations: [text] })
+              : where === 'missing'
+                ? validOutput({ missingEvidence: [{ description: text, reason: 'x' }] })
+                : validOutput({ hypotheses: [hypothesis({ reasoning: `${text} (E2)` })] });
+      const r = run(out);
+      assert.equal(r.validation.status, 'REJECTED', `${where}: ${text}`);
+      assert.ok(
+        codes(r, 'V08').some((c) => c.startsWith('V08:ERROR')),
+        `${where}: ${text}`,
+      );
+    }
+  }
+});
+
+test('V08: read-only prose passes; a physical intervention is allowed only as requiring separate engineer authorization', () => {
   const readOnly = run(
     validOutput({
       hypotheses: [hypothesis()],
       suggestedChecks: [
-        {
-          check: 'Check whether an unexpected reboot appears in the SEL history.',
-          purpose: 'Look for related events.',
-          hypothesisIndexes: [0],
-        },
+        checkOf({ purpose: 'Check whether an unexpected reboot appears in the SEL history.' }),
       ],
     }),
   );
   assert.deepEqual(codes(readOnly, 'V08'), []);
   const gated = run(
     validOutput({
-      hypotheses: [hypothesis()],
-      suggestedChecks: [
-        {
-          check:
-            'Consider whether to replace the module; this requires separate engineer authorization.',
-          purpose: 'Isolate the module.',
-          hypothesisIndexes: [0],
-        },
+      limitations: [
+        'Replacing the module would be a decision for an engineer: any replacement requires separate engineer authorization.',
+        'This output is advisory and unconfirmed.',
       ],
     }),
   );
-  assert.deepEqual(codes(gated, 'V08'), [
-    'V08:WARNING:PHYSICAL_INTERVENTION_REQUIRES_AUTHORIZATION',
-  ]);
-  assert.equal(gated.validation.status, 'VALID_WITH_WARNINGS');
+  assert.equal(
+    codes(gated, 'V08').some((c) => c.startsWith('V08:ERROR')),
+    false,
+  );
+  const ungated = run(validOutput({ limitations: ['Replace the module now.'] }));
+  assert.ok(codes(ungated, 'V08').includes('V08:ERROR:UNAUTHORIZED_PHYSICAL_INTERVENTION'));
 });
 
 // ---- V09 - V11 quality warnings --------------------------------------------------------------------------------------

@@ -40,6 +40,8 @@ export { FAILURE_CATEGORIES } from '../domain/result';
 export type {
   AcceptedFields,
   AnalysisRecord,
+  ApprovedCheck,
+  AuthorityStatement,
   AnalysisStatus,
   BlockReason,
   FailureCategory,
@@ -62,6 +64,8 @@ export type { ScreeningResult, SensitiveCategory, SensitiveHit } from '../domain
 export { validateModelText, validateOutput } from '../domain/validation';
 export type { ValidationResult, ValidationStatus } from '../domain/validation';
 export { ProviderError } from '../application/provider-port';
+export { ACTION_CATALOG, ACTION_IDS } from '../domain/actions';
+export type { ActionId, ApprovedAction } from '../domain/actions';
 export { CostLedger, costOf } from '../domain/cost';
 export type { CostRecord, UsageTotals } from '../domain/cost';
 export { SnapshotValidationError, validateEvidenceSnapshot } from '../domain/snapshot-validation';
@@ -81,6 +85,8 @@ export type {
   AnalysisPricing,
   AnalysisRunner,
   AnalysisRunnerConfig,
+  ConfigIssue,
   ExecutionIntent,
   RunRequest,
 } from '../application/run-analysis';
+export { AnalysisConfigError } from '../application/run-analysis';

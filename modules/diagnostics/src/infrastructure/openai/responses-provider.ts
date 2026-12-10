@@ -1,3 +1,4 @@
+import { attestRealTransport } from '../../domain/provenance';
 import { cancellationOriginOf, categoryForCancellation } from '../../domain/provider-types';
 import {
   NO_USAGE,
@@ -103,6 +104,28 @@ function parseUsage(raw: unknown): ProviderUsage {
 
 const ERROR_BODY_MAX = 64 * 1024;
 
+/**
+ * Request overrides are an allowlist, not a pass-through: only fields whose value shape is validated here may be sent. An
+ * arbitrary field (`user`, `metadata`, `safety_identifier`, `service_tier` ...) would be an unscreened channel for data.
+ */
+function isApprovedOverride(key: string, value: unknown): boolean {
+  if (key === 'temperature')
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 2;
+  if (key === 'top_p')
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+  if (key === 'reasoning') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+    const entries = Object.entries(value as Record<string, unknown>);
+    return (
+      entries.length === 1 &&
+      entries[0]?.[0] === 'effort' &&
+      typeof entries[0][1] === 'string' &&
+      /^[a-z]{3,12}$/.test(entries[0][1])
+    );
+  }
+  return false;
+}
+
 /** Error codes that mean the TCP/TLS connection was never established, so no request byte was sent. */
 const PRE_TRANSMISSION_CODES = new Set([
   'ECONNREFUSED',
@@ -164,7 +187,7 @@ async function readBounded(
  */
 export class OpenAIResponsesProvider implements AIAnalysisProvider {
   readonly name: string;
-  /** `REAL` only when the target is the OpenAI API itself; a loopback stub used by tests is a `DETERMINISTIC_TEST`. */
+  /** What this adapter DECLARES. The runner does not trust it: it asks the provenance registry instead. */
   readonly kind: ProviderKind;
   readonly #apiKey: string;
   readonly #url: string;
@@ -174,20 +197,34 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
   readonly #overrides: Readonly<Record<string, unknown>>;
 
   constructor(options: OpenAIResponsesProviderOptions) {
-    if (options.apiKey.trim() === '' || /\s/.test(options.apiKey)) {
-      throw new Error('A provider API key is required and must not contain whitespace.');
+    // Printable ASCII only: a key that cannot be sent as an HTTP header value must fail here, not as an ambiguous network error.
+    if (typeof options.apiKey !== 'string' || !/^[!-~]+$/.test(options.apiKey)) {
+      throw new Error(
+        'A provider API key is required: printable ASCII characters only, no whitespace.',
+      );
     }
-    for (const key of Object.keys(options.requestOverrides ?? {})) {
+    for (const [key, value] of Object.entries(options.requestOverrides ?? {})) {
       if (RESERVED_FIELDS.has(key))
         throw new Error(`The request field "${key}" is reserved and cannot be overridden.`);
+      if (!isApprovedOverride(key, value))
+        throw new Error(`The request field "${key}" is not an approved override.`);
     }
+    const timeout = options.requestTimeoutMs ?? 120_000;
+    const maxBytes = options.maxResponseBytes ?? 2_000_000;
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3_600_000)
+      throw new Error('requestTimeoutMs must be an integer from 1 to 3600000.');
+    if (!Number.isInteger(maxBytes) || maxBytes < 1_024 || maxBytes > 50_000_000)
+      throw new Error('maxResponseBytes must be an integer from 1024 to 50000000.');
     this.#apiKey = options.apiKey;
     this.#url = resolveUrl(options.baseUrl);
-    const real = new URL(this.#url).hostname === 'api.openai.com';
-    this.kind = real ? 'REAL' : 'DETERMINISTIC_TEST';
-    this.name = real ? 'openai-responses' : 'openai-responses-loopback-stub';
-    this.#timeoutMs = options.requestTimeoutMs ?? 120_000;
-    this.#maxBytes = options.maxResponseBytes ?? 2_000_000;
+    // Only a provider built with neither an overridden fetch nor an overridden endpoint attests its transport; any other
+    // combination is a test or a custom setup and is never reported as live inference, whatever the host name looks like.
+    const attested = options.fetchImpl === undefined && options.baseUrl === undefined;
+    if (attested) attestRealTransport(this);
+    this.kind = attested ? 'REAL' : 'DETERMINISTIC_TEST';
+    this.name = attested ? 'openai-responses' : 'openai-responses-unattested';
+    this.#timeoutMs = timeout;
+    this.#maxBytes = maxBytes;
     this.#fetch = options.fetchImpl ?? fetch;
     this.#overrides = options.requestOverrides ?? {};
   }

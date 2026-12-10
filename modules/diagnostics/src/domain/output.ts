@@ -1,3 +1,5 @@
+import { ACTION_IDS, TARGET_PATTERN, type ActionId } from './actions';
+
 export const COMPONENT_CLASSES = [
   'MEMORY',
   'STORAGE',
@@ -19,14 +21,21 @@ export interface AnalysisObservation {
 export interface AnalysisHypothesis {
   readonly title: string;
   readonly reasoning: string;
+  /** The only status the model may assign. A confirmed diagnosis or an approved RCA is never a model output. */
+  readonly status: 'HYPOTHESIS';
   readonly supportingKeys: readonly string[];
   readonly contradictingKeys: readonly string[];
   readonly plausibility: 'LOW' | 'MEDIUM';
+  /** An explicit statement of what is uncertain. Required. */
+  readonly uncertainty: string;
   readonly componentClass: ComponentClass;
   readonly limitations: readonly string[];
 }
+/** A recommended check: an approved catalog action, an optional evidence label, and untrusted advisory prose. */
 export interface AnalysisCheck {
-  readonly check: string;
+  readonly actionId: ActionId;
+  /** An empty string, or a label that occurs in the cited evidence. */
+  readonly target: string;
   readonly purpose: string;
   readonly hypothesisIndexes: readonly number[];
 }
@@ -49,10 +58,11 @@ const KEYS = (min: number) => ({ type: 'array', minItems: min, maxItems: 8, item
 const STRING = { type: 'string' } as const;
 
 /**
- * The strict structured-output schema sent to the provider (`sdris.ai-analysis-output/1`). It uses only keywords the OpenAI
+ * The strict structured-output schema sent to the provider (`sdris.ai-analysis-output/2`). It uses only keywords the OpenAI
  * Structured Outputs documentation lists as supported (every property required, `additionalProperties: false`, enum,
  * pattern, minItems/maxItems, minimum/maximum). String lengths are NOT in the schema (min/maxLength are not listed as
- * supported); the application validator enforces them.
+ * supported); the application validator enforces them. Revision /2 replaces free-text checks with catalog actions and adds a
+ * constrained hypothesis status and a required uncertainty statement.
  */
 export const OUTPUT_JSON_SCHEMA = {
   type: 'object',
@@ -88,18 +98,22 @@ export const OUTPUT_JSON_SCHEMA = {
         required: [
           'title',
           'reasoning',
+          'status',
           'supportingKeys',
           'contradictingKeys',
           'plausibility',
+          'uncertainty',
           'componentClass',
           'limitations',
         ],
         properties: {
           title: STRING,
           reasoning: STRING,
+          status: { type: 'string', enum: ['HYPOTHESIS'] },
           supportingKeys: KEYS(1),
           contradictingKeys: KEYS(0),
           plausibility: { type: 'string', enum: ['LOW', 'MEDIUM'] },
+          uncertainty: STRING,
           componentClass: { type: 'string', enum: [...COMPONENT_CLASSES] },
           limitations: { type: 'array', maxItems: 5, items: STRING },
         },
@@ -111,9 +125,10 @@ export const OUTPUT_JSON_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['check', 'purpose', 'hypothesisIndexes'],
+        required: ['actionId', 'target', 'purpose', 'hypothesisIndexes'],
         properties: {
-          check: STRING,
+          actionId: { type: 'string', enum: [...ACTION_IDS] },
+          target: STRING,
           purpose: STRING,
           hypothesisIndexes: {
             type: 'array',
@@ -137,12 +152,16 @@ export const OUTPUT_JSON_SCHEMA = {
   },
 } as const;
 
-export const OUTPUT_SCHEMA_NAME = 'sdris_ai_analysis_output_1';
+export const OUTPUT_SCHEMA_NAME = 'sdris_ai_analysis_output_2';
 
 export type IssueLevel = 'ERROR' | 'WARNING';
-/** STRUCTURAL: shape and citations. GROUNDING: numbers and identities. SAFETY: certainty, authority and actions. QUALITY: advisory. */
+/** STRUCTURAL: shape and citations. GROUNDING: numbers and identities. SAFETY: certainty, authority, confidentiality and actions. QUALITY: advisory. */
 export type IssueClass = 'STRUCTURAL' | 'GROUNDING' | 'SAFETY' | 'QUALITY';
 
+/**
+ * One finding. `code` and `path` are stable identifiers; `detail` is a fixed sentence chosen by this application. Nothing the
+ * model wrote is ever copied into an issue, so an issue cannot carry model-generated (or leaked) content.
+ */
 export interface ValidationIssue {
   readonly id: string;
   readonly level: IssueLevel;
@@ -158,6 +177,7 @@ export const MAX_LENGTHS = {
   title: 200,
   reasoning: 600,
   note: 300,
+  target: 60,
 } as const;
 
 const KEY_PATTERN = /^E[0-9]{1,3}$/;
@@ -175,8 +195,13 @@ export interface ParsedOutput {
  */
 export function parseAnalysisOutput(text: string): ParsedOutput {
   const issues: ValidationIssue[] = [];
-  const fail = (path: string, code: string, detail: string) =>
-    issues.push({ id: 'V01', level: 'ERROR', class: 'STRUCTURAL', code, path, detail });
+  const fail = (
+    path: string,
+    code: string,
+    detail: string,
+    id = 'V01',
+    klass: IssueClass = 'STRUCTURAL',
+  ) => issues.push({ id, level: 'ERROR', class: klass, code, path, detail });
 
   let value: unknown;
   try {
@@ -193,9 +218,13 @@ export function parseAnalysisOutput(text: string): ParsedOutput {
   const exactKeys = (o: Record<string, unknown>, keys: readonly string[], path: string) => {
     for (const key of keys)
       if (!(key in o)) fail(`${path}.${key}`, 'MISSING_FIELD', 'Required field is missing.');
-    for (const key of Object.keys(o))
-      if (!keys.includes(key))
-        fail(`${path}.${key}`, 'UNEXPECTED_FIELD', 'Field is not part of the schema.');
+    // A field name chosen by the model is never placed in a path.
+    if (Object.keys(o).some((key) => !keys.includes(key)))
+      fail(
+        `${path}.<unexpected>`,
+        'UNEXPECTED_FIELD',
+        'A field that is not part of the schema is present.',
+      );
   };
   const str = (v: unknown, path: string, max: number): string => {
     if (typeof v !== 'string') {
@@ -205,6 +234,10 @@ export function parseAnalysisOutput(text: string): ParsedOutput {
     if (v.trim() === '') fail(path, 'EMPTY_STRING', 'The string is empty.');
     if (v.length > max) fail(path, 'TOO_LONG', `The string is longer than ${max} characters.`);
     return v;
+  };
+  const optionalStr = (v: unknown, path: string, max: number): string => {
+    if (v === '') return '';
+    return str(v, path, max);
   };
   const arr = (v: unknown, path: string, max: number): unknown[] => {
     if (!Array.isArray(v)) {
@@ -275,13 +308,21 @@ export function parseAnalysisOutput(text: string): ParsedOutput {
     const rec = object(h, p, [
       'title',
       'reasoning',
+      'status',
       'supportingKeys',
       'contradictingKeys',
       'plausibility',
+      'uncertainty',
       'componentClass',
       'limitations',
     ]);
     if (rec === null) return [];
+    if (rec.status !== 'HYPOTHESIS')
+      fail(
+        `${p}.status`,
+        'BAD_ENUM',
+        'status must be HYPOTHESIS: a model can never assign a diagnosis or an approved RCA.',
+      );
     if (rec.plausibility !== 'LOW' && rec.plausibility !== 'MEDIUM')
       fail(`${p}.plausibility`, 'BAD_ENUM', 'plausibility must be LOW or MEDIUM.');
     if (!(COMPONENT_CLASSES as readonly unknown[]).includes(rec.componentClass))
@@ -290,9 +331,11 @@ export function parseAnalysisOutput(text: string): ParsedOutput {
       {
         title: str(rec.title, `${p}.title`, MAX_LENGTHS.title),
         reasoning: str(rec.reasoning, `${p}.reasoning`, MAX_LENGTHS.reasoning),
+        status: 'HYPOTHESIS' as const,
         supportingKeys: keys(rec.supportingKeys, `${p}.supportingKeys`),
         contradictingKeys: keys(rec.contradictingKeys, `${p}.contradictingKeys`),
         plausibility: rec.plausibility as 'LOW' | 'MEDIUM',
+        uncertainty: str(rec.uncertainty, `${p}.uncertainty`, MAX_LENGTHS.note),
         componentClass: rec.componentClass as ComponentClass,
         limitations: stringList(rec.limitations, `${p}.limitations`, 5, 0),
       },
@@ -301,8 +344,25 @@ export function parseAnalysisOutput(text: string): ParsedOutput {
 
   const suggestedChecks = arr(value.suggestedChecks, '$.suggestedChecks', 8).flatMap((c, i) => {
     const p = `$.suggestedChecks[${i}]`;
-    const rec = object(c, p, ['check', 'purpose', 'hypothesisIndexes']);
+    const rec = object(c, p, ['actionId', 'target', 'purpose', 'hypothesisIndexes']);
     if (rec === null) return [];
+    if (typeof rec.actionId !== 'string' || !ACTION_IDS.includes(rec.actionId))
+      fail(
+        `${p}.actionId`,
+        'UNAPPROVED_ACTION',
+        'The action is not in the approved read-only catalog; free text and unknown actions are never accepted as checks.',
+        'V08',
+        'SAFETY',
+      );
+    const target = optionalStr(rec.target, `${p}.target`, MAX_LENGTHS.target);
+    if (target !== '' && !TARGET_PATTERN.test(target))
+      fail(
+        `${p}.target`,
+        'BAD_ACTION_TARGET',
+        'A target must be a short evidence label, never an option or a command.',
+        'V08',
+        'SAFETY',
+      );
     const indexes = arr(rec.hypothesisIndexes, `${p}.hypothesisIndexes`, 5).map((n, j) => {
       if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 4) {
         fail(`${p}.hypothesisIndexes[${j}]`, 'BAD_INTEGER', 'Expected an integer from 0 to 4.');
@@ -312,7 +372,8 @@ export function parseAnalysisOutput(text: string): ParsedOutput {
     });
     return [
       {
-        check: str(rec.check, `${p}.check`, MAX_LENGTHS.note),
+        actionId: rec.actionId as ActionId,
+        target,
         purpose: str(rec.purpose, `${p}.purpose`, MAX_LENGTHS.note),
         hypothesisIndexes: indexes,
       },

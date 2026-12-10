@@ -24,6 +24,8 @@ export interface ScreeningResult {
 
 /** Optional escaped or plain quote, as it appears in raw text and after JSON serialisation (`\"`). */
 const Q = '(?:\\\\?["\'])?';
+const NAMES =
+  'pass(?:word|wd|phrase)?|pwd|secret|api[ _-]?key|access[ _-]?key|(?:access|auth|refresh|session|bearer|api)[ _-]?token|client[ _-]?secret|private[ _-]?key|token|credential';
 const MASK = '(?!(?:\\*+|x+|\\.+|#+|-+)(?:[\\s"\',;\\\\]|$))';
 
 interface Rule {
@@ -57,8 +59,13 @@ const RULES: readonly Rule[] = [
   },
   {
     category: 'CREDENTIAL_ASSIGNMENT',
+    pattern: new RegExp(`\\b(?:${NAMES})s?${Q}\\s*[:=]\\s*${Q}${MASK}[^\\s"',;\\\\]{4,}`, 'gi'),
+  },
+  {
+    // "password is Hunter2xyz": only when the value looks like a secret (it contains a digit), so "password is incorrect" passes.
+    category: 'CREDENTIAL_ASSIGNMENT',
     pattern: new RegExp(
-      `\\b(?:pass(?:word|wd|phrase)?|secret|api[_-]?key|access[_-]?key|(?:access|auth|refresh|session|bearer|api)[_-]?token|client[_-]?secret|private[_-]?key|token|credential)s?${Q}\\s*[:=]\\s*${Q}${MASK}[^\\s"',;\\\\]{4,}`,
+      `\\b(?:${NAMES})s?${Q}\\s+(?:is|was|equals)\\s+${Q}(?=[^\\s]*\\d)[^\\s"',;\\\\]{6,}`,
       'gi',
     ),
   },
@@ -68,21 +75,40 @@ const RULES: readonly Rule[] = [
     category: 'HIGH_ENTROPY_TOKEN',
     // 40 or more token characters mixing upper case, lower case and digits (pure hexadecimal digests do not match).
     pattern:
-      /(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_=-]{40,})(?=[^\s]*[a-z])(?=[^\s]*[A-Z])(?=[^\s]*\d)[A-Za-z0-9+/_=-]{40,}(?![A-Za-z0-9+/_=-])/g,
+      /(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_=-]{40,})(?=[A-Za-z0-9+/_=-]*[a-z])(?=[A-Za-z0-9+/_=-]*[A-Z])(?=[A-Za-z0-9+/_=-]*\d)[A-Za-z0-9+/_=-]{40,}(?![A-Za-z0-9+/_=-])/g,
   },
 ];
 
 const collapse = (text: string): string => text.replace(/\s+/g, ' ');
 
 /**
- * Four views of one text: as given, with invisible characters turned into spaces, with them removed (a key hidden by
- * zero-width characters), and with all whitespace removed (a key split by a line break).
+ * Views of one text: as given, with invisible characters turned into spaces or removed (a key hidden by zero-width
+ * characters), Unicode-NFKC-normalised, URL-decoded and numeric-entity-decoded, and with all whitespace removed (a key split by a line break).
  */
+function decoded(text: string): string[] {
+  const nfkc = text.normalize('NFKC');
+  let url = nfkc;
+  try {
+    url = decodeURIComponent(nfkc);
+  } catch {
+    url = nfkc.replace(/%([0-9a-f]{2})/gi, (_m, h: string) => String.fromCharCode(parseInt(h, 16)));
+  }
+  const entities = url
+    .replace(/&#(\d{1,6});/g, (_m, d: string) =>
+      String.fromCodePoint(Math.min(Number(d), 0x10ffff)),
+    )
+    .replace(/&#x([0-9a-f]{1,6});/gi, (_m, h: string) =>
+      String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)),
+    );
+  return [nfkc, url, entities];
+}
+
 function views(text: string): { readonly plain: string[]; readonly joined: string } {
   const stripped = collapse(stripInvisible(text));
+  const variants = decoded(stripped);
   return {
-    plain: [text, collapse(spaceOutControl(text)), stripped],
-    joined: stripped.replace(/\s+/g, ''),
+    plain: [text, collapse(spaceOutControl(text)), stripped, ...variants],
+    joined: (variants[variants.length - 1] as string).replace(/\s+/g, ''),
   };
 }
 

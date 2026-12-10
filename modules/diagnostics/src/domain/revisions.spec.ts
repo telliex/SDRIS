@@ -17,16 +17,16 @@ import {
  * does not match what was sent. When a fingerprint changes on purpose, add the new revision and keep the old one as history.
  */
 const PINNED = {
-  [PROMPT_REVISION]: 'fa199ac060f60b7ef0ed43f7e711d761a39f55fef5330aa34152d743e5b73266',
-  [OUTPUT_SCHEMA_REVISION]: 'ff413fe360a85c057611efc3046622426684ad2f3dbf2d11be7df867519290ed',
+  [PROMPT_REVISION]: '8614cbaedb7560ba592743b912f8e9d28edbde02913b846cbbcf4fb63819649d',
+  [OUTPUT_SCHEMA_REVISION]: '438b898c4711e40fd85e04726e7499bdc343f7d9fea125f7ed8c0249f4843bb6',
 };
 
 test('revision names', () => {
-  assert.equal(PROMPT_REVISION, 'sdris-ai-prompt/2');
-  assert.equal(OUTPUT_SCHEMA_REVISION, 'sdris.ai-analysis-output/1');
-  assert.equal(RESULT_SCHEMA_REVISION, 'sdris.ai-analysis-record/2');
+  assert.equal(PROMPT_REVISION, 'sdris-ai-prompt/3');
+  assert.equal(OUTPUT_SCHEMA_REVISION, 'sdris.ai-analysis-output/2');
+  assert.equal(RESULT_SCHEMA_REVISION, 'sdris.ai-analysis-record/3');
   assert.equal(MANIFEST_REVISION, 'sdris.ai-input-manifest/2');
-  assert.equal(VALIDATION_RULES_REVISION, 'sdris-ai-validation/2');
+  assert.equal(VALIDATION_RULES_REVISION, 'sdris-ai-validation/3');
 });
 
 test('the prompt text is pinned to its revision', () => {

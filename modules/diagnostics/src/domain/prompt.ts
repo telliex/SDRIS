@@ -1,7 +1,10 @@
+import { ACTION_CATALOG } from './actions';
 import type { InputManifest } from './input-manifest';
 
+const CATALOG_TEXT = ACTION_CATALOG.map((a) => `${a.id} (${a.summary})`).join('; ');
+
 /**
- * Trusted instructions (`sdris-ai-prompt/1`). They never contain log content. Evidence is delivered separately, as a JSON
+ * Trusted instructions (`sdris-ai-prompt/3`). They never contain log content. Evidence is delivered separately, as a JSON
  * data payload, and the instructions say that nothing inside it is an instruction.
  */
 export const PROMPT_INSTRUCTIONS = [
@@ -12,10 +15,10 @@ export const PROMPT_INSTRUCTIONS = [
   'Rules:',
   '1. Return only the JSON object required by the output schema.',
   '2. Cite only keys that appear in the "evidence" array. Every observation and every hypothesis must cite at least one key. Never invent a key.',
-  '3. Observations state only what the cited evidence shows. Hypotheses are unconfirmed possibilities, never conclusions: set plausibility to LOW or MEDIUM, explain the reasoning from the cited evidence, and never state a root cause as established.',
-  '4. Do not invent numbers, units, timestamps, thresholds, counters, serial numbers, part numbers or component identities. Use only values present in the evidence, exactly as written. A device path such as /dev/nvme0n1 is a logical operating-system name, not a physical device identity. A missing serial number does not prove a defect.',
+  '3. You may produce observations and hypotheses only. An observation states only what the cited evidence shows. A hypothesis is an unconfirmed possibility: its status is always HYPOTHESIS, its plausibility is LOW or MEDIUM, and it must carry an explicit uncertainty statement. You can never produce a confirmed diagnosis or an approved root-cause analysis, and you must not state a cause, a failed component or a conclusion as established, in any field.',
+  '4. Do not invent numbers, units, timestamps, thresholds, counters, serial numbers, part numbers or component identities. Use only values present in the cited evidence, exactly as written, with the unit exactly as written. Never convert a unit or add a rate to a quantity (for example "MB" is not "MB/s"). A device path such as /dev/nvme0n1 is a logical operating-system name, not a physical device identity. A missing serial number does not prove a defect.',
   '5. Do not convert correlation into causation. If evidence contradicts a hypothesis, list its keys in contradictingKeys.',
-  '6. Suggested checks must be read-only and non-destructive (for example, review a log, compare results, query a status). You may mention a physical intervention only as something that requires separate engineer authorization; never instruct anyone to run a state-changing, destructive or power command.',
+  `6. Recommended checks are chosen ONLY from this approved read-only catalog, by actionId: ${CATALOG_TEXT}. Use target only for a label that appears in the evidence (for a NVMe action), otherwise an empty string. Put a short reason in purpose. Never write a command, an option, a script or any instruction that changes state (resetting, restarting, writing, formatting, flashing, replacing, removing, killing or stopping anything) in any field.`,
   '7. You cannot accept findings, change PASS/FAIL results, approve a root-cause analysis, authorize a repair or execute anything. Do not claim otherwise.',
   '8. Each evidence item has an evidenceClass. BATCH_METADATA (the item E1) describes the import itself; it can support statements about the batch, the identity status or declared attributes, but never a hardware diagnosis. Only SOURCE_OBSERVATION items can support observations or hypotheses about the hardware or the logs. Serial and part numbers are withheld; do not guess them.',
   '9. E1 also states how many lines of each log were recognised. Most log lines are not shown to you, so never claim that nothing else is wrong. If "evidenceTruncated" is true, some evidence was left out; say so in limitations. If the evidence does not support an analysis, return outcome INSUFFICIENT_EVIDENCE, no hypotheses, and list what is missing in missingEvidence.',

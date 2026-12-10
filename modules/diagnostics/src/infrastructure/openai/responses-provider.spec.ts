@@ -398,7 +398,7 @@ test('malformed successes are PROCESSED but unusable: not JSON, no output text, 
     {
       name: 'oversized',
       send: (res) => json(res, 200, okBody('x'.repeat(5_000))),
-      options: { maxResponseBytes: 1_000 },
+      options: { maxResponseBytes: 1_024 },
       category: 'MALFORMED_RESPONSE',
       certainty: 'PROCESSED',
     },
@@ -502,7 +502,7 @@ test('end to end through the runner against the stub: usage, latency and a clear
     assert.equal(record.usage.inputTokens, 800);
     assert.equal(record.cost.knownUsd, 0.0046);
     assert.equal(record.inference.liveInference, false);
-    assert.equal(record.inference.mode, 'DETERMINISTIC_TEST');
+    assert.equal(record.inference.mode, 'SIMULATED');
     // The request body that crossed the wire holds the evidence payload but never the key or any database id.
     const sent = JSON.stringify(s.seen[0]?.body);
     assert.ok(!sent.includes(KEY));

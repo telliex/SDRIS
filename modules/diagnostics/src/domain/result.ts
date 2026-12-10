@@ -1,3 +1,4 @@
+import type { ActionId } from './actions';
 import type { CostRecord, UsageTotals } from './cost';
 import type { InputManifest, MissingEvidenceCategory } from './input-manifest';
 import type { AnalysisOutput } from './output';
@@ -20,6 +21,7 @@ export type BlockReason =
   | 'IDEMPOTENCY_KEY_CONFLICT'
   | 'UNKNOWN_OUTCOME_UNRESOLVED'
   | 'RE_EXECUTION_NOT_APPLICABLE'
+  | 'ANALYSIS_ALREADY_IN_PROGRESS'
   | 'INVALID_REQUEST'
   | 'INVALID_CONFIGURATION';
 
@@ -90,6 +92,25 @@ export interface RejectedOutput {
   readonly withheld: 'SENSITIVE_CONTENT' | null;
 }
 
+/** A recommended check that passed the approved read-only catalog. The wording comes from the catalog; `purpose` is untrusted advisory prose. */
+export interface ApprovedCheck {
+  readonly actionId: ActionId;
+  readonly safety: 'READ_ONLY';
+  readonly summary: string;
+  readonly target: string | null;
+  readonly purpose: string;
+  readonly hypothesisIndexes: readonly number[];
+}
+
+/** What an AI result can and cannot be. Constant: it is part of the contract, not a computed claim. */
+export interface AuthorityStatement {
+  readonly level: 'OBSERVATIONS_AND_HYPOTHESES_ONLY';
+  readonly confirmedDiagnosis: false;
+  readonly engineerApprovedRca: false;
+  /** Citation keys and token checks do not verify that evidence semantically supports a claim. */
+  readonly semanticSupportVerified: false;
+}
+
 interface RecordCommon {
   readonly schemaVersion: string;
   readonly analysisId: string;
@@ -98,8 +119,11 @@ interface RecordCommon {
   readonly status: AnalysisStatus;
   readonly advisory: true;
   readonly inference: {
-    /** `LIVE_PROVIDER` only when a real provider returned a response; a scripted test double is `DETERMINISTIC_TEST`. */
-    readonly mode: 'LIVE_PROVIDER' | 'DETERMINISTIC_TEST' | 'NONE';
+    /**
+     * `LIVE_PROVIDER` only when the production adapter attested its own transport (no overridden fetch or endpoint) AND a
+     * response was received. Anything else that produced a response is `SIMULATED`, whatever the provider claims about itself.
+     */
+    readonly mode: 'LIVE_PROVIDER' | 'SIMULATED' | 'NONE';
     readonly liveInference: boolean;
     /** Requests handed to the provider adapter (including ones whose outcome is unknown). */
     readonly providerCalls: number;
@@ -107,11 +131,18 @@ interface RecordCommon {
   };
   readonly provider: {
     readonly name: string;
-    readonly kind: ProviderKind;
+    /** What the provider object DECLARES about itself. Not trusted: see `provenance`. */
+    readonly claimedKind: ProviderKind;
     readonly modelRequested: string;
     readonly modelResolved: string | null;
     readonly responseId: string | null;
     readonly store: false;
+  };
+  /** Separates the configured identity, the trusted execution mode and the observed transport. */
+  readonly provenance: {
+    readonly executionMode: 'SIMULATED' | 'REAL_ATTESTED_TRANSPORT';
+    readonly transportAttested: boolean;
+    readonly note: string;
   };
   readonly revisions: {
     readonly record: string;
@@ -122,9 +153,10 @@ interface RecordCommon {
     readonly parser: readonly string[];
     readonly pricing: string;
   };
-  readonly evidenceSnapshotFingerprint: string;
+  /** Null when the evidence did not pass screening: a hash of sensitive content is not published either. */
+  readonly evidenceSnapshotFingerprint: string | null;
   readonly input: {
-    readonly manifestFingerprint: string;
+    readonly manifestFingerprint: string | null;
     readonly truncated: boolean;
     readonly itemCount: number;
     readonly estimatedInputTokens: number;
@@ -149,6 +181,9 @@ interface RecordCommon {
   readonly cost: CostRecord;
   readonly latencyMs: number;
   readonly syntheticDataDeclared: boolean;
+  readonly authority: AuthorityStatement;
+  /** Approved read-only catalog checks of an accepted output; empty for every other record. */
+  readonly approvedChecks: readonly ApprovedCheck[];
 }
 
 /** VALID and VALID_WITH_WARNINGS: the only variants that expose an accepted analysis. */
@@ -177,7 +212,7 @@ export interface UnvalidatedFields {
 }
 
 /**
- * The versioned in-memory result of one analysis (`sdris.ai-analysis-record/2`), discriminated by `validationStatus`.
+ * The versioned in-memory result of one analysis (`sdris.ai-analysis-record/3`), discriminated by `validationStatus`.
  * It is advisory by construction and never an engineer decision.
  */
 export type AnalysisRecord = RecordCommon & (AcceptedFields | RejectedFields | UnvalidatedFields);
