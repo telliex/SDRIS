@@ -1,3 +1,4 @@
+import { cancellationOriginOf, categoryForCancellation } from '../../domain/provider-types';
 import {
   NO_USAGE,
   ProviderError,
@@ -100,6 +101,61 @@ function parseUsage(raw: unknown): ProviderUsage {
   };
 }
 
+const ERROR_BODY_MAX = 64 * 1024;
+
+/** Error codes that mean the TCP/TLS connection was never established, so no request byte was sent. */
+const PRE_TRANSMISSION_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+/** True only when every underlying cause is a connect-phase failure. Anything ambiguous is treated as possibly transmitted. */
+function failedBeforeTransmission(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: unknown; errors?: { code?: unknown }[] } } | null)
+    ?.cause;
+  if (cause === undefined || cause === null) return false;
+  const codes = [
+    cause.code,
+    ...(Array.isArray(cause.errors) ? cause.errors.map((e) => e.code) : []),
+  ].filter((c) => c !== undefined);
+  return (
+    codes.length > 0 && codes.every((c) => typeof c === 'string' && PRE_TRANSMISSION_CODES.has(c))
+  );
+}
+
+/** Reads the body in chunks and stops at `maxBytes`, so an oversized or endless response is never buffered whole. */
+async function readBounded(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<{ text: string; tooLarge: boolean }> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) return { text: '', tooLarge: false };
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const onAbort = () => void reader.cancel().catch(() => undefined);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { text: '', tooLarge: true };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+  return { text: Buffer.concat(chunks).toString('utf8'), tooLarge: false };
+}
+
 /**
  * OpenAI Responses API adapter (one attempt per call) using the platform `fetch`. It sends `store: false`, a strict
  * `json_schema` text format, no tools and no conversation state, and it never logs or returns the key, request or body.
@@ -158,6 +214,13 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
         },
       },
     });
+    // Cancelled before anything was sent: definitely not processed.
+    if (signal.aborted)
+      throw this.#cancelled(
+        signal,
+        'DEFINITE_NOT_PROCESSED',
+        'The call was cancelled before it started.',
+      );
     const timeout = AbortSignal.timeout(this.#timeoutMs);
     const combined = AbortSignal.any([signal, timeout]);
 
@@ -170,51 +233,81 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
         signal: combined,
         redirect: 'error',
       });
-    } catch {
+    } catch (error) {
+      // Once the request may have been transmitted, cancellation and timeouts are UNKNOWN outcomes.
       if (signal.aborted)
-        throw new ProviderError(
-          'ABORTED',
+        throw this.#cancelled(
+          signal,
           'UNKNOWN',
           'The call was cancelled before a response arrived.',
         );
       if (timeout.aborted)
         throw new ProviderError(
-          'TIMEOUT',
+          'ATTEMPT_TIMEOUT',
           'UNKNOWN',
           'The provider did not answer within the request timeout.',
+          { cancellationOrigin: 'ATTEMPT_TIMEOUT' },
         );
-      throw new ProviderError('NETWORK', 'UNKNOWN', 'The provider could not be reached.');
+      // Only a failure demonstrably before transmission (the connection was never established) is definite.
+      if (failedBeforeTransmission(error))
+        throw new ProviderError(
+          'CONNECTION_FAILED',
+          'DEFINITE_NOT_PROCESSED',
+          'The connection to the provider could not be established.',
+        );
+      throw new ProviderError(
+        'NETWORK',
+        'UNKNOWN',
+        'The provider connection failed after the request may have been sent.',
+      );
     }
 
     let text: string;
     try {
-      text = await response.text();
-    } catch {
-      if (signal.aborted)
+      const read = await readBounded(
+        response,
+        response.ok ? this.#maxBytes : ERROR_BODY_MAX,
+        combined,
+      );
+      if (read.tooLarge && response.ok)
         throw new ProviderError(
-          'ABORTED',
+          'MALFORMED_RESPONSE',
+          'PROCESSED',
+          'The provider response was larger than the allowed size.',
+          { httpStatus: response.status },
+        );
+      text = read.text;
+    } catch (error) {
+      if (error instanceof ProviderError) throw error;
+      if (signal.aborted)
+        throw this.#cancelled(
+          signal,
           'UNKNOWN',
           'The call was cancelled while reading the response.',
         );
       if (timeout.aborted)
         throw new ProviderError(
-          'TIMEOUT',
+          'ATTEMPT_TIMEOUT',
           'UNKNOWN',
           'The provider response was not completed within the request timeout.',
+          { cancellationOrigin: 'ATTEMPT_TIMEOUT' },
         );
       throw new ProviderError('NETWORK', 'UNKNOWN', 'The provider response could not be read.');
-    }
-    if (text.length > this.#maxBytes) {
-      throw new ProviderError(
-        'MALFORMED_RESPONSE',
-        'PROCESSED',
-        'The provider response was larger than the allowed size.',
-        { httpStatus: response.status },
-      );
     }
 
     if (!response.ok) throw this.#classifyHttpError(response, text);
     return this.#parseSuccess(text, response.status);
+  }
+
+  #cancelled(
+    signal: AbortSignal,
+    certainty: 'DEFINITE_NOT_PROCESSED' | 'UNKNOWN',
+    detail: string,
+  ): ProviderError {
+    const origin = cancellationOriginOf(signal);
+    return new ProviderError(categoryForCancellation(origin), certainty, detail, {
+      cancellationOrigin: origin,
+    });
   }
 
   #classifyHttpError(response: Response, text: string): ProviderError {

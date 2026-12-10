@@ -44,7 +44,7 @@ function setup(script: readonly FakeStep[], over: Partial<AnalysisRunnerConfig> 
     model: 'test-model',
     pricing: PRICING,
     clock: fake.clock,
-    newAnalysisId: () => 'run-1',
+    newAnalysisId: () => '00000000-0000-4000-8000-000000000001',
     ...over,
   });
   return { provider, runner, waits: fake.waits };
@@ -112,7 +112,8 @@ test('golden 1: DIMM ECC failure is analysed with grounded citations and a label
   assert.deepEqual(record.revisions.parser, ['sdris-evidence-rules/2']);
   assert.equal(record.evidenceSnapshotFingerprint.length, 64);
   assert.equal(record.usage.totalTokens, 1_400);
-  assert.equal(record.usage.estimatedCostUsd, 0.006);
+  assert.equal(record.cost.knownUsd, 0.006);
+  assert.equal(record.cost.complete, true);
   assert.equal(record.syntheticDataDeclared, true);
   assert.ok(record.applicationLimitations.some((l) => /deterministic test provider/i.test(l)));
 });
@@ -232,7 +233,8 @@ test('golden 5: insufficient evidence makes ZERO provider calls and explains its
   assert.equal(record.inference.mode, 'NONE');
   assert.equal(record.inference.providerCalls, 0);
   assert.equal(record.usage.attempts, 0);
-  assert.equal(record.usage.estimatedCostUsd, null);
+  assert.equal(record.cost.knownUsd, 0);
+  assert.equal(record.cost.complete, true);
 });
 
 test('golden 5b: zero findings with a readable unrecognised excerpt IS analysed (insufficiency is not findings.length === 0)', async () => {
@@ -341,7 +343,8 @@ test('an invented key, an invalid schema, a fabricated measurement, a physical i
     declared,
   );
   assert.equal(invalid.output, null);
-  assert.equal(invalid.rejectedOutputText, '{"outcome": "ANALYSIS"}');
+  assert.equal(invalid.rejectedOutput?.untrustedText, '{"outcome": "ANALYSIS"}');
+  assert.equal(invalid.rejectedOutput?.untrusted, true);
 });
 
 test('a very long invalid model answer is kept only up to a bound', async () => {
@@ -349,18 +352,22 @@ test('a very long invalid model answer is kept only up to a bound', async () => 
     dimmEccSnapshot(),
     declared,
   );
-  assert.equal(record.rejectedOutputText?.length, 8_000);
+  assert.equal(record.rejectedOutput?.untrustedText?.length, 8_000);
+  assert.equal(record.rejectedOutput?.length, 50_000);
 });
 
-test('provider timeout: bounded attempts, outcome UNKNOWN', async () => {
-  const timeout = new ProviderError('TIMEOUT', 'UNKNOWN', 'timeout');
+test('a provider timeout is an UNKNOWN outcome and is NOT retried', async () => {
+  const timeout = new ProviderError('ATTEMPT_TIMEOUT', 'UNKNOWN', 'timeout', {
+    cancellationOrigin: 'ATTEMPT_TIMEOUT',
+  });
   const { runner, provider, waits } = setup([timeout, timeout, timeout]);
   const record = await runner.run(dimmEccSnapshot(), declared);
-  assert.equal(provider.calls.length, 2);
+  assert.equal(provider.calls.length, 1);
   assert.equal(record.status, 'FAILED');
-  assert.equal(record.failure?.category, 'TIMEOUT');
+  assert.equal(record.failure?.category, 'ATTEMPT_TIMEOUT');
   assert.equal(record.failure?.certainty, 'UNKNOWN');
-  assert.equal(waits.length, 1);
+  assert.equal(record.failure?.retryStoppedBy, 'UNKNOWN_OUTCOME');
+  assert.equal(waits.length, 0);
   assert.equal(record.inference.liveInference, false);
 });
 
@@ -373,7 +380,8 @@ test('a real attempt timeout aborts the call (no scripted error needed)', async 
   const started = Date.now();
   const record = await runner.run(dimmEccSnapshot(), declared);
   assert.ok(Date.now() - started < 2_000);
-  assert.equal(record.failure?.category, 'TIMEOUT');
+  assert.equal(record.failure?.category, 'ATTEMPT_TIMEOUT');
+  assert.equal(record.failure?.cancellationOrigin, 'ATTEMPT_TIMEOUT');
   assert.equal(record.failure?.certainty, 'UNKNOWN');
 });
 
@@ -393,7 +401,9 @@ test('the overall deadline bounds a run even when attempts remain', async () => 
   const record = await runner.run(dimmEccSnapshot(), declared);
   assert.ok(Date.now() - started < 2_000);
   assert.equal(record.status, 'FAILED');
-  assert.ok(provider.calls.length <= 3);
+  assert.equal(provider.calls.length, 1);
+  assert.equal(record.failure?.category, 'DEADLINE_EXCEEDED');
+  assert.equal(record.failure?.cancellationOrigin, 'EXECUTION_DEADLINE');
   assert.equal(record.failure?.certainty, 'UNKNOWN');
 });
 
@@ -412,15 +422,18 @@ test('HTTP 429: retried after Retry-After, then succeeds; definite rejection whe
   assert.equal(failed.failure?.category, 'RATE_LIMITED');
   assert.equal(failed.failure?.certainty, 'DEFINITE_NOT_PROCESSED');
   assert.equal(failed.failure?.httpStatus, 429);
+  assert.equal(failed.failure?.retryStoppedBy, 'ATTEMPTS_EXHAUSTED');
 });
 
-test('HTTP 5xx is retried once and reported as an unknown outcome', async () => {
+test('HTTP 5xx is an unknown outcome and is not retried', async () => {
   const error = new ProviderError('UNAVAILABLE', 'UNKNOWN', 'HTTP 503', { httpStatus: 503 });
   const { runner, provider } = setup([error, error]);
   const record = await runner.run(dimmEccSnapshot(), declared);
-  assert.equal(provider.calls.length, 2);
+  assert.equal(provider.calls.length, 1);
   assert.equal(record.failure?.category, 'UNAVAILABLE');
   assert.equal(record.failure?.certainty, 'UNKNOWN');
+  assert.equal(record.cost.complete, false);
+  assert.equal(record.cost.knownUsd, null);
 });
 
 test('authentication errors and exhausted quota are not retried', async () => {
@@ -436,7 +449,9 @@ test('authentication errors and exhausted quota are not retried', async () => {
 });
 
 test('attempts are capped at three whatever is configured', async () => {
-  const error = new ProviderError('NETWORK', 'UNKNOWN', 'down');
+  const error = new ProviderError('RATE_LIMITED', 'DEFINITE_NOT_PROCESSED', 'HTTP 429', {
+    httpStatus: 429,
+  });
   const { runner, provider } = setup([error], { maxAttempts: 50 });
   await runner.run(dimmEccSnapshot(), declared);
   assert.equal(provider.calls.length, 3);
@@ -474,7 +489,7 @@ test('an incomplete response is never parsed', async () => {
   assert.equal(record.failure?.category, 'OUTPUT_INCOMPLETE');
   assert.equal(record.output, null);
   assert.equal(record.usage.outputTokens, 8000);
-  assert.ok((record.usage.estimatedCostUsd ?? 0) > 0);
+  assert.ok((record.cost.knownUsd ?? 0) > 0);
 });
 
 test('the input-token budget blocks before any provider call', async () => {
@@ -540,7 +555,9 @@ test('secret-bearing content blocks the request: nothing is sent and the secret 
   assert.equal(record.blocked?.reason, 'SENSITIVE_CONTENT_BLOCKED');
   assert.ok(record.blocked?.hits.length);
   // The record deliberately carries the prepared manifest; the screening result itself must hold no matched text.
-  assert.ok(!JSON.stringify(record.blocked).includes(secret));
+  assert.ok(!JSON.stringify(record).includes(secret));
+  assert.ok(!JSON.stringify(record).includes('hunter2secret'));
+  assert.equal(record.input.manifest, null);
 });
 
 test('without a synthetic-data declaration nothing is sent', async () => {
@@ -572,7 +589,7 @@ test('an already-aborted caller signal makes no provider call', async () => {
   const { runner, provider } = setup([completed(validOutput())]);
   const record = await runner.run(dimmEccSnapshot(), { ...declared, signal: controller.signal });
   assert.equal(provider.calls.length, 0);
-  assert.equal(record.failure?.category, 'DEADLINE_EXCEEDED');
+  assert.equal(record.failure?.category, 'CALLER_CANCELLED');
   assert.equal(record.failure?.certainty, 'DEFINITE_NOT_PROCESSED');
 });
 
@@ -604,17 +621,11 @@ test('the same key with different evidence is refused without a provider call', 
   assert.equal(provider.calls.length, 1);
 });
 
-test('without a key every call is independent, and an unknown outcome is not cached so it may be retried', async () => {
+test('without a key every call is independent (no memory of earlier calls)', async () => {
   const none = setup([completed(validOutput())]);
   await none.runner.run(dimmEccSnapshot(), declared);
   await none.runner.run(dimmEccSnapshot(), declared);
   assert.equal(none.provider.calls.length, 2);
-  const unknown = new ProviderError('NETWORK', 'UNKNOWN', 'down');
-  const retry = setup([unknown, unknown, completed(validOutput())]);
-  const first = await retry.runner.run(dimmEccSnapshot(), { ...declared, idempotencyKey: 'k3' });
-  assert.equal(first.failure?.certainty, 'UNKNOWN');
-  const second = await retry.runner.run(dimmEccSnapshot(), { ...declared, idempotencyKey: 'k3' });
-  assert.equal(second.status, 'COMPLETED');
 });
 
 test('history is not overwritten: two runs of one batch are two independent records', async () => {
@@ -627,7 +638,7 @@ test('history is not overwritten: two runs of one batch are two independent reco
     provider,
     model: 'm',
     pricing: PRICING,
-    newAnalysisId: () => `run-${(n += 1)}`,
+    newAnalysisId: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, '0')}`,
   });
   const first = await runner.run(dimmEccSnapshot(), declared);
   const second = await runner.run(dimmEccSnapshot(), declared);
@@ -666,8 +677,8 @@ test('the record is versioned, advisory and JSON-serialisable; a one-shot helper
     model: 'm',
     pricing: PRICING,
   });
-  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/1');
-  assert.equal(record.revisions.prompt, 'sdris-ai-prompt/1');
+  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/2');
+  assert.equal(record.revisions.prompt, 'sdris-ai-prompt/2');
   assert.equal(record.revisions.outputSchema, 'sdris.ai-analysis-output/1');
   assert.equal(record.revisions.pricing, 'test-prices/1');
   assert.equal(record.provider.modelRequested, 'm');

@@ -228,9 +228,11 @@ export const contradictorySnapshot = (): EvidenceSnapshot =>
       log(7, {
         name: 'sat-run2.log',
         testResults: [
-          testResult(5, {
+          testResult(15, {
             testName: 'stress_cpu',
             result: 'FAIL',
+            lineStart: 5,
+            lineEnd: 5,
             excerpt: 'L5: stress_cpu: FAIL',
           }),
         ],

@@ -165,7 +165,7 @@ test('V04: a value that exists only in evidence the claim did not cite is a warn
 
 // ---- V05 identities --------------------------------------------------------------------------------------------------
 
-test('V05: an invented component label or serial number is rejected; a declared serial and a supplied label are accepted', () => {
+test('V05: an invented label or serial number is rejected, a supplied label is accepted, a withheld serial cannot be quoted', () => {
   const invented = run(
     validOutput({
       observations: [{ text: 'DIMM_B2 reported the same error.', evidenceKeys: ['E2'] }],
@@ -174,12 +174,14 @@ test('V05: an invented component label or serial number is rejected; a declared 
   assert.ok(codes(invented, 'V05').includes('V05:ERROR:UNSUPPORTED_COMPONENT_IDENTITY'));
   const serial = run(validOutput({ summary: 'The module with serial number SN99887766 failed.' }));
   assert.ok(codes(serial, 'V05').includes('V05:ERROR:UNSUPPORTED_COMPONENT_IDENTITY'));
-  const declared = run(
+  // Declared serial and part numbers are withheld from the model, so quoting one is an unsupported identity.
+  const withheld = run(
     validOutput({
       summary: 'The declared serial number SYN-UUT-0001 is unverified; the label is DIMM_A1.',
     }),
   );
-  assert.deepEqual(codes(declared, 'V05'), []);
+  assert.ok(codes(withheld, 'V05').includes('V05:ERROR:UNSUPPORTED_COMPONENT_IDENTITY'));
+  assert.deepEqual(codes(run(validOutput({ summary: 'The label is DIMM_A1.' })), 'V05'), []);
 });
 
 test('V05: a device path is never a physical identity', () => {

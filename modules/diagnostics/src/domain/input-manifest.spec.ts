@@ -209,3 +209,36 @@ test('screening lets ordinary kernel and SEL text through', () => {
   const prompt = buildPrompt(manifest);
   assert.equal(screenSensitiveContent([prompt.instructions, prompt.input]).blocked, false);
 });
+
+test('screening: masked values, ordinary words and digests are not mistaken for credentials', () => {
+  const benign = [
+    'login attempt with password=**** was rejected',
+    'password: ********',
+    'the token ring interface came up',
+    'a sha256 digest 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 was logged',
+    'Basic input output system settings were reset',
+    'BIOS version 2.1.5.3 loaded',
+    'task-12345 and disk-sdb1 and risk-assessment queued',
+  ];
+  for (const text of benign) assert.equal(screenSensitiveContent([text]).blocked, false, text);
+});
+
+test('screening: partial prefixes, long mixed-case tokens, escaped forms and zero-width hiding are blocked', () => {
+  const unsafe = [
+    'AKIAABCDEFGHIJ',
+    'ghp_abcdefghij12',
+    'sk-abcdefghij12',
+    'xoxb-123456-abc',
+    'eyJhbGciOiJIUzI1NiJ9',
+    'token=Abcdef123456',
+    'cfg {\\"secret\\":\\"Sup3rSecretValue\\"}',
+    'AKIA\u200bABCDEFGHIJKLMNOP',
+    'Zm9vYmFyQmF6MTIzNDU2Nzg5MEFiQ2RFZkdoSWpLbE1ub3A=',
+  ];
+  for (const text of unsafe)
+    assert.equal(
+      screenSensitiveContent([text]).blocked,
+      true,
+      'a credential shape was not detected',
+    );
+});

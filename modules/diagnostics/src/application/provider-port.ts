@@ -1,4 +1,21 @@
-export type ProviderKind = 'REAL' | 'DETERMINISTIC_TEST';
+import type {
+  CancellationOrigin,
+  ProviderFailureCategory,
+  ProviderKind,
+  ProviderOutcomeCertainty,
+  ProviderUsage,
+} from '../domain/provider-types';
+import { NO_USAGE } from '../domain/provider-types';
+
+export { NO_USAGE };
+
+export type {
+  ProviderUsage,
+  CancellationOrigin,
+  ProviderFailureCategory,
+  ProviderKind,
+  ProviderOutcomeCertainty,
+} from '../domain/provider-types';
 
 export interface ProviderRequest {
   readonly model: string;
@@ -10,20 +27,6 @@ export interface ProviderRequest {
   };
   readonly maxOutputTokens: number;
 }
-
-export interface ProviderUsage {
-  readonly inputTokens: number | null;
-  readonly outputTokens: number | null;
-  readonly reasoningTokens: number | null;
-  readonly totalTokens: number | null;
-}
-
-export const NO_USAGE: ProviderUsage = {
-  inputTokens: null,
-  outputTokens: null,
-  reasoningTokens: null,
-  totalTokens: null,
-};
 
 interface ResultBase {
   readonly modelResolved: string | null;
@@ -47,42 +50,29 @@ export interface ProviderIncomplete extends ResultBase {
 }
 export type ProviderResult = ProviderCompleted | ProviderRefused | ProviderIncomplete;
 
-export type ProviderFailureCategory =
-  | 'TIMEOUT'
-  | 'NETWORK'
-  | 'ABORTED'
-  | 'RATE_LIMITED'
-  | 'QUOTA_EXHAUSTED'
-  | 'UNAVAILABLE'
-  | 'AUTH'
-  | 'REJECTED_REQUEST'
-  | 'MALFORMED_RESPONSE';
-
-/**
- * What is known about whether the provider processed (and may have billed) the request:
- *  - DEFINITE_NOT_PROCESSED: the provider answered with a rejection (HTTP 4xx including 429); nothing was processed.
- *  - UNKNOWN: a timeout, a lost connection, an abort or a 5xx; the request may or may not have been processed.
- *  - PROCESSED: a successful response arrived but could not be used.
- */
-export type ProviderOutcomeCertainty = 'DEFINITE_NOT_PROCESSED' | 'UNKNOWN' | 'PROCESSED';
-
 export class ProviderError extends Error {
   constructor(
     readonly category: ProviderFailureCategory,
     readonly certainty: ProviderOutcomeCertainty,
     /** Safe, short text: a category and an HTTP status at most. Never a response body, a header or a key. */
     detail: string,
-    readonly options: { readonly httpStatus?: number; readonly retryAfterMs?: number } = {},
+    readonly options: {
+      readonly httpStatus?: number;
+      readonly retryAfterMs?: number;
+      readonly cancellationOrigin?: CancellationOrigin;
+    } = {},
   ) {
     super(detail);
     this.name = 'ProviderError';
   }
+  /**
+   * Automatic retry is permitted only when the request is DEFINITELY known not to have been processed (an explicit
+   * rate-limit response, or a connection that failed before anything was sent). An unknown outcome is never retried.
+   */
   get retryable(): boolean {
     return (
-      this.category === 'TIMEOUT' ||
-      this.category === 'NETWORK' ||
-      this.category === 'RATE_LIMITED' ||
-      this.category === 'UNAVAILABLE'
+      this.certainty === 'DEFINITE_NOT_PROCESSED' &&
+      (this.category === 'RATE_LIMITED' || this.category === 'CONNECTION_FAILED')
     );
   }
 }

@@ -1,12 +1,14 @@
+import type { CostRecord, UsageTotals } from './cost';
+import type { InputManifest, MissingEvidenceCategory } from './input-manifest';
+import type { AnalysisOutput } from './output';
 import type {
+  CancellationOrigin,
   ProviderFailureCategory,
   ProviderKind,
   ProviderOutcomeCertainty,
-} from '../application/provider-port';
-import type { InputManifest, MissingEvidenceCategory } from './input-manifest';
-import type { AnalysisOutput } from './output';
+} from './provider-types';
 import type { SensitiveHit } from './screening';
-import type { ValidationResult, ValidationStatus } from './validation';
+import type { ValidationResult } from './validation';
 
 export type AnalysisStatus = 'COMPLETED' | 'INSUFFICIENT_EVIDENCE' | 'BLOCKED' | 'FAILED';
 
@@ -16,39 +18,90 @@ export type BlockReason =
   | 'INPUT_TOKEN_BUDGET_EXCEEDED'
   | 'COST_BUDGET_EXCEEDED'
   | 'IDEMPOTENCY_KEY_CONFLICT'
+  | 'UNKNOWN_OUTCOME_UNRESOLVED'
+  | 'RE_EXECUTION_NOT_APPLICABLE'
+  | 'INVALID_REQUEST'
   | 'INVALID_CONFIGURATION';
 
 export type FailureCategory =
   | ProviderFailureCategory
   | 'PROVIDER_REFUSAL'
   | 'OUTPUT_INCOMPLETE'
-  | 'DEADLINE_EXCEEDED'
-  | 'INTERNAL';
+  | 'RETRY_AFTER_EXCEEDS_DEADLINE';
+
+/** The closed list of failure categories (a stable vocabulary for a future persisted column). */
+export const FAILURE_CATEGORIES: readonly FailureCategory[] = [
+  'CALLER_CANCELLED',
+  'ATTEMPT_TIMEOUT',
+  'DEADLINE_EXCEEDED',
+  'CONNECTION_FAILED',
+  'NETWORK',
+  'RATE_LIMITED',
+  'QUOTA_EXHAUSTED',
+  'UNAVAILABLE',
+  'AUTH',
+  'REJECTED_REQUEST',
+  'MALFORMED_RESPONSE',
+  'PROVIDER_CANCELLED',
+  'PROVIDER_REFUSAL',
+  'OUTPUT_INCOMPLETE',
+  'RETRY_AFTER_EXCEEDS_DEADLINE',
+  'INTERNAL',
+];
+
+export type RetryStoppedBy =
+  | 'UNKNOWN_OUTCOME'
+  | 'NOT_RETRYABLE'
+  | 'ATTEMPTS_EXHAUSTED'
+  | 'BUDGET'
+  | 'DEADLINE'
+  | 'RETRY_AFTER_EXCEEDS_DEADLINE'
+  | 'CANCELLED';
 
 export interface ResolvedCitation {
   readonly key: string;
   readonly kind: string;
+  readonly evidenceClass: string;
   readonly refs: Readonly<Record<string, string | number | null>>;
   readonly lines: readonly [number, number] | null;
 }
 
+export interface FailureRecord {
+  readonly category: FailureCategory;
+  readonly certainty: ProviderOutcomeCertainty;
+  readonly detail: string;
+  readonly httpStatus: number | null;
+  /** Who ended the call, when it was cancelled. */
+  readonly cancellationOrigin: CancellationOrigin | null;
+  readonly retryAfterMs: number | null;
+  /** Why no further automatic attempt was made. */
+  readonly retryStoppedBy: RetryStoppedBy | null;
+}
+
 /**
- * The versioned in-memory result of one analysis (`sdris.ai-analysis-record/1`). It is the contract an independent validation
- * project will read once a protected API exposes it. It is advisory by construction and never an engineer decision.
+ * Model material that failed validation, kept only for audit. It is untrusted text, never a parsed structure, and is withheld
+ * entirely when it would carry sensitive content. A normal consumer reads `output`, which is null for a rejected run.
  */
-export interface AnalysisRecord {
+export interface RejectedOutput {
+  readonly untrusted: true;
+  readonly sha256: string;
+  readonly length: number;
+  readonly untrustedText: string | null;
+  readonly withheld: 'SENSITIVE_CONTENT' | null;
+}
+
+interface RecordCommon {
   readonly schemaVersion: string;
   readonly analysisId: string;
   readonly batchId: string;
   readonly createdAt: string;
   readonly status: AnalysisStatus;
-  /** Independent of `status`: a COMPLETED run may still be REJECTED by validation. */
-  readonly validationStatus: ValidationStatus;
   readonly advisory: true;
   readonly inference: {
     /** `LIVE_PROVIDER` only when a real provider returned a response; a scripted test double is `DETERMINISTIC_TEST`. */
     readonly mode: 'LIVE_PROVIDER' | 'DETERMINISTIC_TEST' | 'NONE';
     readonly liveInference: boolean;
+    /** Requests handed to the provider adapter (including ones whose outcome is unknown). */
     readonly providerCalls: number;
     readonly notice: string;
   };
@@ -75,14 +128,9 @@ export interface AnalysisRecord {
     readonly truncated: boolean;
     readonly itemCount: number;
     readonly estimatedInputTokens: number;
-    readonly manifest: InputManifest;
+    /** Null when the input was blocked as sensitive: rejected content is never carried in a record. */
+    readonly manifest: InputManifest | null;
   };
-  /** The validated output, or null when the run did not produce one that passed shape validation. */
-  readonly output: AnalysisOutput | null;
-  /** Bounded raw model text kept for inspection only when the output failed shape validation. */
-  readonly rejectedOutputText: string | null;
-  readonly resolvedCitations: readonly ResolvedCitation[];
-  readonly validation: ValidationResult | null;
   readonly insufficiency: {
     readonly source: 'PRE_CHECK' | 'MODEL';
     readonly missingCategories: readonly MissingEvidenceCategory[];
@@ -93,23 +141,43 @@ export interface AnalysisRecord {
     readonly detail: string;
     readonly hits: readonly SensitiveHit[];
   } | null;
-  readonly failure: {
-    readonly category: FailureCategory;
-    readonly certainty: ProviderOutcomeCertainty | 'NOT_APPLICABLE';
-    readonly detail: string;
-    readonly httpStatus: number | null;
-  } | null;
+  readonly failure: FailureRecord | null;
   /** Limitations added by the application, whatever the model said. */
   readonly applicationLimitations: readonly string[];
-  readonly usage: {
-    readonly attempts: number;
-    readonly reported: boolean;
-    readonly inputTokens: number | null;
-    readonly outputTokens: number | null;
-    readonly reasoningTokens: number | null;
-    readonly totalTokens: number | null;
-    readonly estimatedCostUsd: number | null;
-  };
+  readonly usage: UsageTotals & { readonly attempts: number; readonly complete: boolean };
+  /** Cumulative over the whole execution; unknown cost is never reported as zero. */
+  readonly cost: CostRecord;
   readonly latencyMs: number;
   readonly syntheticDataDeclared: boolean;
 }
+
+/** VALID and VALID_WITH_WARNINGS: the only variants that expose an accepted analysis. */
+export interface AcceptedFields {
+  readonly validationStatus: 'VALID' | 'VALID_WITH_WARNINGS';
+  readonly output: AnalysisOutput;
+  readonly rejectedOutput: null;
+  readonly validation: ValidationResult;
+  readonly resolvedCitations: readonly ResolvedCitation[];
+}
+/** REJECTED: no accepted output; the untrusted material, if any, is isolated in `rejectedOutput`. */
+export interface RejectedFields {
+  readonly validationStatus: 'REJECTED';
+  readonly output: null;
+  readonly rejectedOutput: RejectedOutput;
+  readonly validation: ValidationResult;
+  readonly resolvedCitations: readonly [];
+}
+/** Nothing was validated (blocked, failed or insufficient before any model output existed). */
+export interface UnvalidatedFields {
+  readonly validationStatus: 'NOT_VALIDATED';
+  readonly output: null;
+  readonly rejectedOutput: null;
+  readonly validation: null;
+  readonly resolvedCitations: readonly [];
+}
+
+/**
+ * The versioned in-memory result of one analysis (`sdris.ai-analysis-record/2`), discriminated by `validationStatus`.
+ * It is advisory by construction and never an engineer decision.
+ */
+export type AnalysisRecord = RecordCommon & (AcceptedFields | RejectedFields | UnvalidatedFields);

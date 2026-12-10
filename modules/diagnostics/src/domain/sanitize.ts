@@ -23,3 +23,16 @@ export function sanitizeText(input: string, maxChars: number): Sanitized {
   if (last >= 0xd800 && last <= 0xdbff) end -= 1; // do not split a surrogate pair
   return { text: `${cleaned.slice(0, end)}…`, cut: true };
 }
+
+// Zero-width, bidirectional-override and control characters other than ordinary whitespace.
+const INVISIBLE = new RegExp(
+  // eslint-disable-next-line no-control-regex
+  '[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]',
+  'g',
+);
+
+/** Removes invisible characters without inserting a space (so a token they were hidden inside becomes visible again). */
+export const stripInvisible = (input: string): string => input.replace(INVISIBLE, '');
+
+/** Control, separator, zero-width and bidirectional characters become spaces (the same set `sanitizeText` uses). */
+export const spaceOutControl = (input: string): string => input.replace(CONTROL, ' ');

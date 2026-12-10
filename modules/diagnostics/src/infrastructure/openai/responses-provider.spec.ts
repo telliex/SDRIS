@@ -296,7 +296,7 @@ test('HTTP errors are classified: 429 (rate limit vs quota, Retry-After in secon
       body: { error: { code: 'server_error' } },
       category: 'UNAVAILABLE',
       certainty: 'UNKNOWN',
-      retryable: true,
+      retryable: false,
     },
     {
       status: 503,
@@ -304,7 +304,7 @@ test('HTTP errors are classified: 429 (rate limit vs quota, Retry-After in secon
       headers: { 'retry-after': '2' },
       category: 'UNAVAILABLE',
       certainty: 'UNKNOWN',
-      retryable: true,
+      retryable: false,
     },
   ];
   for (const c of cases) {
@@ -426,7 +426,7 @@ test('malformed successes are PROCESSED but unusable: not JSON, no output text, 
   }
 });
 
-test('timeouts and cancellation are unknown outcomes; a connection failure is a network failure', async () => {
+test('timeouts and cancellation are unknown outcomes; a refused connection is definitely not processed', async () => {
   const hang = await stub(() => undefined);
   try {
     const slow = new OpenAIResponsesProvider({
@@ -435,9 +435,9 @@ test('timeouts and cancellation are unknown outcomes; a connection failure is a 
       requestTimeoutMs: 50,
     });
     const timeout = await failure(slow.analyze(REQUEST, new AbortController().signal));
-    assert.equal(timeout.category, 'TIMEOUT');
+    assert.equal(timeout.category, 'ATTEMPT_TIMEOUT');
     assert.equal(timeout.certainty, 'UNKNOWN');
-    assert.equal(timeout.retryable, true);
+    assert.equal(timeout.retryable, false);
     const controller = new AbortController();
     const pending = new OpenAIResponsesProvider({ apiKey: KEY, baseUrl: hang.url }).analyze(
       REQUEST,
@@ -445,7 +445,8 @@ test('timeouts and cancellation are unknown outcomes; a connection failure is a 
     );
     setTimeout(() => controller.abort(), 30);
     const aborted = await failure(pending);
-    assert.equal(aborted.category, 'ABORTED');
+    assert.equal(aborted.category, 'CALLER_CANCELLED');
+    assert.equal(aborted.options.cancellationOrigin, 'CALLER');
     assert.equal(aborted.certainty, 'UNKNOWN');
   } finally {
     await hang.close();
@@ -459,8 +460,9 @@ test('timeouts and cancellation are unknown outcomes; a connection failure is a 
       new AbortController().signal,
     ),
   );
-  assert.equal(network.category, 'NETWORK');
-  assert.equal(network.certainty, 'UNKNOWN');
+  assert.equal(network.category, 'CONNECTION_FAILED');
+  assert.equal(network.certainty, 'DEFINITE_NOT_PROCESSED');
+  assert.equal(network.retryable, true);
 });
 
 test('a redirect is refused: the key is never forwarded to the redirect target', async () => {
@@ -498,7 +500,7 @@ test('end to end through the runner against the stub: usage, latency and a clear
     assert.equal(record.validationStatus, 'VALID');
     assert.equal(record.provider.modelResolved, 'some-model-2026-12-01');
     assert.equal(record.usage.inputTokens, 800);
-    assert.equal(record.usage.estimatedCostUsd, 0.0046);
+    assert.equal(record.cost.knownUsd, 0.0046);
     assert.equal(record.inference.liveInference, false);
     assert.equal(record.inference.mode, 'DETERMINISTIC_TEST');
     // The request body that crossed the wire holds the evidence payload but never the key or any database id.
@@ -508,5 +510,62 @@ test('end to end through the runner against the stub: usage, latency and a clear
     assert.ok(!JSON.stringify(record).includes(KEY));
   } finally {
     await s.close();
+  }
+});
+
+test('a call cancelled before it starts sends nothing and is definitely not processed', async () => {
+  const s = await stub((_req, res) => json(res, 200, okBody('{}')));
+  try {
+    const controller = new AbortController();
+    controller.abort();
+    const error = await failure(
+      new OpenAIResponsesProvider({ apiKey: KEY, baseUrl: s.url }).analyze(
+        REQUEST,
+        controller.signal,
+      ),
+    );
+    assert.equal(error.category, 'CALLER_CANCELLED');
+    assert.equal(error.certainty, 'DEFINITE_NOT_PROCESSED');
+    assert.equal(s.seen.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an endless response is cut at the size limit while streaming, not buffered whole', async () => {
+  let written = 0;
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      let open = true;
+      res.on('close', () => (open = false));
+      const pump = () => {
+        while (open && written < 50_000_000) {
+          const chunk = 'x'.repeat(64 * 1024);
+          written += chunk.length;
+          if (!res.write(chunk)) {
+            res.once('drain', pump);
+            return;
+          }
+        }
+      };
+      pump();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`;
+  try {
+    const error = await failure(
+      new OpenAIResponsesProvider({ apiKey: KEY, baseUrl: url, maxResponseBytes: 200_000 }).analyze(
+        REQUEST,
+        new AbortController().signal,
+      ),
+    );
+    assert.equal(error.category, 'MALFORMED_RESPONSE');
+    assert.equal(error.certainty, 'PROCESSED');
+    assert.ok(written < 20_000_000, `the adapter kept reading (${written} bytes written)`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

@@ -1,0 +1,169 @@
+import type { EvidenceSnapshot } from './evidence-snapshot';
+
+export interface SnapshotIssue {
+  /** A JSON-path-like location (`$.logs[0].findings[2].lineStart`). Never contains a value from the snapshot. */
+  readonly path: string;
+  readonly code: string;
+}
+
+/** Thrown for a caller-supplied snapshot that does not match the contract. Carries paths and codes only, never content. */
+export class SnapshotValidationError extends Error {
+  constructor(readonly issues: readonly SnapshotIssue[]) {
+    super(
+      `The evidence snapshot is invalid (${issues.length} issue${issues.length === 1 ? '' : 's'}).`,
+    );
+    this.name = 'SnapshotValidationError';
+  }
+}
+
+export const SNAPSHOT_LIMITS = {
+  maxLogs: 500,
+  maxRecordsPerLog: 20_000,
+  maxTotalRecords: 50_000,
+  maxExcerptChars: 4_000,
+  maxShortChars: 500,
+  maxLimitations: 20,
+  maxIssues: 50,
+} as const;
+
+const SEVERITIES = ['CRITICAL', 'MAJOR', 'MINOR', 'INFO'];
+const CONFIDENCES = ['HIGH', 'MEDIUM', 'LOW'];
+const IDENTITY = ['UNKNOWN', 'DECLARED_UNVERIFIED'];
+const METHODS = ['ZIP_UPLOAD', 'MULTI_FILE', 'RAW_TEXT'];
+const STAGES = ['IST', 'SAT', 'UNKNOWN'];
+const RESULTS = ['PASS', 'FAIL'];
+const SCOPES = ['TEST', 'OVERALL'];
+const LOG_STATUS = ['ANALYZED', 'UNSUPPORTED'];
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Validates a caller-supplied snapshot at runtime and returns it typed. Collects up to 50 issues, then throws one typed error. */
+export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
+  const issues: SnapshotIssue[] = [];
+  const bad = (path: string, code: string) => {
+    if (issues.length < SNAPSHOT_LIMITS.maxIssues) issues.push({ path, code });
+  };
+  const str = (v: unknown, path: string, max: number, allowEmpty = false): boolean => {
+    if (typeof v !== 'string') return (bad(path, 'NOT_A_STRING'), false);
+    if (!allowEmpty && v.trim() === '') return (bad(path, 'EMPTY_STRING'), false);
+    if (v.length > max) return (bad(path, 'STRING_TOO_LONG'), false);
+    return true;
+  };
+  const nullableStr = (v: unknown, path: string) => {
+    if (v !== null) str(v, path, SNAPSHOT_LIMITS.maxShortChars, true);
+  };
+  const int = (v: unknown, path: string, min: number): v is number => {
+    if (typeof v !== 'number' || !Number.isInteger(v)) return (bad(path, 'NOT_AN_INTEGER'), false);
+    if (v < min) return (bad(path, 'OUT_OF_RANGE'), false);
+    return true;
+  };
+  const oneOf = (v: unknown, path: string, allowed: readonly string[]) => {
+    if (typeof v !== 'string' || !allowed.includes(v)) bad(path, 'NOT_AN_ALLOWED_VALUE');
+  };
+  const arr = (v: unknown, path: string, max: number): unknown[] => {
+    if (!Array.isArray(v)) return (bad(path, 'NOT_AN_ARRAY'), []);
+    if (v.length > max) {
+      bad(path, 'TOO_MANY_ITEMS');
+      return [];
+    }
+    return v;
+  };
+  const lines = (o: Record<string, unknown>, path: string, minStart: number) => {
+    const startOk = int(o.lineStart, `${path}.lineStart`, minStart);
+    const endOk = int(o.lineEnd, `${path}.lineEnd`, minStart);
+    if (startOk && endOk && (o.lineEnd as number) < (o.lineStart as number))
+      bad(`${path}.lineEnd`, 'RANGE_INVERTED');
+  };
+  const unique = (seen: Set<string>, id: unknown, path: string, code: string) => {
+    if (typeof id !== 'string') return;
+    if (seen.has(id)) bad(path, code);
+    seen.add(id);
+  };
+
+  if (!isRecord(value)) {
+    throw new SnapshotValidationError([{ path: '$', code: 'NOT_AN_OBJECT' }]);
+  }
+  str(value.batchId, '$.batchId', 128);
+  oneOf(value.identityStatus, '$.identityStatus', IDENTITY);
+  oneOf(value.importMethod, '$.importMethod', METHODS);
+  nullableStr(value.serialNumberDeclared, '$.serialNumberDeclared');
+  nullableStr(value.partNumberDeclared, '$.partNumberDeclared');
+  int(value.rejectedEntryCount, '$.rejectedEntryCount', 0);
+
+  const logIds = new Set<string>();
+  const findingIds = new Set<string>();
+  const referenceIds = new Set<string>();
+  const resultIds = new Set<string>();
+  let total = 0;
+  arr(value.logs, '$.logs', SNAPSHOT_LIMITS.maxLogs).forEach((raw, i) => {
+    const p = `$.logs[${i}]`;
+    if (!isRecord(raw)) return bad(p, 'NOT_AN_OBJECT');
+    str(raw.id, `${p}.id`, 128);
+    unique(logIds, raw.id, `${p}.id`, 'DUPLICATE_ID');
+    str(raw.name, `${p}.name`, SNAPSHOT_LIMITS.maxShortChars);
+    if (typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(raw.sha256))
+      bad(`${p}.sha256`, 'NOT_A_SHA256');
+    str(raw.parserRevision, `${p}.parserRevision`, 128);
+    oneOf(raw.status, `${p}.status`, LOG_STATUS);
+    const lc = int(raw.lineCount, `${p}.lineCount`, 0);
+    const rc = int(raw.recognizedLineCount, `${p}.recognizedLineCount`, 0);
+    if (lc && rc && (raw.recognizedLineCount as number) > (raw.lineCount as number))
+      bad(`${p}.recognizedLineCount`, 'EXCEEDS_LINE_COUNT');
+    nullableStr(raw.duplicateOfLogId, `${p}.duplicateOfLogId`);
+
+    const findings = arr(raw.findings, `${p}.findings`, SNAPSHOT_LIMITS.maxRecordsPerLog);
+    const results = arr(raw.testResults, `${p}.testResults`, SNAPSHOT_LIMITS.maxRecordsPerLog);
+    const unparsed = arr(raw.unparsed, `${p}.unparsed`, SNAPSHOT_LIMITS.maxRecordsPerLog);
+    total += findings.length + results.length + unparsed.length;
+    if (total > SNAPSHOT_LIMITS.maxTotalRecords) bad('$', 'TOO_MANY_RECORDS');
+
+    findings.forEach((f, j) => {
+      const q = `${p}.findings[${j}]`;
+      if (!isRecord(f)) return bad(q, 'NOT_AN_OBJECT');
+      str(f.id, `${q}.id`, 128);
+      unique(findingIds, f.id, `${q}.id`, 'DUPLICATE_ID');
+      str(f.evidenceReferenceId, `${q}.evidenceReferenceId`, 128);
+      unique(
+        referenceIds,
+        f.evidenceReferenceId,
+        `${q}.evidenceReferenceId`,
+        'DUPLICATE_EVIDENCE_REFERENCE',
+      );
+      for (const field of ['ruleId', 'origin', 'category', 'subcategory'] as const)
+        str(f[field], `${q}.${field}`, SNAPSHOT_LIMITS.maxShortChars);
+      oneOf(f.severity, `${q}.severity`, SEVERITIES);
+      oneOf(f.confidence, `${q}.confidence`, CONFIDENCES);
+      str(f.description, `${q}.description`, SNAPSHOT_LIMITS.maxExcerptChars);
+      nullableStr(f.location, `${q}.location`);
+      int(f.occurrenceCount, `${q}.occurrenceCount`, 0);
+      arr(f.limitations, `${q}.limitations`, SNAPSHOT_LIMITS.maxLimitations).forEach((l, k) =>
+        str(l, `${q}.limitations[${k}]`, SNAPSHOT_LIMITS.maxExcerptChars),
+      );
+      lines(f, q, 1);
+      str(f.excerpt, `${q}.excerpt`, SNAPSHOT_LIMITS.maxExcerptChars, true);
+    });
+    results.forEach((r, j) => {
+      const q = `${p}.testResults[${j}]`;
+      if (!isRecord(r)) return bad(q, 'NOT_AN_OBJECT');
+      str(r.id, `${q}.id`, 128);
+      unique(resultIds, r.id, `${q}.id`, 'DUPLICATE_ID');
+      oneOf(r.stage, `${q}.stage`, STAGES);
+      str(r.testName, `${q}.testName`, SNAPSHOT_LIMITS.maxShortChars);
+      oneOf(r.result, `${q}.result`, RESULTS);
+      oneOf(r.scope, `${q}.scope`, SCOPES);
+      lines(r, q, 1);
+      str(r.excerpt, `${q}.excerpt`, SNAPSHOT_LIMITS.maxExcerptChars, true);
+    });
+    unparsed.forEach((u, j) => {
+      const q = `${p}.unparsed[${j}]`;
+      if (!isRecord(u)) return bad(q, 'NOT_AN_OBJECT');
+      str(u.reason, `${q}.reason`, SNAPSHOT_LIMITS.maxShortChars);
+      lines(u, q, 0);
+      str(u.excerpt, `${q}.excerpt`, SNAPSHOT_LIMITS.maxExcerptChars, true);
+    });
+  });
+
+  if (issues.length > 0) throw new SnapshotValidationError(issues);
+  return value as unknown as EvidenceSnapshot;
+}

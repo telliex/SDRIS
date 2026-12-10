@@ -20,6 +20,7 @@ export {
 export type {
   InputManifest,
   ManifestItem,
+  EvidenceClass,
   ManifestItemKind,
   MissingEvidenceCategory,
   SufficiencyAssessment,
@@ -35,12 +36,19 @@ export type {
   ValidationIssue,
 } from '../domain/output';
 export { PROMPT_INSTRUCTIONS, buildPrompt } from '../domain/prompt';
+export { FAILURE_CATEGORIES } from '../domain/result';
 export type {
+  AcceptedFields,
   AnalysisRecord,
   AnalysisStatus,
   BlockReason,
   FailureCategory,
+  FailureRecord,
+  RejectedFields,
+  RejectedOutput,
   ResolvedCitation,
+  RetryStoppedBy,
+  UnvalidatedFields,
 } from '../domain/result';
 export {
   MANIFEST_REVISION,
@@ -54,8 +62,13 @@ export type { ScreeningResult, SensitiveCategory, SensitiveHit } from '../domain
 export { validateModelText, validateOutput } from '../domain/validation';
 export type { ValidationResult, ValidationStatus } from '../domain/validation';
 export { ProviderError } from '../application/provider-port';
+export { CostLedger, costOf } from '../domain/cost';
+export type { CostRecord, UsageTotals } from '../domain/cost';
+export { SnapshotValidationError, validateEvidenceSnapshot } from '../domain/snapshot-validation';
+export type { SnapshotIssue } from '../domain/snapshot-validation';
 export type {
   AIAnalysisProvider,
+  CancellationOrigin,
   ProviderFailureCategory,
   ProviderKind,
   ProviderOutcomeCertainty,
@@ -68,5 +81,6 @@ export type {
   AnalysisPricing,
   AnalysisRunner,
   AnalysisRunnerConfig,
+  ExecutionIntent,
   RunRequest,
 } from '../application/run-analysis';

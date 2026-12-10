@@ -33,30 +33,47 @@ const flatten = (item: ManifestItem): string[] => {
   return parts;
 };
 
-// ---- numbers -------------------------------------------------------------------------------------------------------
+// ---- numbers and units --------------------------------------------------------------------------------------------------
 
-interface NumberToken {
+interface Measurement {
   readonly value: string;
+  /** Normalised notation only (whitespace removed, `Bps` read as `B/s`): never a conversion. Empty when no unit is attached. */
+  readonly unit: string;
   readonly measurementLike: boolean;
 }
 
 const HEX = /\b0x[0-9a-f]+\b/gi;
-const NUMBER = /(?<![A-Za-z0-9_.])(\d+(?:[.,:]\d+)*)([A-Za-z%°µ]{0,6})/g;
+const MULTI_UNIT =
+  '°\\s?[CFK]|[KMGTP]i?B\\/s|[KMGTP]i?Bps|[KMGTP]i?B|[KMGT]b\\/s|[KMGT]bps|[KMGT]bit\\/s|[KMGT]b|[kMG]?Hz|mV|kV|mW|kW|mA|ms|µs|us|ns|secs?|RPM|rpm|IOPS|iops|MT\\/s|GT\\/s';
+const MEASUREMENT = new RegExp(
+  `(?<![A-Za-z0-9_.])(\\d+(?:[.,:]\\d+)*)(?:\\s?(${MULTI_UNIT})(?![A-Za-z0-9])|([CFKVWAs])(?![A-Za-z0-9])|\\s(s)(?![A-Za-z0-9])|(%))?`,
+  'g',
+);
 
-function numberTokens(text: string): NumberToken[] {
-  const tokens: NumberToken[] = [];
+const normalizeUnit = (raw: string): string => {
+  const u = raw.replace(/\s+/g, '');
+  if (u === 'us') return 'µs';
+  if (u === 'sec' || u === 'secs') return 's';
+  return u
+    .replace(/ps$/, '/s')
+    .replace(/bit\/s$/, 'b/s')
+    .replace(/^(°)([CFK])$/, '°$2');
+};
+
+function measurements(text: string): Measurement[] {
+  const found: Measurement[] = [];
   for (const hex of text.match(HEX) ?? [])
-    tokens.push({ value: hex.toLowerCase(), measurementLike: true });
-  const rest = text.replace(HEX, ' ');
-  for (const m of rest.matchAll(NUMBER)) {
+    found.push({ value: hex.toLowerCase(), unit: '', measurementLike: true });
+  for (const m of text.replace(HEX, ' ').matchAll(MEASUREMENT)) {
     const value = m[1] as string;
-    const unit = m[2] ?? '';
-    tokens.push({
+    const unit = normalizeUnit(m[2] ?? m[3] ?? m[4] ?? m[5] ?? '');
+    found.push({
       value,
+      unit,
       measurementLike: unit !== '' || /[.:]/.test(value) || value.replace(/\D/g, '').length >= 3,
     });
   }
-  return tokens;
+  return found;
 }
 
 const numberForms = (value: string): string[] => [value, value.replace(/,/g, '')];
@@ -85,6 +102,11 @@ function identityTokens(text: string): string[] {
   }
   return found;
 }
+
+const DIAGNOSTIC_VOCABULARY =
+  /\b(?:errors?|fail(?:s|ed|ure|ures|ing)?|ecc|dimm|nvme|memory|cpu|disk|ssd|drive|temperature|thermal|faults?|faulty|timeouts?|crash(?:es|ed)?|panic|corrected|correctable|uncorrectable|reboot(?:s|ed)?|power|psu|fan|pcie|nic|kernel|hardware|defect(?:s|ive)?)\b/i;
+const METADATA_VOCABULARY =
+  /\b(?:batch|identity|serial|part number|declared|unverified|import(?:ed)?|method|logs?|rejected|parser|metadata|unknown)\b/i;
 
 // ---- wording -------------------------------------------------------------------------------------------------------
 
@@ -257,6 +279,44 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
     checkKeys(h.contradictingKeys, `$.hypotheses[${i}].contradictingKeys`, false);
   });
 
+  // V03 (continued): batch metadata cannot, by itself, support a diagnosis ------------------------------------------------
+  const known = (keys: readonly string[]) => keys.filter((k) => byKey.has(k));
+  const hasSource = (keys: readonly string[]) =>
+    known(keys).some((k) => byKey.get(k)?.evidenceClass === 'SOURCE_OBSERVATION');
+  output.hypotheses.forEach((h, i) => {
+    if (known(h.supportingKeys).length > 0 && !hasSource(h.supportingKeys))
+      add(
+        'V03',
+        'ERROR',
+        'STRUCTURAL',
+        'HYPOTHESIS_WITHOUT_SOURCE_EVIDENCE',
+        `$.hypotheses[${i}].supportingKeys`,
+        'A diagnostic hypothesis must be supported by at least one source observation, not by batch metadata alone.',
+      );
+  });
+  output.observations.forEach((o, i) => {
+    if (known(o.evidenceKeys).length === 0 || hasSource(o.evidenceKeys)) return;
+    const path = `$.observations[${i}].evidenceKeys`;
+    if (DIAGNOSTIC_VOCABULARY.test(o.text))
+      add(
+        'V03',
+        'ERROR',
+        'STRUCTURAL',
+        'CONTEXT_ONLY_CITATION_FOR_DIAGNOSTIC_CLAIM',
+        path,
+        'A claim about hardware or log events cannot be supported by batch metadata alone.',
+      );
+    else if (!METADATA_VOCABULARY.test(o.text))
+      add(
+        'V03',
+        'WARNING',
+        'QUALITY',
+        'CONTEXT_ONLY_CITATION_UNCLEAR',
+        path,
+        'The claim cites only batch metadata but does not read as a statement about the batch.',
+      );
+  });
+
   // V07 outcome consistency ------------------------------------------------------------------------------------------
   if (output.outcome === 'INSUFFICIENT_EVIDENCE' && output.hypotheses.length > 0)
     add(
@@ -290,23 +350,29 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
     }),
   );
 
-  // V04 numbers ------------------------------------------------------------------------------------------------------
+  // V04 numbers and units --------------------------------------------------------------------------------------------
   const corpusStrings = manifest.items.flatMap(flatten);
-  const corpusNumbers = new Set<string>();
-  for (const s of corpusStrings)
-    for (const t of numberTokens(s)) numberForms(t.value).forEach((v) => corpusNumbers.add(v));
-  const citedNumbers = (keys: readonly string[]): Set<string> => {
+  const corpus = new Map<string, Set<string>>();
+  for (const text of corpusStrings)
+    for (const m of measurements(text))
+      for (const form of numberForms(m.value))
+        corpus.set(form, (corpus.get(form) ?? new Set()).add(m.unit));
+  const citedValues = (keys: readonly string[]): Set<string> => {
     const set = new Set<string>();
-    for (const key of keys)
-      for (const s of byKey.get(key) === undefined ? [] : flatten(byKey.get(key) as ManifestItem))
-        for (const t of numberTokens(s)) numberForms(t.value).forEach((v) => set.add(v));
+    for (const key of keys) {
+      const item = byKey.get(key);
+      if (item === undefined) continue;
+      for (const text of flatten(item))
+        for (const m of measurements(text)) numberForms(m.value).forEach((v) => set.add(v));
+    }
     return set;
   };
   for (const field of fields) {
-    const cited = field.keys.length > 0 ? citedNumbers(field.keys) : null;
-    for (const token of numberTokens(field.text)) {
+    const cited = field.keys.length > 0 ? citedValues(field.keys) : null;
+    for (const token of measurements(field.text)) {
       const forms = numberForms(token.value);
-      if (!forms.some((f) => corpusNumbers.has(f))) {
+      const known = forms.find((f) => corpus.has(f));
+      if (known === undefined) {
         add(
           'V04',
           token.measurementLike ? 'ERROR' : 'WARNING',
@@ -315,7 +381,20 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
           field.path,
           `The value "${token.value}" does not occur in the supplied evidence.`,
         );
-      } else if (cited !== null && !forms.some((f) => cited.has(f))) {
+        continue;
+      }
+      if (token.unit !== '' && !forms.some((f) => corpus.get(f)?.has(token.unit) === true)) {
+        add(
+          'V04',
+          'ERROR',
+          'GROUNDING',
+          'UNIT_NOT_SUPPORTED_BY_EVIDENCE',
+          field.path,
+          `The value "${token.value}" occurs in the evidence, but not with the unit "${token.unit}"; units are never inferred or converted.`,
+        );
+        continue;
+      }
+      if (cited !== null && !forms.some((f) => cited.has(f)))
         add(
           'V04',
           'WARNING',
@@ -324,7 +403,6 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
           field.path,
           `The value "${token.value}" occurs in the evidence but not in the items this claim cites.`,
         );
-      }
     }
   }
 

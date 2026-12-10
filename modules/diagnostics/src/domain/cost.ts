@@ -1,0 +1,139 @@
+import type { ProviderUsage } from './provider-types';
+
+export interface AnalysisPricing {
+  readonly inputUsdPerMTok: number;
+  readonly outputUsdPerMTok: number;
+  /** A label for this price pair, recorded with the result (prices are configuration, never built in). */
+  readonly label: string;
+}
+
+const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
+
+export const costOf = (
+  inputTokens: number,
+  outputTokens: number,
+  pricing: AnalysisPricing,
+): number =>
+  round6(
+    (inputTokens * pricing.inputUsdPerMTok + outputTokens * pricing.outputUsdPerMTok) / 1_000_000,
+  );
+
+export interface CostRecord {
+  /** Cost of the usage the provider reported; `null` when none is known and the execution is incomplete. Unknown is never zero. */
+  readonly knownUsd: number | null;
+  /** False when some request may have been processed without a usable usage report. */
+  readonly complete: boolean;
+  /** Worst-case additional charge from requests whose cost is unknown or only partly known. */
+  readonly unknownExposureUsd: number;
+  /** Known cost plus unknown exposure: the most this execution can have cost. */
+  readonly maxPossibleUsd: number;
+  readonly budgetUsd: number;
+  readonly pricingLabel: string;
+}
+
+export interface UsageTotals {
+  readonly reportedResponses: number;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly reasoningTokens: number | null;
+  readonly totalTokens: number | null;
+}
+
+/**
+ * Cumulative accounting over one whole execution. A response with usage adds known cost; a response with partial usage adds
+ * the known part and counts the rest as exposure; a request that may have been processed without a usage report counts a
+ * full worst-case attempt as exposure. A request that was definitely not processed costs nothing.
+ */
+export class CostLedger {
+  #known = 0;
+  #anyKnown = false;
+  #exposure = 0;
+  #complete = true;
+  #reported = 0;
+  #sums: {
+    input: number | null;
+    output: number | null;
+    reasoning: number | null;
+    total: number | null;
+  } = {
+    input: null,
+    output: null,
+    reasoning: null,
+    total: null,
+  };
+
+  constructor(
+    private readonly pricing: AnalysisPricing,
+    private readonly budgetUsd: number,
+    private readonly estimatedInputTokens: number,
+    private readonly maxOutputTokens: number,
+  ) {}
+
+  /** Worst case of one further attempt: the estimated input and the full output allowance. */
+  get perAttemptWorstUsd(): number {
+    return costOf(this.estimatedInputTokens, this.maxOutputTokens, this.pricing);
+  }
+
+  recordResponse(usage: ProviderUsage): void {
+    const { inputTokens, outputTokens } = usage;
+    const add = (key: 'input' | 'output' | 'reasoning' | 'total', value: number | null) => {
+      if (value !== null) this.#sums[key] = (this.#sums[key] ?? 0) + value;
+    };
+    add('input', inputTokens);
+    add('output', outputTokens);
+    add('reasoning', usage.reasoningTokens);
+    add('total', usage.totalTokens);
+    if (inputTokens === null && outputTokens === null) {
+      this.recordUnknownAttempt();
+      return;
+    }
+    this.#reported += 1;
+    this.#anyKnown = true;
+    if (inputTokens !== null)
+      this.#known += (inputTokens * this.pricing.inputUsdPerMTok) / 1_000_000;
+    else {
+      this.#exposure += costOf(this.estimatedInputTokens, 0, this.pricing);
+      this.#complete = false;
+    }
+    if (outputTokens !== null)
+      this.#known += (outputTokens * this.pricing.outputUsdPerMTok) / 1_000_000;
+    else {
+      this.#exposure += costOf(0, this.maxOutputTokens, this.pricing);
+      this.#complete = false;
+    }
+  }
+
+  /** A request that may have been processed (and billed) without a usable usage report. */
+  recordUnknownAttempt(): void {
+    this.#exposure += this.perAttemptWorstUsd;
+    this.#complete = false;
+  }
+
+  /** Whether one more attempt fits in the budget on top of everything already known or possibly owed. */
+  canAffordAnotherAttempt(): boolean {
+    return round6(this.#known + this.#exposure + this.perAttemptWorstUsd) <= this.budgetUsd;
+  }
+
+  cost(): CostRecord {
+    const known = round6(this.#known);
+    const exposure = round6(this.#exposure);
+    return {
+      knownUsd: this.#anyKnown ? known : this.#complete ? 0 : null,
+      complete: this.#complete,
+      unknownExposureUsd: exposure,
+      maxPossibleUsd: round6((this.#anyKnown ? this.#known : 0) + this.#exposure),
+      budgetUsd: this.budgetUsd,
+      pricingLabel: this.pricing.label,
+    };
+  }
+
+  usage(): UsageTotals {
+    return {
+      reportedResponses: this.#reported,
+      inputTokens: this.#sums.input,
+      outputTokens: this.#sums.output,
+      reasoningTokens: this.#sums.reasoning,
+      totalTokens: this.#sums.total,
+    };
+  }
+}

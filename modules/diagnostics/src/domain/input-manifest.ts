@@ -3,14 +3,19 @@ import type { EvidenceSnapshot } from './evidence-snapshot';
 import { DEFAULT_ANALYSIS_LIMITS, type AnalysisLimits } from './limits';
 import { MANIFEST_REVISION } from './revisions';
 import { sanitizeText } from './sanitize';
+import { screenSensitiveContent, type ScreeningResult } from './screening';
 
 export type ManifestItemKind = 'BATCH_CONTEXT' | 'FINDING' | 'TEST_RESULT' | 'UNPARSED_SECTION';
+
+/** Batch metadata describes the import; a source observation is something a log or test summary actually says. */
+export type EvidenceClass = 'BATCH_METADATA' | 'SOURCE_OBSERVATION';
 export type AttributeValue = string | number | boolean | null | readonly string[];
 
 export interface ManifestItem {
   /** Opaque citation key `E1…En`, issued per run. The model cites keys, never database ids. */
   readonly key: string;
   readonly kind: ManifestItemKind;
+  readonly evidenceClass: EvidenceClass;
   /** Internal references (never sent to the model) that let a result be traced back to the exact evidence. */
   readonly refs: Readonly<Record<string, string | number | null>>;
   readonly source: string;
@@ -41,6 +46,8 @@ export const fingerprintSnapshot = (snapshot: EvidenceSnapshot): string =>
 interface Candidate {
   readonly priority: number;
   readonly order: number;
+  /** The original, unsanitised and untruncated strings of this item, screened before anything is cut or serialised. */
+  readonly raw: readonly string[];
   readonly kind: Exclude<ManifestItemKind, 'BATCH_CONTEXT'>;
   readonly build: (key: string) => ManifestItem;
 }
@@ -56,6 +63,19 @@ export function buildInputManifest(
   snapshot: EvidenceSnapshot,
   limits: AnalysisLimits = DEFAULT_ANALYSIS_LIMITS,
 ): InputManifest {
+  return prepareInput(snapshot, limits).manifest;
+}
+
+export interface PreparedInput {
+  readonly manifest: InputManifest;
+  /** Screening of the ORIGINAL strings of the selected items, done before sanitising, truncating or serialising. */
+  readonly screening: ScreeningResult;
+}
+
+export function prepareInput(
+  snapshot: EvidenceSnapshot,
+  limits: AnalysisLimits = DEFAULT_ANALYSIS_LIMITS,
+): PreparedInput {
   const clean = (value: string, max: number) => sanitizeText(value, max);
   const attr = (value: string) => clean(value, limits.maxAttributeChars).text;
   const candidates: Candidate[] = [];
@@ -68,10 +88,22 @@ export function buildInputManifest(
       candidates.push({
         priority: SEVERITY_PRIORITY[finding.severity],
         order: order++,
+        raw: [
+          log.name,
+          finding.excerpt,
+          finding.description,
+          finding.ruleId,
+          finding.origin,
+          finding.category,
+          finding.subcategory,
+          ...(finding.location === null ? [] : [finding.location]),
+          ...finding.limitations.slice(0, 5),
+        ],
         kind: 'FINDING',
         build: (key) => ({
           key,
           kind: 'FINDING',
+          evidenceClass: 'SOURCE_OBSERVATION',
           refs: {
             findingId: finding.id,
             evidenceReferenceId: finding.evidenceReferenceId,
@@ -102,10 +134,12 @@ export function buildInputManifest(
       candidates.push({
         priority: result.result === 'FAIL' ? 2 : 6,
         order: order++,
+        raw: [log.name, result.excerpt, result.testName],
         kind: 'TEST_RESULT',
         build: (key) => ({
           key,
           kind: 'TEST_RESULT',
+          evidenceClass: 'SOURCE_OBSERVATION',
           refs: { testResultId: result.id, logId: log.id, contentSha256: log.sha256 },
           source,
           lines: [result.lineStart, result.lineEnd],
@@ -125,10 +159,12 @@ export function buildInputManifest(
       candidates.push({
         priority: 5,
         order: order++,
+        raw: [log.name, section.excerpt, section.reason],
         kind: 'UNPARSED_SECTION',
         build: (key) => ({
           key,
           kind: 'UNPARSED_SECTION',
+          evidenceClass: 'SOURCE_OBSERVATION',
           refs: { logId: log.id, contentSha256: log.sha256, lineStart: section.lineStart },
           source,
           lines: [section.lineStart, section.lineEnd],
@@ -151,13 +187,22 @@ export function buildInputManifest(
   };
 
   const parserRevisions = [...new Set(snapshot.logs.map((l) => l.parserRevision))].sort();
+  const unsupported = snapshot.logs.filter((l) => l.status === 'UNSUPPORTED').length;
+  const duplicates = snapshot.logs.filter((l) => l.duplicateOfLogId !== null).length;
+  const coverage = snapshot.logs.slice(0, 20).map((l) => {
+    const name = clean(l.name, 80).text;
+    return `${name}: ${l.recognizedLineCount} of ${l.lineCount} lines recognised${l.duplicateOfLogId === null ? '' : '; duplicate of an earlier log'}${l.status === 'UNSUPPORTED' ? '; unsupported' : ''}`;
+  });
   const contextText =
     `Identity status: ${snapshot.identityStatus}. Import method: ${snapshot.importMethod}. ` +
-    `Logs: ${snapshot.logs.length}. Unsupported logs: ${snapshot.logs.filter((l) => l.status === 'UNSUPPORTED').length}. ` +
-    `Rejected entries: ${snapshot.rejectedEntryCount}.`;
+    `Logs: ${snapshot.logs.length} (${unsupported} unsupported, ${duplicates} duplicate). Rejected entries: ${snapshot.rejectedEntryCount}. ` +
+    `Declared serial number: ${snapshot.serialNumberDeclared === null ? 'no' : 'yes, value withheld'}. ` +
+    `Declared part number: ${snapshot.partNumberDeclared === null ? 'no' : 'yes, value withheld'}. ` +
+    'Only bounded excerpts of each log are provided; most log lines are not shown.';
   const context: ManifestItem = {
     key: 'E1',
     kind: 'BATCH_CONTEXT',
+    evidenceClass: 'BATCH_METADATA',
     refs: { batchId: snapshot.batchId },
     source: 'batch',
     lines: null,
@@ -165,13 +210,10 @@ export function buildInputManifest(
     textCut: false,
     attributes: {
       identityStatus: snapshot.identityStatus,
-      serialNumberDeclared:
-        snapshot.serialNumberDeclared === null
-          ? null
-          : clean(snapshot.serialNumberDeclared, 64).text,
-      partNumberDeclared:
-        snapshot.partNumberDeclared === null ? null : clean(snapshot.partNumberDeclared, 64).text,
+      serialNumberDeclared: snapshot.serialNumberDeclared !== null,
+      partNumberDeclared: snapshot.partNumberDeclared !== null,
       parserRevisions,
+      logCoverage: coverage,
     },
   };
   const items = [context, ...selected.map((c, index) => c.build(`E${index + 2}`))];
@@ -188,7 +230,11 @@ export function buildInputManifest(
     omitted,
     items,
   };
-  return { ...body, fingerprint: sha256Hex(canonicalJson(body)) };
+  const manifest: InputManifest = { ...body, fingerprint: sha256Hex(canonicalJson(body)) };
+  const raw = [...selected.flatMap((c) => c.raw), ...snapshot.logs.slice(0, 20).map((l) => l.name)];
+  // The strings are also screened as one stream, so a credential split across two items (a key at the end of one excerpt, its value at
+  // the start of the next) is seen whole.
+  return { manifest, screening: screenSensitiveContent([...raw, raw.join('\n')]) };
 }
 
 export type MissingEvidenceCategory = 'DETERMINISTIC_FINDINGS' | 'TEST_RESULTS' | 'LOG_EXCERPTS';
