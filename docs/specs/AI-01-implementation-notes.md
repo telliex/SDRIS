@@ -1,7 +1,7 @@
 # AI-01 — Implementation Notes (Provider and Grounding Core)
 
 - **Status:** record of what AI-01 implemented under the Engineering Owner's AI-00 decision and AI-01 authorization. ADR-028 is still PROPOSED; this file changes no policy and does not amend ADR-028 or the AI-00 specification.
-- **Update:** parts of this note are superseded by AI-01R (`docs/reviews/AI-01R-remediation-report.md`) and AI-01R-F1 (`docs/reviews/AI-01R-F1-remediation-report.md`: output schema `/2`, record `/3`, action catalog, provenance): the retry policy, the record contract (`/2`), cost accounting, screening and rejected-output handling changed. This file is kept as the record of the original AI-01 slice.
+- **Update:** parts of this note are superseded by AI-01R (`docs/reviews/AI-01R-remediation-report.md`) and AI-01R-F1 (`docs/reviews/AI-01R-F1-remediation-report.md`: output schema `/2`, record `/3`, action catalog, provenance): the retry policy, the record contract (`/2`), cost accounting, screening and rejected-output handling changed. Further superseded by AI-01R-F2 (`docs/reviews/AI-01R-F2-remediation-report.md`: record `/4`, manifest `/3`, prompt `/4`, validation `/4`). This file is kept as the record of the original AI-01 slice.
 - **Scope:** `modules/diagnostics` only. No database access, migration, API route, Web UI, dependency-matrix change, cloud code or live provider call.
 
 ## Where AI-01 follows the Owner's decisions instead of the AI-00 text
