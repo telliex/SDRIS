@@ -113,7 +113,7 @@ test('golden 1: DIMM ECC failure is analysed with grounded citations and a label
   assert.equal(record.advisory, true);
   assert.equal(record.inference.mode, 'SIMULATED');
   assert.equal(record.inference.liveInference, false);
-  assert.match(record.inference.notice, /not evidence of live inference/);
+  assert.match(record.inference.notice, /not evidence of live AI inference/);
   assert.equal(record.provider.claimedKind, 'DETERMINISTIC_TEST');
   assert.equal(record.provenance.executionMode, 'SIMULATED');
   assert.equal(record.provider.store, false);
@@ -128,7 +128,7 @@ test('golden 1: DIMM ECC failure is analysed with grounded citations and a label
   assert.equal(record.cost.knownUsd, 0.006);
   assert.equal(record.cost.complete, true);
   assert.equal(record.syntheticDataDeclared, true);
-  assert.ok(record.applicationLimitations.some((l) => /simulated or unattested provider/i.test(l)));
+  assert.ok(record.applicationLimitations.some((l) => /simulated execution/i.test(l)));
 });
 
 test('golden 2: NVMe SAT failure is analysed from test results and a kernel timeout', async () => {
@@ -720,7 +720,7 @@ test('the record is versioned, advisory and JSON-serialisable; a one-shot helper
     model: 'm',
     pricing: PRICING,
   });
-  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/4');
+  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/5');
   assert.equal(record.revisions.prompt, 'sdris-ai-prompt/4');
   assert.equal(record.revisions.outputSchema, 'sdris.ai-analysis-output/2');
   assert.equal(record.revisions.pricing, 'test-prices/1');

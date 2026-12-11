@@ -13,7 +13,6 @@ import {
   type AnalysisRunnerConfig,
 } from '../../application/run-analysis';
 import { buildInputManifest } from '../../domain/input-manifest';
-import { attestRealTransport } from '../../domain/provenance';
 import { validateModelText } from '../../domain/validation';
 import { FakeProvider, completed } from '../../testing/fake-provider';
 import {
@@ -23,6 +22,7 @@ import {
   hypothesisOf,
   log,
   nvmeSatSnapshot,
+  secretClock,
   validOutput,
 } from '../../testing/fixtures';
 import { OPENAI_RESPONSES_URL, OpenAIResponsesProvider } from './responses-provider';
@@ -207,7 +207,9 @@ test('F-1: a rejected secret-bearing output is withheld even when other fields a
   assert.equal(record.validationStatus, 'REJECTED');
   assert.equal(record.rejectedOutput?.untrustedText, null);
   assert.ok(!JSON.stringify(record).includes('hunter2secret99'));
-  assert.match(record.rejectedOutput?.sha256 ?? '', /^[0-9a-f]{64}$/);
+  // AI-01R-F3: no digest or length of withheld material (a hash of a short secret would confirm a guess).
+  assert.equal(record.rejectedOutput?.sha256, null);
+  assert.equal(record.rejectedOutput?.length, null);
 });
 
 test('F-1: a provider error body that carries the API key never reaches a serialized record', async () => {
@@ -577,8 +579,9 @@ test('F-6/F-17: a loopback endpoint is simulated; only an unmodified production 
     dimmEccSnapshot(),
     { ...declared, signal: controller.signal },
   );
-  assert.equal(r.provenance.executionMode, 'REAL_ATTESTED_TRANSPORT');
-  assert.equal(r.provenance.transportAttested, true);
+  // AI-01R-F3: no transport identity is trusted, not even the unmodified production adapter.
+  assert.equal(r.provenance.executionMode, 'SIMULATED');
+  assert.equal(r.provenance.transportAttested, false);
   assert.equal(
     r.inference.liveInference,
     false,
@@ -587,20 +590,16 @@ test('F-6/F-17: a loopback endpoint is simulated; only an unmodified production 
   assert.equal(r.inference.mode, 'NONE');
 });
 
-test('F-6: live inference needs an attested transport AND a received response', async () => {
+test('F-6 (AI-01R-F3): a response is never reported as live inference, whatever the provider is', async () => {
   const provider = new FakeProvider([completed(validOutput())]);
-  attestRealTransport(provider, {
-    prototype: Object.getPrototypeOf(provider),
-    analyze: provider.analyze,
-  });
   const r = await createAnalysisRunner({ provider, model: 'm', pricing: PRICING }).run(
     dimmEccSnapshot(),
     declared,
   );
-  assert.equal(r.inference.mode, 'LIVE_PROVIDER');
-  assert.equal(r.inference.liveInference, true);
-  assert.match(r.inference.notice, /adapter assertion, not cryptographic proof/);
-  assert.match(r.provenance.note, /outside what this can detect/);
+  assert.equal(r.inference.mode, 'SIMULATED');
+  assert.equal(r.inference.liveInference, false);
+  assert.match(r.inference.notice, /not evidence of live AI inference/);
+  assert.match(r.provenance.note, /not trusted/);
 });
 
 // ===================================================================================================================
@@ -1096,7 +1095,8 @@ test('the final serialization net withholds a finished record that still carries
   const record = await createAnalysisRunner({
     provider,
     model: 'm',
-    pricing: { ...PRICING, label: 'AKIAABCDEFGHIJKLMNOP' },
+    pricing: PRICING,
+    clock: secretClock(),
   }).run(dimmEccSnapshot(), declared);
   assert.equal(record.status, 'FAILED');
   assert.equal(record.failure?.category, 'INTERNAL');

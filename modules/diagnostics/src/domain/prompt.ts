@@ -1,5 +1,6 @@
 import { ACTION_CATALOG } from './actions';
-import type { InputManifest } from './input-manifest';
+import { isScreenedManifest, type InputManifest, type ScreenedManifest } from './input-manifest';
+import { screenSensitiveContent } from './screening';
 
 const CATALOG_TEXT = ACTION_CATALOG.map((a) => `${a.id} (${a.summary})`).join('; ');
 
@@ -47,4 +48,17 @@ export function buildPrompt(manifest: InputManifest): BuiltPrompt {
     })),
   };
   return { instructions: PROMPT_INSTRUCTIONS, input: JSON.stringify(payload) };
+}
+
+/**
+ * The public way to build a prompt: only a manifest that `createScreenedManifest` produced is accepted, and the finished prompt is
+ * screened once more. Anything else is refused without echoing content.
+ */
+export function buildPromptFromScreened(manifest: ScreenedManifest): BuiltPrompt {
+  if (typeof manifest !== 'object' || manifest === null || !isScreenedManifest(manifest))
+    throw new Error('The manifest has not passed input screening (use createScreenedManifest).');
+  const prompt = buildPrompt(manifest);
+  if (screenSensitiveContent([prompt.instructions, prompt.input]).blocked)
+    throw new Error('The prompt matched a sensitive-content pattern and was refused.');
+  return prompt;
 }

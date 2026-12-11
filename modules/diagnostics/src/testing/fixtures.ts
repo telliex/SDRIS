@@ -365,3 +365,14 @@ export function validOutput(over: Record<string, unknown> = {}): Record<string, 
     ...over,
   };
 }
+
+/**
+ * A clock whose timestamp text is a credential: the only way left to put a secret into a field of a finished record now that
+ * configuration metadata is screened. It exercises the final serialisation net.
+ */
+export const secretClock = (secret = 'AKIAABCDEFGHIJKLMNOP') => ({
+  now: () => ({ toISOString: () => secret }) as unknown as Date,
+  monotonicMs: () => performance.now(),
+  sleep: () => Promise.resolve(),
+  random: () => 0.5,
+});

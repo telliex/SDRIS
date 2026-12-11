@@ -9,10 +9,12 @@
  * approved checks, authority, nullable fingerprints), so each of those moved again: output `/2`, prompt `/3`, validation `/3`,
  * record `/3`. AI-01R-F2 moved the manifest (no snapshot fingerprint inside it) to `/3`, and the record (catalog-owned approved
  * checks, separate untrusted rationales, provenance fields, projection fingerprint), prompt and validation rules to `/4`. The
- * output schema stays `/2`.
+ * output schema stays `/2`. AI-01R-F3 moved the record to `/5` (simulated-only provenance, withheld rejected output has no digest, safe
+ * fallback fields), the manifest to `/4` (screening is part of its contract) and the validation rules to `/5` (measurement grounding
+ * only from source content); the prompt and the output schema are unchanged.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
-export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/4';
-export const MANIFEST_REVISION = 'sdris.ai-input-manifest/3';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/4';
+export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/5';
+export const MANIFEST_REVISION = 'sdris.ai-input-manifest/4';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/5';

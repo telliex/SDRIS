@@ -1,4 +1,3 @@
-import { attestRealTransport } from '../../domain/provenance';
 import { cancellationOriginOf, categoryForCancellation } from '../../domain/provider-types';
 import {
   NO_USAGE,
@@ -113,16 +112,6 @@ function isApprovedOverride(key: string, value: unknown): boolean {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 2;
   if (key === 'top_p')
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
-  if (key === 'reasoning') {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-    const entries = Object.entries(value as Record<string, unknown>);
-    return (
-      entries.length === 1 &&
-      entries[0]?.[0] === 'effort' &&
-      typeof entries[0][1] === 'string' &&
-      /^[a-z]{3,12}$/.test(entries[0][1])
-    );
-  }
   return false;
 }
 
@@ -179,16 +168,66 @@ async function readBounded(
   return { text: Buffer.concat(chunks).toString('utf8'), tooLarge: false };
 }
 
-function copyOverrides(
-  source: Readonly<Record<string, unknown>>,
-): Readonly<Record<string, unknown>> {
+/** True for an object literal or a null-prototype object: no class instance, no exotic prototype chain. */
+function isPlainObject(value: unknown): value is object {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
+/** A data property read exactly once; an accessor, a symbol key or a non-enumerable property is refused, never invoked. */
+function dataEntries(source: object, label: string): [string, unknown][] {
+  const out: [string, unknown][] = [];
+  for (const key of Reflect.ownKeys(source)) {
+    const descriptor = Object.getOwnPropertyDescriptor(source, key);
+    if (typeof key !== 'string' || descriptor === undefined || !('value' in descriptor))
+      throw new Error(`${label} must contain plain data properties only.`);
+    out.push([key, descriptor.value as unknown]);
+  }
+  return out;
+}
+
+/**
+ * Validates and copies the overrides in ONE pass: every value is read once, the check is made on the value that was read, and the
+ * frozen copy is built from that same value. Inherited properties are ignored; accessors, `toJSON` and unapproved fields are refused.
+ */
+function snapshotOverrides(source: unknown): Readonly<Record<string, unknown>> {
   const copy: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  for (const [key, value] of Object.entries(source)) {
-    if (key === 'reasoning')
-      copy[key] = Object.freeze({ effort: (value as { effort: string }).effort });
-    else copy[key] = value;
+  if (source === undefined) return Object.freeze(copy);
+  if (!isPlainObject(source)) throw new Error('requestOverrides must be a plain object.');
+  for (const [key, value] of dataEntries(source, 'requestOverrides')) {
+    if (RESERVED_FIELDS.has(key))
+      throw new Error(`The request field "${key}" is reserved and cannot be overridden.`);
+    if (key === 'reasoning') {
+      if (!isPlainObject(value))
+        throw new Error('The request field "reasoning" is not an approved override.');
+      const inner = dataEntries(value, 'reasoning');
+      const effort = inner[0]?.[1];
+      if (
+        inner.length !== 1 ||
+        inner[0]?.[0] !== 'effort' ||
+        typeof effort !== 'string' ||
+        !/^[a-z]{3,12}$/.test(effort)
+      )
+        throw new Error('The request field "reasoning" is not an approved override.');
+      copy[key] = Object.freeze({ effort });
+    } else if (isApprovedOverride(key, value)) copy[key] = value;
+    else throw new Error(`The request field "${key}" is not an approved override.`);
   }
   return Object.freeze(copy);
+}
+
+/** A fresh, inert copy of JSON-like data: accessors, `toJSON`, class instances and non-JSON values are refused. */
+function plainJson(value: unknown, depth = 0): unknown {
+  if (depth > 32) throw new Error('The request schema is nested too deeply.');
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (Array.isArray(value)) return value.map((v) => plainJson(v, depth + 1));
+  if (isPlainObject(value))
+    return Object.fromEntries(
+      dataEntries(value, 'the request schema').map(([k, v]) => [k, plainJson(v, depth + 1)]),
+    );
+  throw new Error('The request schema must be plain JSON data.');
 }
 
 /**
@@ -211,44 +250,52 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
   readonly #overrides: Readonly<Record<string, unknown>>;
 
   constructor(options: OpenAIResponsesProviderOptions) {
+    // Every option is read EXACTLY ONCE; validation and use work on these locals, so a getter cannot change a value in between.
+    if (typeof options !== 'object' || options === null)
+      throw new Error('Provider options are required.');
+    const apiKey: unknown = options.apiKey;
+    const baseUrl: unknown = options.baseUrl;
+    const timeout: unknown = options.requestTimeoutMs ?? 120_000;
+    const maxBytes: unknown = options.maxResponseBytes ?? 2_000_000;
+    const fetchImpl: unknown = options.fetchImpl;
+    const overrides: unknown = options.requestOverrides;
     // Printable ASCII only: a key that cannot be sent as an HTTP header value must fail here, not as an ambiguous network error.
-    if (typeof options.apiKey !== 'string' || !/^[!-~]+$/.test(options.apiKey)) {
+    if (typeof apiKey !== 'string' || !/^[!-~]+$/.test(apiKey)) {
       throw new Error(
         'A provider API key is required: printable ASCII characters only, no whitespace.',
       );
     }
-    for (const [key, value] of Object.entries(options.requestOverrides ?? {})) {
-      if (RESERVED_FIELDS.has(key))
-        throw new Error(`The request field "${key}" is reserved and cannot be overridden.`);
-      if (!isApprovedOverride(key, value))
-        throw new Error(`The request field "${key}" is not an approved override.`);
-    }
-    const timeout = options.requestTimeoutMs ?? 120_000;
-    const maxBytes = options.maxResponseBytes ?? 2_000_000;
-    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3_600_000)
+    if (baseUrl !== undefined && typeof baseUrl !== 'string')
+      throw new Error('The provider URL is not valid.');
+    if (fetchImpl !== undefined && typeof fetchImpl !== 'function')
+      throw new Error('fetchImpl must be a function.');
+    if (
+      typeof timeout !== 'number' ||
+      !Number.isInteger(timeout) ||
+      timeout < 1 ||
+      timeout > 3_600_000
+    )
       throw new Error('requestTimeoutMs must be an integer from 1 to 3600000.');
-    if (!Number.isInteger(maxBytes) || maxBytes < 1_024 || maxBytes > 50_000_000)
+    if (
+      typeof maxBytes !== 'number' ||
+      !Number.isInteger(maxBytes) ||
+      maxBytes < 1_024 ||
+      maxBytes > 50_000_000
+    )
       throw new Error('maxResponseBytes must be an integer from 1024 to 50000000.');
-    this.#apiKey = options.apiKey;
-    this.#url = resolveUrl(options.baseUrl);
-    // Only a provider built with neither an overridden fetch nor an overridden endpoint attests its transport; any other
-    // combination is a test or a custom setup and is never reported as live inference, whatever the host name looks like.
-    const attested = options.fetchImpl === undefined && options.baseUrl === undefined;
-    this.kind = attested ? 'REAL' : 'DETERMINISTIC_TEST';
-    this.name = attested ? 'openai-responses' : 'openai-responses-unattested';
+    // A frozen, validated COPY built from the values read above: later mutation of the caller's objects cannot change a request.
+    this.#overrides = snapshotOverrides(overrides);
+    this.#apiKey = apiKey;
+    this.#url = resolveUrl(baseUrl);
+    // These are CLAIMS only. Nothing here is accepted as proof of live execution: the runner reports every run as SIMULATED.
+    const standard = fetchImpl === undefined && baseUrl === undefined;
+    this.kind = standard ? 'REAL' : 'DETERMINISTIC_TEST';
+    this.name = standard ? 'openai-responses' : 'openai-responses-unattested';
     this.#timeoutMs = timeout;
     this.#maxBytes = maxBytes;
-    this.#fetch = options.fetchImpl ?? fetch;
-    // A frozen, validated COPY: mutating the caller's object (or giving it a toJSON) afterwards cannot change a request.
-    this.#overrides = copyOverrides(options.requestOverrides ?? {});
+    this.#fetch = (fetchImpl as typeof fetch | undefined) ?? fetch;
     this.endpointHost = new URL(this.#url).hostname;
-    if (attested) {
-      attestRealTransport(this, {
-        prototype: OpenAIResponsesProvider.prototype,
-        analyze: OpenAIResponsesProvider.prototype.analyze,
-      });
-    }
-    // An exact instance is frozen so it cannot gain an own `analyze`; a subclass is never attested and is left alone.
+    // An exact instance is frozen so its methods and fields cannot be replaced afterwards.
     if (new.target === OpenAIResponsesProvider) Object.freeze(this);
   }
 
@@ -258,21 +305,40 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
   }
 
   async analyze(request: ProviderRequest, signal: AbortSignal): Promise<ProviderResult> {
+    // A fresh, application-owned body: every request field is read once into a primitive or an inert copy, `store` is a literal,
+    // and nothing caller-controlled is spread into it (the overrides are the validated frozen copy made at construction).
+    const model: unknown = request.model;
+    const instructions: unknown = request.instructions;
+    const input: unknown = request.input;
+    const maxOutputTokens: unknown = request.maxOutputTokens;
+    const schemaName: unknown = request.outputSchema.name;
+    if (
+      typeof model !== 'string' ||
+      typeof instructions !== 'string' ||
+      typeof input !== 'string' ||
+      typeof schemaName !== 'string' ||
+      typeof maxOutputTokens !== 'number' ||
+      !Number.isInteger(maxOutputTokens)
+    )
+      throw new ProviderError('INTERNAL', 'DEFINITE_NOT_PROCESSED', 'The request was malformed.');
+    let schema: unknown;
+    try {
+      schema = plainJson(request.outputSchema.schema);
+    } catch {
+      throw new ProviderError(
+        'INTERNAL',
+        'DEFINITE_NOT_PROCESSED',
+        'The request schema was not plain data.',
+      );
+    }
     const body = JSON.stringify({
       ...this.#overrides,
-      model: request.model,
-      instructions: request.instructions,
-      input: request.input,
+      model,
+      instructions,
+      input,
       store: false,
-      max_output_tokens: request.maxOutputTokens,
-      text: {
-        format: {
-          type: 'json_schema',
-          name: request.outputSchema.name,
-          schema: request.outputSchema.schema,
-          strict: true,
-        },
-      },
+      max_output_tokens: maxOutputTokens,
+      text: { format: { type: 'json_schema', name: schemaName, schema, strict: true } },
     });
     // Cancelled before anything was sent: definitely not processed.
     if (signal.aborted)
@@ -400,16 +466,20 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
   }
 
   #parseSuccess(text: string, httpStatus: number): ProviderResult {
+    // A transport-level 200 is not proof that the model processed the request. A response that cannot be read as a known terminal
+    // lifecycle state is an UNKNOWN outcome (it may have been billed), never PROCESSED.
+    const ambiguous = (detail: string) =>
+      new ProviderError('MALFORMED_RESPONSE', 'UNKNOWN', detail, { httpStatus });
     const malformed = (detail: string) =>
       new ProviderError('MALFORMED_RESPONSE', 'PROCESSED', detail, { httpStatus });
     let root: unknown;
     try {
       root = JSON.parse(text);
     } catch {
-      throw malformed('The provider response was not valid JSON.');
+      throw ambiguous('The provider response was not valid JSON.');
     }
     if (typeof root !== 'object' || root === null)
-      throw malformed('The provider response was not an object.');
+      throw ambiguous('The provider response was not an object.');
     const r = root as Record<string, unknown>;
     const usage = parseUsage(r.usage);
     const modelResolved = typeof r.model === 'string' ? r.model.slice(0, 120) : null;
@@ -450,7 +520,7 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
           { httpStatus },
         );
       default:
-        throw malformed('The provider response had an unsupported status.');
+        throw ambiguous('The provider response had an unsupported or missing status.');
     }
 
     const parts: string[] = [];

@@ -3,7 +3,14 @@ import type { EvidenceSnapshot } from './evidence-snapshot';
 import { DEFAULT_ANALYSIS_LIMITS, type AnalysisLimits } from './limits';
 import { MANIFEST_REVISION } from './revisions';
 import { sanitizeText } from './sanitize';
-import { screenSensitiveContent, type ScreeningResult } from './screening';
+import { deepCopy, deepFreeze } from './freeze';
+import {
+  jsonStringLeaves,
+  screenSensitiveContent,
+  type ScreeningResult,
+  type SensitiveHit,
+} from './screening';
+import { validateEvidenceSnapshot } from './snapshot-validation';
 
 export type ManifestItemKind = 'BATCH_CONTEXT' | 'FINDING' | 'TEST_RESULT' | 'UNPARSED_SECTION';
 
@@ -37,6 +44,45 @@ export interface InputManifest {
   };
   readonly items: readonly ManifestItem[];
   readonly fingerprint: string;
+}
+
+/** Phantom brand: a manifest that went through `createScreenedManifest`. Raw manifests do not have this type. */
+export declare const SCREENED: unique symbol;
+export type ScreenedManifest = InputManifest & { readonly [SCREENED]?: true };
+
+/** Runtime proof of screening: only manifests created by `createScreenedManifest` are registered, so a hand-made object is refused. */
+const screenedManifests = new WeakSet<object>();
+export const isScreenedManifest = (manifest: object): boolean => screenedManifests.has(manifest);
+
+export type ScreenedManifestResult =
+  | { readonly ok: true; readonly manifest: ScreenedManifest }
+  | { readonly ok: false; readonly hits: readonly SensitiveHit[] };
+
+/**
+ * The ONLY public way to obtain manifest content. The snapshot is validated and every string that could reach the manifest is
+ * screened (the original strings and the finished, serialised manifest). A snapshot that matches a sensitive-content pattern
+ * yields categories and counts, never content, a manifest or a fingerprint. The result is deeply frozen and registered.
+ */
+export function createScreenedManifest(
+  snapshot: EvidenceSnapshot,
+  limits: AnalysisLimits = DEFAULT_ANALYSIS_LIMITS,
+): ScreenedManifestResult {
+  const valid = validateEvidenceSnapshot(snapshot);
+  const prepared = prepareInput(valid, limits);
+  const net = screenSensitiveContent([
+    JSON.stringify(prepared.manifest),
+    ...jsonStringLeaves(prepared.manifest),
+  ]);
+  const hits = new Map<string, SensitiveHit>();
+  for (const h of [...prepared.screening.hits, ...net.hits])
+    hits.set(h.category, {
+      category: h.category,
+      count: Math.max(h.count, hits.get(h.category)?.count ?? 0),
+    });
+  if (hits.size > 0) return { ok: false, hits: [...hits.values()] };
+  const manifest = deepFreeze(deepCopy(prepared.manifest)) as ScreenedManifest;
+  screenedManifests.add(manifest);
+  return { ok: true, manifest };
 }
 
 /**

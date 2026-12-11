@@ -62,12 +62,31 @@ export class CostLedger {
     total: null,
   };
 
+  /** An immutable internal copy: changing the caller's pricing object afterwards cannot change a budget decision. */
+  private readonly pricing: AnalysisPricing;
+
   constructor(
-    private readonly pricing: AnalysisPricing,
+    pricing: AnalysisPricing,
     private readonly budgetUsd: number,
     private readonly estimatedInputTokens: number,
     private readonly maxOutputTokens: number,
-  ) {}
+  ) {
+    const finite = (n: unknown): n is number =>
+      typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    if (
+      !finite(pricing.inputUsdPerMTok) ||
+      !finite(pricing.outputUsdPerMTok) ||
+      !finite(budgetUsd) ||
+      !finite(estimatedInputTokens) ||
+      !finite(maxOutputTokens)
+    )
+      throw new RangeError('Cost configuration must be finite and non-negative.');
+    this.pricing = Object.freeze({
+      inputUsdPerMTok: pricing.inputUsdPerMTok,
+      outputUsdPerMTok: pricing.outputUsdPerMTok,
+      label: pricing.label,
+    });
+  }
 
   /** Worst case of one further attempt: the estimated input and the full output allowance. */
   get perAttemptWorstUsd(): number {
@@ -75,14 +94,18 @@ export class CostLedger {
   }
 
   recordResponse(usage: ProviderUsage): void {
-    const { inputTokens, outputTokens } = usage;
+    // A provider-reported figure that is not a finite, non-negative number is unknown, never zero.
+    const clean = (n: number | null): number | null =>
+      typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+    const inputTokens = clean(usage.inputTokens);
+    const outputTokens = clean(usage.outputTokens);
     const add = (key: 'input' | 'output' | 'reasoning' | 'total', value: number | null) => {
       if (value !== null) this.#sums[key] = (this.#sums[key] ?? 0) + value;
     };
     add('input', inputTokens);
     add('output', outputTokens);
-    add('reasoning', usage.reasoningTokens);
-    add('total', usage.totalTokens);
+    add('reasoning', clean(usage.reasoningTokens));
+    add('total', clean(usage.totalTokens));
     if (inputTokens === null && outputTokens === null) {
       this.recordUnknownAttempt();
       return;
@@ -111,7 +134,8 @@ export class CostLedger {
 
   /** Whether one more attempt fits in the budget on top of everything already known or possibly owed. */
   canAffordAnotherAttempt(): boolean {
-    return this.#known + this.#exposure + this.perAttemptWorstUsd <= this.budgetUsd;
+    const total = this.#known + this.#exposure + this.perAttemptWorstUsd;
+    return Number.isFinite(total) && total <= this.budgetUsd;
   }
 
   cost(): CostRecord {

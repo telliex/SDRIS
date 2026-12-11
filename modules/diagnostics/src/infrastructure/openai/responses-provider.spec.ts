@@ -372,7 +372,7 @@ test('a response body is never copied into an error', async () => {
   }
 });
 
-test('malformed successes are PROCESSED but unusable: not JSON, no output text, oversized, a failed status', async () => {
+test('malformed successes are unusable: not JSON is UNKNOWN, no output text and oversized are PROCESSED, a failed status is UNKNOWN', async () => {
   const bodies: {
     name: string;
     send: (res: http.ServerResponse) => void;
@@ -387,7 +387,7 @@ test('malformed successes are PROCESSED but unusable: not JSON, no output text, 
         res.end('<html>');
       },
       category: 'MALFORMED_RESPONSE',
-      certainty: 'PROCESSED',
+      certainty: 'UNKNOWN',
     },
     {
       name: 'no output text',

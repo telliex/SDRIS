@@ -18,7 +18,6 @@ import { buildInputManifest } from '../../domain/input-manifest';
 import { OUTPUT_JSON_SCHEMA } from '../../domain/output';
 import { buildPrompt } from '../../domain/prompt';
 import { assessProse } from '../../domain/prose-safety';
-import { attestRealTransport, isRealTransportAttested } from '../../domain/provenance';
 import { validateModelText } from '../../domain/validation';
 import { FakeProvider, completed } from '../../testing/fake-provider';
 import {
@@ -28,6 +27,7 @@ import {
   hypothesisOf,
   log,
   nvmeSatSnapshot,
+  secretClock,
   validOutput,
 } from '../../testing/fixtures';
 import { OpenAIResponsesProvider } from './responses-provider';
@@ -229,14 +229,14 @@ test('N2: provider-controlled response metadata is accepted only as an opaque to
 });
 
 test('N2: the withheld fallback record is rebuilt from fixed fields and keeps the original failure certainty', async () => {
-  const secretLabel = { ...PRICING, label: 'AKIAABCDEFGHIJKLMNOP' };
   // (a) a response was received: PROCESSED
   const a = await createAnalysisRunner({
     provider: new FakeProvider([
       completed(validOutput(), { modelResolved: 'model-1', responseId: 'resp_1' }),
     ]),
     model: 'm',
-    pricing: secretLabel,
+    pricing: PRICING,
+    clock: secretClock(),
   }).run(dimmEccSnapshot(), declared);
   assert.equal(a.status, 'FAILED');
   assert.equal(a.failure?.certainty, 'PROCESSED');
@@ -245,7 +245,8 @@ test('N2: the withheld fallback record is rebuilt from fixed fields and keeps th
   const runner = createAnalysisRunner({
     provider: unknownProvider,
     model: 'm',
-    pricing: secretLabel,
+    pricing: PRICING,
+    clock: secretClock(),
   });
   const b = await runner.run(dimmEccSnapshot(), declared);
   assert.equal(b.failure?.certainty, 'UNKNOWN');
@@ -263,7 +264,8 @@ test('N2: the withheld fallback record is rebuilt from fixed fields and keeps th
   const c = await createAnalysisRunner({
     provider: new FakeProvider([completed(validOutput())]),
     model: 'm',
-    pricing: secretLabel,
+    pricing: PRICING,
+    clock: secretClock(),
   }).run(dimmEccSnapshot(), { ...declared, signal: ac.signal });
   assert.equal(c.failure?.certainty, 'DEFINITE_NOT_PROCESSED');
   for (const r of [a, b, c]) {
@@ -709,7 +711,7 @@ test('N7: a subclass that overrides analyze() without any network request is sim
   assert.equal(record.inference.mode, 'SIMULATED');
 });
 
-test('N7: an exact adapter cannot be turned into a fake after attestation: no instance override, no prototype patch, no wrapper', async () => {
+test('N7: the exact adapter stays frozen, and neither it nor any wrapper of it is ever reported as real', async () => {
   const real = new OpenAIResponsesProvider({ apiKey: KEY });
   assert.throws(
     () => ((real as unknown as { analyze: unknown }).analyze = () => completed(validOutput())),
@@ -750,7 +752,8 @@ test('N7: an exact adapter cannot be turned into a fake after attestation: no in
     dimmEccSnapshot(),
     { ...declared, signal: stopped.signal },
   );
-  assert.equal(exact.provenance.executionMode, 'REAL_ATTESTED_TRANSPORT');
+  assert.equal(exact.provenance.executionMode, 'SIMULATED');
+  assert.equal(exact.provenance.transportAttested, false);
   assert.equal(exact.inference.liveInference, false, 'no response was observed');
   assert.equal(exact.provenance.responseObserved, false);
 });
@@ -843,7 +846,7 @@ test('N9: cancelled, queued, in-progress, unknown and missing statuses are class
       'unknown',
       completedBody(undefined, { status: 'surprising' }),
       'MALFORMED_RESPONSE',
-      'PROCESSED',
+      'UNKNOWN',
     ],
     [
       'missing',
@@ -853,7 +856,7 @@ test('N9: cancelled, queued, in-progress, unknown and missing statuses are class
         return b;
       })(),
       'MALFORMED_RESPONSE',
-      'PROCESSED',
+      'UNKNOWN',
     ],
   ];
   for (const [name, body, category, certainty] of cases) {
@@ -1115,7 +1118,8 @@ test('N2: a withheld record keeps DEFINITE_NOT_PROCESSED after retries that were
   const record = await createAnalysisRunner({
     provider,
     model: 'm',
-    pricing: { ...PRICING, label: 'AKIAABCDEFGHIJKLMNOP' },
+    pricing: PRICING,
+    clock: secretClock(),
     backoff: { baseMs: 1, maxMs: 2 },
   }).run(dimmEccSnapshot(), declared);
   assert.equal(record.provider.name, 'withheld');
@@ -1146,32 +1150,6 @@ test('N4: a hedge or negation in one clause does not hide a separate authority c
     findings.length >= 2,
     `expected the hedge clause and the repair clause: ${findings.length}`,
   );
-});
-
-test('N7: a subclass that does NOT override analyze() is still not the attested adapter', () => {
-  class Plain extends OpenAIResponsesProvider {}
-  assert.equal(isRealTransportAttested(new OpenAIResponsesProvider({ apiKey: KEY })), true);
-  assert.equal(isRealTransportAttested(new Plain({ apiKey: KEY })), false);
-});
-
-test('N7: attestation requires both the exact prototype and the exact analyze function', () => {
-  class Adapter {
-    analyze(): void {}
-  }
-  const original = Adapter.prototype.analyze;
-  const a = new Adapter();
-  attestRealTransport(a, { prototype: Adapter.prototype, analyze: original });
-  assert.equal(isRealTransportAttested(a), true);
-  const wrongFn = new Adapter();
-  attestRealTransport(wrongFn, { prototype: Adapter.prototype, analyze: () => undefined });
-  assert.equal(isRealTransportAttested(wrongFn), false, 'analyze identity differs');
-  const wrongProto = new Adapter();
-  attestRealTransport(wrongProto, { prototype: {}, analyze: original });
-  assert.equal(isRealTransportAttested(wrongProto), false, 'prototype differs');
-  const own = new Adapter();
-  attestRealTransport(own, { prototype: Adapter.prototype, analyze: original });
-  (own as unknown as { analyze: unknown }).analyze = original;
-  assert.equal(isRealTransportAttested(own), false, 'own analyze property');
 });
 
 test('N11: the request estimate is exactly instructions + payload + serialised schema bytes, plus the fixed allowance', async () => {

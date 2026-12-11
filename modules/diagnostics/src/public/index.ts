@@ -12,13 +12,11 @@ export type {
   SnapshotTestResult,
   SnapshotUnparsedSection,
 } from '../domain/evidence-snapshot';
-export {
-  assessSufficiency,
-  buildInputManifest,
-  fingerprintSnapshot,
-} from '../domain/input-manifest';
+export { assessSufficiency, createScreenedManifest } from '../domain/input-manifest';
 export type {
   InputManifest,
+  ScreenedManifest,
+  ScreenedManifestResult,
   ManifestItem,
   EvidenceClass,
   ManifestItemKind,
@@ -35,7 +33,7 @@ export type {
   IssueLevel,
   ValidationIssue,
 } from '../domain/output';
-export { PROMPT_INSTRUCTIONS, buildPrompt } from '../domain/prompt';
+export { PROMPT_INSTRUCTIONS, buildPromptFromScreened } from '../domain/prompt';
 export { FAILURE_CATEGORIES } from '../domain/result';
 export type {
   AcceptedFields,

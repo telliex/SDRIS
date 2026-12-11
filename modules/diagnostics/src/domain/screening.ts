@@ -104,13 +104,65 @@ function decoded(text: string): string[] {
   return [nfkc, url, entities];
 }
 
-function views(text: string): { readonly plain: string[]; readonly joined: string } {
+function viewsOf(text: string): { readonly plain: string[]; readonly joined: string } {
   const stripped = collapse(stripInvisible(text));
   const variants = decoded(stripped);
   return {
     plain: [text, collapse(spaceOutControl(text)), stripped, ...variants],
     joined: (variants[variants.length - 1] as string).replace(/\s+/g, ''),
   };
+}
+
+const MAX_BASES = 24;
+
+/** One step of each decoding, applied to one text. Each is cheap and total (it never throws). */
+function decodeSteps(text: string): string[] {
+  const steps = [unescapeJsonText(text), text.normalize('NFKC')];
+  try {
+    steps.push(decodeURIComponent(text));
+  } catch {
+    steps.push(
+      text.replace(/%([0-9a-f]{2})/gi, (_m, h: string) => String.fromCharCode(parseInt(h, 16))),
+    );
+  }
+  steps.push(
+    text
+      .replace(/&#(\d{1,6});/g, (_m, d: string) =>
+        String.fromCodePoint(Math.min(Number(d), 0x10ffff)),
+      )
+      .replace(/&#x([0-9a-f]{1,6});/gi, (_m, h: string) =>
+        String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)),
+      ),
+  );
+  return steps;
+}
+
+/**
+ * Every text is screened as written AND after its decodings (JSON string escapes, NFKC, URL escapes, numeric entities), applied
+ * repeatedly until nothing new appears (bounded), so layered encodings in any order (`%5Cu0070`, `\\u0070`, full-width letters
+ * behind an escape) are seen as written. Decoding comes before the whitespace and invisible-character views.
+ */
+function views(text: string): { readonly plain: string[]; readonly joined: string[] } {
+  const bases = new Set<string>([text]);
+  let frontier = [text];
+  for (let round = 0; round < 4 && frontier.length > 0 && bases.size < MAX_BASES; round += 1) {
+    const next: string[] = [];
+    for (const base of frontier)
+      for (const step of decodeSteps(base))
+        if (!bases.has(step) && bases.size < MAX_BASES) {
+          bases.add(step);
+          next.push(step);
+        }
+    frontier = next;
+  }
+  const plain: string[] = [];
+  const joined: string[] = [];
+  for (const base of bases) {
+    const v = viewsOf(base);
+    plain.push(...v.plain);
+    joined.push(v.joined);
+  }
+  return { plain, joined };
 }
 
 /**
@@ -127,7 +179,7 @@ export function screenSensitiveContent(texts: readonly string[]): ScreeningResul
       let best = 0;
       for (const view of v.plain) best = Math.max(best, view.match(rule.pattern)?.length ?? 0);
       if (rule.joined !== undefined)
-        best = Math.max(best, v.joined.match(rule.joined)?.length ?? 0);
+        for (const j of v.joined) best = Math.max(best, j.match(rule.joined)?.length ?? 0);
       if (best > 0) totals.set(rule.category, (totals.get(rule.category) ?? 0) + best);
     }
   }

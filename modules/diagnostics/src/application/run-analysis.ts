@@ -22,7 +22,6 @@ import {
   type CancellationOrigin,
   type ProviderOutcomeCertainty,
 } from '../domain/provider-types';
-import { isRealTransportAttested } from '../domain/provenance';
 import type {
   AnalysisRecord,
   ApprovedCheck,
@@ -79,7 +78,13 @@ export interface AnalysisRunnerConfig {
 export interface ConfigIssue {
   /** The configuration field, never its value. */
   readonly field: string;
-  readonly code: 'MISSING' | 'NOT_FINITE' | 'NOT_AN_INTEGER' | 'OUT_OF_RANGE' | 'INVALID_FORMAT';
+  readonly code:
+    | 'MISSING'
+    | 'NOT_FINITE'
+    | 'NOT_AN_INTEGER'
+    | 'OUT_OF_RANGE'
+    | 'INVALID_FORMAT'
+    | 'SENSITIVE_VALUE';
 }
 
 /** Thrown when the runner is created with an invalid configuration. A safety budget is never disabled silently. */
@@ -131,6 +136,7 @@ const PROVIDER_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 const HOST_NAME = /^[A-Za-z0-9.:-]{1,253}$/;
 /** Provider-returned identifiers are accepted only as opaque tokens. */
 const SAFE_RESPONSE_ID = /^[A-Za-z0-9_.:/-]{1,128}$/;
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
 
@@ -153,9 +159,57 @@ const defaultClock = {
   random: () => Math.random(),
 };
 
+/**
+ * Every configuration value is read EXACTLY ONCE into this plain snapshot; validation and execution use only the snapshot, so a
+ * getter, a proxy or a later mutation of the caller's objects cannot change what was validated.
+ */
+interface ConfigSnapshot {
+  readonly model: unknown;
+  readonly pricing: { readonly input: unknown; readonly output: unknown; readonly label: unknown };
+  readonly limits: AnalysisLimits;
+  readonly deadlineMs: unknown;
+  readonly attemptTimeoutMs: unknown;
+  readonly maxAttempts: unknown;
+  readonly backoff: { readonly baseMs: unknown; readonly maxMs: unknown };
+  readonly provider: {
+    readonly ref: AIAnalysisProvider;
+    readonly analyze: unknown;
+    readonly name: unknown;
+    readonly kind: unknown;
+    readonly endpointHost: unknown;
+  };
+}
+
+function snapshotConfig(config: AnalysisRunnerConfig): ConfigSnapshot {
+  const pricing = (config.pricing ?? {}) as Partial<AnalysisPricing>;
+  const backoff = config.backoff ?? { baseMs: 1_000, maxMs: 30_000 };
+  const provider = config.provider as unknown as Record<string, unknown> | undefined;
+  return {
+    model: config.model,
+    pricing: {
+      input: pricing.inputUsdPerMTok,
+      output: pricing.outputUsdPerMTok,
+      label: pricing.label,
+    },
+    limits: { ...DEFAULT_ANALYSIS_LIMITS, ...config.limits },
+    deadlineMs: config.deadlineMs ?? 240_000,
+    attemptTimeoutMs: config.attemptTimeoutMs ?? 120_000,
+    maxAttempts: config.maxAttempts ?? 2,
+    backoff: { baseMs: backoff.baseMs, maxMs: backoff.maxMs },
+    provider: {
+      ref: config.provider,
+      analyze: provider?.analyze,
+      name: provider?.name,
+      kind: provider?.kind,
+      endpointHost: provider?.endpointHost,
+    },
+  };
+}
+
 /** Explicit bounds for every budget, price, retry count, deadline and timeout. NaN, Infinity, zero and negative values are refused. */
-function validateRunnerConfig(config: AnalysisRunnerConfig, limits: AnalysisLimits): void {
+function validateRunnerConfig(c: ConfigSnapshot): void {
   const issues: ConfigIssue[] = [];
+  const limits = c.limits;
   const number = (
     field: string,
     value: unknown,
@@ -171,47 +225,47 @@ function validateRunnerConfig(config: AnalysisRunnerConfig, limits: AnalysisLimi
     if (value > max || (exclusiveMin ? value <= min : value < min))
       issues.push({ field, code: 'OUT_OF_RANGE' });
   };
-  if (typeof config.model !== 'string' || !MODEL_ID.test(config.model))
-    issues.push({ field: 'model', code: 'INVALID_FORMAT' });
-  number('pricing.inputUsdPerMTok', config.pricing?.inputUsdPerMTok, 0, 1_000, false);
-  number('pricing.outputUsdPerMTok', config.pricing?.outputUsdPerMTok, 0, 1_000, false);
+  // Metadata that is copied into a record or sent to a provider is screened here, so a credential can never become a record field.
+  const text = (field: string, value: unknown, pattern: RegExp, maxLength: number) => {
+    if (typeof value !== 'string' || value.length > maxLength || !pattern.test(value))
+      return void issues.push({ field, code: 'INVALID_FORMAT' });
+    if (screenSensitiveContent([value]).blocked) issues.push({ field, code: 'SENSITIVE_VALUE' });
+  };
+  text('model', c.model, MODEL_ID, 100);
+  number('pricing.inputUsdPerMTok', c.pricing.input, 0, 1_000, false);
+  number('pricing.outputUsdPerMTok', c.pricing.output, 0, 1_000, false);
   if (
-    typeof config.pricing?.label !== 'string' ||
-    config.pricing.label.trim() === '' ||
-    config.pricing.label.length > 64
+    typeof c.pricing.label !== 'string' ||
+    c.pricing.label.trim() === '' ||
+    c.pricing.label.length > 64
   )
     issues.push({ field: 'pricing.label', code: 'INVALID_FORMAT' });
+  else if (screenSensitiveContent([c.pricing.label]).blocked)
+    issues.push({ field: 'pricing.label', code: 'SENSITIVE_VALUE' });
   number('limits.maxItems', limits.maxItems, 1, 500, true);
   number('limits.maxItemChars', limits.maxItemChars, 20, 4_000, true);
   number('limits.maxAttributeChars', limits.maxAttributeChars, 10, 2_000, true);
   number('limits.maxInputTokens', limits.maxInputTokens, 1, 2_000_000, true);
   number('limits.maxOutputTokens', limits.maxOutputTokens, 16, 128_000, true);
   number('limits.maxCostUsd', limits.maxCostUsd, 0, 1_000, false, true);
-  number('deadlineMs', config.deadlineMs ?? 240_000, 1, 3_600_000, true);
-  number('attemptTimeoutMs', config.attemptTimeoutMs ?? 120_000, 1, 3_600_000, true);
-  number('maxAttempts', config.maxAttempts ?? 2, 1, HARD_MAX_ATTEMPTS, true);
-  const backoff = config.backoff ?? { baseMs: 1_000, maxMs: 30_000 };
-  number('backoff.baseMs', backoff.baseMs, 0, 600_000, true);
-  number('backoff.maxMs', backoff.maxMs, 0, 3_600_000, true);
+  number('deadlineMs', c.deadlineMs, 1, 3_600_000, true);
+  number('attemptTimeoutMs', c.attemptTimeoutMs, 1, 3_600_000, true);
+  number('maxAttempts', c.maxAttempts, 1, HARD_MAX_ATTEMPTS, true);
+  number('backoff.baseMs', c.backoff.baseMs, 0, 600_000, true);
+  number('backoff.maxMs', c.backoff.maxMs, 0, 3_600_000, true);
   if (
-    typeof backoff.baseMs === 'number' &&
-    typeof backoff.maxMs === 'number' &&
-    backoff.maxMs < backoff.baseMs
+    typeof c.backoff.baseMs === 'number' &&
+    typeof c.backoff.maxMs === 'number' &&
+    c.backoff.maxMs < c.backoff.baseMs
   )
     issues.push({ field: 'backoff.maxMs', code: 'OUT_OF_RANGE' });
-  if (typeof config.provider?.analyze !== 'function')
-    issues.push({ field: 'provider', code: 'MISSING' });
+  if (typeof c.provider.analyze !== 'function') issues.push({ field: 'provider', code: 'MISSING' });
   else {
-    const p = config.provider as { name?: unknown; kind?: unknown; endpointHost?: unknown };
-    if (typeof p.name !== 'string' || !PROVIDER_NAME.test(p.name))
-      issues.push({ field: 'provider.name', code: 'INVALID_FORMAT' });
-    if (p.kind !== 'REAL' && p.kind !== 'DETERMINISTIC_TEST')
+    text('provider.name', c.provider.name, PROVIDER_NAME, 64);
+    if (c.provider.kind !== 'REAL' && c.provider.kind !== 'DETERMINISTIC_TEST')
       issues.push({ field: 'provider.kind', code: 'INVALID_FORMAT' });
-    if (
-      p.endpointHost !== undefined &&
-      (typeof p.endpointHost !== 'string' || !HOST_NAME.test(p.endpointHost))
-    )
-      issues.push({ field: 'provider.endpointHost', code: 'INVALID_FORMAT' });
+    if (c.provider.endpointHost !== undefined)
+      text('provider.endpointHost', c.provider.endpointHost, HOST_NAME, 253);
   }
   if (issues.length > 0) throw new AnalysisConfigError(issues);
 }
@@ -251,24 +305,33 @@ function withheldRecord(record: AnalysisRecord): AnalysisRecord {
       : record.inference.providerCalls > 0
         ? 'UNKNOWN'
         : 'DEFINITE_NOT_PROCESSED');
+  const count = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) ? n : 0);
+  const nullable = (n: unknown): number | null =>
+    typeof n === 'number' && Number.isFinite(n) ? n : null;
+  const cost = record.cost;
+  const usage = record.usage;
+  // Even the identifiers and the timestamp are re-validated: a field that fails its format is replaced by a fixed placeholder.
+  const safe = (value: unknown, pattern: RegExp, fallback: string): string =>
+    typeof value === 'string' && pattern.test(value) ? value : fallback;
   return {
     schemaVersion: RESULT_SCHEMA_REVISION,
-    analysisId: record.analysisId,
-    batchId: record.batchId,
-    createdAt: record.createdAt,
+    analysisId: safe(record.analysisId, UUID, '00000000-0000-4000-8000-000000000000'),
+    batchId: safe(record.batchId, /^[A-Za-z0-9_.:-]{1,128}$/, 'withheld'),
+    createdAt: safe(record.createdAt, ISO_TIMESTAMP, '1970-01-01T00:00:00.000Z'),
     status: 'FAILED',
     advisory: true,
     authority: record.authority,
     inference: {
       mode: record.inference.mode,
-      liveInference: record.inference.liveInference,
-      providerCalls: record.inference.providerCalls,
+      liveInference: false,
+      providerCalls: count(record.inference.providerCalls),
       notice: 'The record was withheld by the final serialisation screen.',
     },
+    // Every provider field is a fixed placeholder: nothing configured or returned is copied into a withheld record.
     provider: {
       name: 'withheld',
-      claimedKind: record.provider.claimedKind,
-      modelRequested: record.provider.modelRequested,
+      claimedKind: record.provider.claimedKind === 'REAL' ? 'REAL' : 'DETERMINISTIC_TEST',
+      modelRequested: 'withheld',
       modelResolved: null,
       responseId: null,
       store: false,
@@ -276,9 +339,9 @@ function withheldRecord(record: AnalysisRecord): AnalysisRecord {
     provenance: {
       claimedProvider: 'withheld',
       configuredEndpointHost: null,
-      responseObserved: record.provenance.responseObserved,
-      executionMode: record.provenance.executionMode,
-      transportAttested: record.provenance.transportAttested,
+      responseObserved: record.provenance.responseObserved === true,
+      executionMode: 'SIMULATED',
+      transportAttested: false,
       note: 'The record was withheld by the final serialisation screen.',
     },
     revisions: {
@@ -293,9 +356,9 @@ function withheldRecord(record: AnalysisRecord): AnalysisRecord {
     evidenceSnapshotFingerprint: null,
     input: {
       manifestFingerprint: null,
-      truncated: record.input.truncated,
-      itemCount: record.input.itemCount,
-      estimatedInputTokens: record.input.estimatedInputTokens,
+      truncated: record.input.truncated === true,
+      itemCount: count(record.input.itemCount),
+      estimatedInputTokens: count(record.input.estimatedInputTokens),
       manifest: null,
     },
     insufficiency: null,
@@ -312,10 +375,25 @@ function withheldRecord(record: AnalysisRecord): AnalysisRecord {
     approvedChecks: [],
     untrustedRationales: [],
     applicationLimitations: ['The record was withheld by the final serialisation screen.'],
-    usage: record.usage,
-    cost: { ...record.cost, pricingLabel: 'withheld' },
-    latencyMs: record.latencyMs,
-    syntheticDataDeclared: record.syntheticDataDeclared,
+    usage: {
+      reportedResponses: count(usage.reportedResponses),
+      inputTokens: nullable(usage.inputTokens),
+      outputTokens: nullable(usage.outputTokens),
+      reasoningTokens: nullable(usage.reasoningTokens),
+      totalTokens: nullable(usage.totalTokens),
+      attempts: count(usage.attempts),
+      complete: usage.complete === true,
+    },
+    cost: {
+      knownUsd: nullable(cost.knownUsd),
+      complete: cost.complete === true,
+      unknownExposureUsd: count(cost.unknownExposureUsd),
+      maxPossibleUsd: count(cost.maxPossibleUsd),
+      budgetUsd: count(cost.budgetUsd),
+      pricingLabel: 'withheld',
+    },
+    latencyMs: count(record.latencyMs),
+    syntheticDataDeclared: record.syntheticDataDeclared === true,
     validationStatus: 'NOT_VALIDATED',
     output: null,
     rejectedOutput: null,
@@ -325,19 +403,32 @@ function withheldRecord(record: AnalysisRecord): AnalysisRecord {
 }
 
 export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunner {
-  const limits: AnalysisLimits = { ...DEFAULT_ANALYSIS_LIMITS, ...config.limits };
-  validateRunnerConfig(config, limits);
+  const snap = snapshotConfig(config);
+  validateRunnerConfig(snap);
+  const limits: AnalysisLimits = Object.freeze({ ...snap.limits });
+  /** Validated once, then immutable: later changes to the caller's objects cannot alter a budget, a price or a model. */
+  const model = snap.model as string;
+  const pricing: AnalysisPricing = Object.freeze({
+    inputUsdPerMTok: snap.pricing.input as number,
+    outputUsdPerMTok: snap.pricing.output as number,
+    label: snap.pricing.label as string,
+  });
+  const provider = snap.provider.ref;
+  const analyzeFn = snap.provider.analyze as AIAnalysisProvider['analyze'];
   /** What the provider said about itself, captured ONCE: a later change to the provider object cannot alter a record. */
   const claimed = {
-    name: config.provider.name,
-    kind: config.provider.kind,
-    host: ((config.provider as { endpointHost?: string }).endpointHost ?? null) as string | null,
+    name: snap.provider.name as string,
+    kind: snap.provider.kind as 'REAL' | 'DETERMINISTIC_TEST',
+    host: (snap.provider.endpointHost ?? null) as string | null,
   };
   const clock = config.clock ?? defaultClock;
-  const deadlineMs = config.deadlineMs ?? 240_000;
-  const attemptTimeoutMs = config.attemptTimeoutMs ?? 120_000;
-  const maxAttempts = config.maxAttempts ?? 2;
-  const backoff = config.backoff ?? { baseMs: 1_000, maxMs: 30_000 };
+  const deadlineMs = snap.deadlineMs as number;
+  const attemptTimeoutMs = snap.attemptTimeoutMs as number;
+  const maxAttempts = snap.maxAttempts as number;
+  const backoff = Object.freeze({
+    baseMs: snap.backoff.baseMs as number,
+    maxMs: snap.backoff.maxMs as number,
+  });
   const newId = config.newAnalysisId ?? (() => newEntityId<'AIAnalysisRun'>());
   const inFlight = new Map<string, { fingerprint: string; promise: Promise<AnalysisRecord> }>();
   const completed = new Map<string, { fingerprint: string; record: AnalysisRecord }>();
@@ -363,10 +454,8 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
           Buffer.byteLength(prompt.input) +
           Buffer.byteLength(JSON.stringify(OUTPUT_JSON_SCHEMA)),
       ) + REQUEST_OVERHEAD_TOKENS;
-    const provider = config.provider;
-    const attested = isRealTransportAttested(provider);
     const ledger = new CostLedger(
-      config.pricing,
+      pricing,
       limits.maxCostUsd,
       estimatedInputTokens,
       limits.maxOutputTokens,
@@ -402,24 +491,19 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
             'RELEASE_AUTHORIZATION',
           ] as const,
         },
+        // AI-01 authorises no live inference: whatever the provider class, host or claimed kind, a response is SIMULATED.
         inference: {
-          mode: receivedResponse
-            ? attested
-              ? ('LIVE_PROVIDER' as const)
-              : ('SIMULATED' as const)
-            : ('NONE' as const),
-          liveInference: attested && receivedResponse,
+          mode: receivedResponse ? ('SIMULATED' as const) : ('NONE' as const),
+          liveInference: false as const,
           providerCalls,
-          notice: attested
-            ? receivedResponse
-              ? 'The production adapter attested an unmodified transport and a response was received. This is an adapter assertion, not cryptographic proof.'
-              : 'No provider response was received for this run.'
-            : 'Simulated or unattested provider: not evidence of live inference.',
+          notice: receivedResponse
+            ? 'Simulated execution: this is not evidence of live AI inference.'
+            : 'No provider response was received for this run.',
         },
         provider: {
           name: claimed.name,
           claimedKind: claimed.kind,
-          modelRequested: config.model,
+          modelRequested: model,
           modelResolved,
           responseId,
           store: false as const,
@@ -428,11 +512,9 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
           claimedProvider: claimed.name,
           configuredEndpointHost: claimed.host,
           responseObserved: receivedResponse,
-          executionMode: attested ? ('REAL_ATTESTED_TRANSPORT' as const) : ('SIMULATED' as const),
-          transportAttested: attested,
-          note: attested
-            ? 'The adapter built its own transport for the default endpoint with no overridden fetch or endpoint. A patched global fetch or a hostile network path is outside what this can detect.'
-            : 'The provider is not attested by the production adapter (a test double, an injected fetch or transport, an overridden endpoint, or a custom provider). Its declared kind is not trusted.',
+          executionMode: 'SIMULATED' as const,
+          transportAttested: false as const,
+          note: "The claimed provider, kind and host are the provider's own statements and are not trusted. No transport identity is accepted as proof of live execution in AI-01.",
         },
         revisions: {
           record: RESULT_SCHEMA_REVISION,
@@ -441,7 +523,7 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
           validationRules: VALIDATION_RULES_REVISION,
           manifest: MANIFEST_REVISION,
           parser: manifestVisible ? manifest.parserRevisions : [],
-          pricing: config.pricing.label,
+          pricing: pricing.label,
         },
         evidenceSnapshotFingerprint: manifestVisible
           ? projectionFingerprint(snapshot, manifest.fingerprint)
@@ -470,11 +552,8 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
                 'The cost of this execution is not fully known; see cost.unknownExposureUsd and cost.maxPossibleUsd.',
               ]
             : []),
-          ...(!attested
-            ? [
-                'Produced by a simulated or unattested provider; this is not evidence of live AI inference.',
-              ]
-            : []),
+          'Simulated execution: this is not evidence of live AI inference.',
+          'Token and cost figures before the call are estimates, not exact billing; the budget check is not a guarantee.',
         ],
         usage: { ...ledger.usage(), attempts, complete: cost.complete },
         cost,
@@ -508,11 +587,6 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
         'The caller must declare that the evidence is synthetic.',
       );
 
-    if (unresolvedUnknown.size >= UNRESOLVED_MAX && !unresolvedUnknown.has(snapshot.batchId))
-      return blocked(
-        'UNKNOWN_OUTCOME_TRACKING_FULL',
-        'The in-memory record of unresolved unknown outcomes is full. No new execution is started: an unknown outcome could no longer be remembered (restart-safe tracking needs AI-02 persistence).',
-      );
     const unresolved = unresolvedUnknown.get(snapshot.batchId);
     const intent = request.intent ?? { kind: 'NEW' as const };
     if (intent.kind === 'RE_EXECUTE_AFTER_UNKNOWN_OUTCOME') {
@@ -556,8 +630,9 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
         'INPUT_TOKEN_BUDGET_EXCEEDED',
         `The estimated input of ${estimatedInputTokens} tokens exceeds the limit of ${limits.maxInputTokens}.`,
       );
-    const worstCase = costOf(estimatedInputTokens, limits.maxOutputTokens, config.pricing);
-    if (worstCase > limits.maxCostUsd)
+    const worstCase = costOf(estimatedInputTokens, limits.maxOutputTokens, pricing);
+    // A non-finite figure can never pass a comparison: it is refused rather than allowed through.
+    if (!Number.isFinite(worstCase) || worstCase > limits.maxCostUsd)
       return blocked(
         'COST_BUDGET_EXCEEDED',
         `The worst-case cost of ${worstCase} USD exceeds the limit of ${limits.maxCostUsd} USD.`,
@@ -606,9 +681,10 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
         Math.min(attemptTimeoutMs, remaining),
       );
       try {
-        result = await provider.analyze(
+        result = await analyzeFn.call(
+          provider,
           {
-            model: config.model,
+            model,
             instructions: prompt.instructions,
             input: prompt.input,
             outputSchema: { name: OUTPUT_SCHEMA_NAME, schema: OUTPUT_JSON_SCHEMA },
@@ -744,8 +820,11 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
       const withhold = checked.sensitive || screenSensitiveContent([result.outputText]).blocked;
       const rejectedOutput: RejectedOutput = {
         untrusted: true,
-        sha256: createHash('sha256').update(result.outputText, 'utf8').digest('hex'),
-        length: result.outputText.length,
+        // No digest or length of withheld material: a hash of a short secret would let a reader confirm a guess.
+        sha256: withhold
+          ? null
+          : createHash('sha256').update(result.outputText, 'utf8').digest('hex'),
+        length: withhold ? null : result.outputText.length,
         untrustedText: withhold ? null : result.outputText.slice(0, REJECTED_TEXT_MAX),
         withheld: withhold ? 'SENSITIVE_CONTENT' : null,
       };
@@ -850,6 +929,19 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
             reason: 'ANALYSIS_ALREADY_IN_PROGRESS',
             detail: `Analysis ${active} for this batch is still running. Wait for it to finish; a different idempotency key does not start a second one.`,
           });
+        // Capacity is RESERVED here, synchronously, before any asynchronous work: every active execution may end as an unresolved
+        // unknown outcome, so active runs count against the same bound. A batch that already holds an entry adds nothing.
+        if (!unresolvedUnknown.has(snapshot.batchId)) {
+          let occupied = unresolvedUnknown.size;
+          for (const batch of activeBatches.keys())
+            if (!unresolvedUnknown.has(batch)) occupied += 1;
+          if (occupied >= UNRESOLVED_MAX)
+            return executeSealed(snapshot, request, analysisId, {
+              reason: 'UNKNOWN_OUTCOME_TRACKING_FULL',
+              detail:
+                'The in-memory capacity for active executions and unresolved unknown outcomes is reserved or full. No new execution is started (restart-safe tracking needs AI-02 persistence).',
+            });
+        }
         activeBatches.set(snapshot.batchId, analysisId);
         return executeSealed(snapshot, request, analysisId, null).finally(() => {
           if (activeBatches.get(snapshot.batchId) === analysisId)
@@ -867,7 +959,12 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
           detail: 'The idempotency key was already used with different input.',
         });
       // Replay protection is never silently lost: when the table of remembered results is full, a NEW key is refused (nothing is evicted).
-      if (!completed.has(key) && !inFlight.has(key) && completed.size >= COMPLETED_CACHE_MAX)
+      // In-flight keys count too: each may become a stored result, so the slot is reserved at admission.
+      if (
+        !completed.has(key) &&
+        !inFlight.has(key) &&
+        completed.size + inFlight.size >= COMPLETED_CACHE_MAX
+      )
         return executeSealed(snapshot, request, analysisId, {
           reason: 'IDEMPOTENCY_CAPACITY_REACHED',
           detail:

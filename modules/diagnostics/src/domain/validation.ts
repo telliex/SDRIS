@@ -141,6 +141,19 @@ function scopeStrings(item: ManifestItem): string[] {
   return parts;
 }
 
+/**
+ * The text a measured value may be grounded in: the source excerpt only. A leading line ordinal (`L777:`, `777:`, `line 777 |`) is
+ * parser formatting, not content, and a line that holds no letters at all (a bare number) has no quantity role and grounds nothing.
+ * Parser annotations (description, rule id, location, limitations, test name, reason) are NOT quantity sources.
+ */
+function measurementSource(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/^\s*\[?(?:L|line\s+)?\d{1,9}\]?\s*[:|]\s*/i, ''))
+    .filter((line) => /[A-Za-z]/.test(line))
+    .join('\n');
+}
+
 function buildScope(items: readonly ManifestItem[]): Scope {
   const values = new Map<string, Entry[]>();
   const add = (value: string, entry: Entry) => {
@@ -157,12 +170,13 @@ function buildScope(items: readonly ManifestItem[]): Scope {
   for (const item of items) {
     const strings = scopeStrings(item);
     all.push(...strings);
+    // Quantities come from the source excerpt only (typed counts below are the only other source).
+    const scan = scanMeasurements(measurementSource(item.text));
+    for (const m of scan.measurements) {
+      if (m.lineRef) continue;
+      add(m.value, { unit: m.unit, role: m.role, dimension: dimensionOfUnit(m.unit) ?? m.hint });
+    }
     for (const text of strings) {
-      const scan = scanMeasurements(text);
-      for (const m of scan.measurements) {
-        if (m.lineRef) continue;
-        add(m.value, { unit: m.unit, role: m.role, dimension: dimensionOfUnit(m.unit) ?? m.hint });
-      }
       for (const t of identityTokens(text)) ids.add(normalizeId(t.text));
       for (const w of wordTokens(text)) words.add(normalizeId(w));
     }

@@ -88,8 +88,9 @@ export interface FailureRecord {
  */
 export interface RejectedOutput {
   readonly untrusted: true;
-  readonly sha256: string;
-  readonly length: number;
+  /** Null when the material was withheld: a digest of a short secret would let a reader confirm a guess. */
+  readonly sha256: string | null;
+  readonly length: number | null;
   readonly untrustedText: string | null;
   readonly withheld: 'SENSITIVE_CONTENT' | null;
 }
@@ -147,11 +148,11 @@ interface RecordCommon {
   readonly advisory: true;
   readonly inference: {
     /**
-     * `LIVE_PROVIDER` only when the production adapter attested its own transport (no overridden fetch or endpoint) AND a
-     * response was received. Anything else that produced a response is `SIMULATED`, whatever the provider claims about itself.
+     * AI-01 authorises no live inference, so a response is always `SIMULATED` whatever the provider class, host, prototype or
+     * claimed kind. A trusted composition that could ever report live inference is an AI-02 proposal, not implemented here.
      */
-    readonly mode: 'LIVE_PROVIDER' | 'SIMULATED' | 'NONE';
-    readonly liveInference: boolean;
+    readonly mode: 'SIMULATED' | 'NONE';
+    readonly liveInference: false;
     /** Requests handed to the provider adapter (including ones whose outcome is unknown). */
     readonly providerCalls: number;
     readonly notice: string;
@@ -167,14 +168,14 @@ interface RecordCommon {
   };
   /**
    * Four separate things: what the provider CLAIMS to be, where it says it was configured to call, whether a response was
-   * actually OBSERVED, and the classification SDRIS TRUSTS (decided by the application from the attested adapter, never by the provider).
+   * actually OBSERVED, and the classification SDRIS TRUSTS (decided by the application, never by the provider; in AI-01 always SIMULATED).
    */
   readonly provenance: {
     readonly claimedProvider: string;
     readonly configuredEndpointHost: string | null;
     readonly responseObserved: boolean;
-    readonly executionMode: 'SIMULATED' | 'REAL_ATTESTED_TRANSPORT';
-    readonly transportAttested: boolean;
+    readonly executionMode: 'SIMULATED';
+    readonly transportAttested: false;
     readonly note: string;
   };
   readonly revisions: {
