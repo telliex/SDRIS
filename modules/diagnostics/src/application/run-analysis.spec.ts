@@ -720,7 +720,7 @@ test('the record is versioned, advisory and JSON-serialisable; a one-shot helper
     model: 'm',
     pricing: PRICING,
   });
-  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/5');
+  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/6');
   assert.equal(record.revisions.prompt, 'sdris-ai-prompt/4');
   assert.equal(record.revisions.outputSchema, 'sdris.ai-analysis-output/2');
   assert.equal(record.revisions.pricing, 'test-prices/1');

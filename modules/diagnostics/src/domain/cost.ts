@@ -10,6 +10,9 @@ export interface AnalysisPricing {
 /** Display rounding only (nine decimals). Budget decisions are always taken on the unrounded values. */
 const display = (n: number): number => Math.round(n * 1e9) / 1e9;
 
+/** A reported token count above this is not credible (and could overflow arithmetic): it is treated as unknown, never as usage. */
+export const MAX_REPORTED_TOKENS = 1e12;
+
 /** Unrounded: a sub-micro-dollar budget must not be compared after rounding the cost to zero. */
 export const costOf = (
   inputTokens: number,
@@ -25,8 +28,11 @@ export interface CostRecord {
   readonly complete: boolean;
   /** Worst-case additional charge from requests whose cost is unknown or only partly known. */
   readonly unknownExposureUsd: number;
-  /** Known cost plus unknown exposure: the most this execution can have cost. */
-  readonly maxPossibleUsd: number;
+  /**
+   * Known cost plus unknown exposure, ESTIMATED from the configured prices and bounds. For simulated AI-01 it is a conservative
+   * estimate, not a guaranteed billing maximum and not a production spending cap.
+   */
+  readonly estimatedExposureUsd: number;
   readonly budgetUsd: number;
   readonly pricingLabel: string;
 }
@@ -96,7 +102,7 @@ export class CostLedger {
   recordResponse(usage: ProviderUsage): void {
     // A provider-reported figure that is not a finite, non-negative number is unknown, never zero.
     const clean = (n: number | null): number | null =>
-      typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+      typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= MAX_REPORTED_TOKENS ? n : null;
     const inputTokens = clean(usage.inputTokens);
     const outputTokens = clean(usage.outputTokens);
     const add = (key: 'input' | 'output' | 'reasoning' | 'total', value: number | null) => {
@@ -139,13 +145,18 @@ export class CostLedger {
   }
 
   cost(): CostRecord {
-    const known = display(this.#known);
-    const exposure = display(this.#exposure);
+    // Defence in depth: the bounds above make overflow impossible, but a non-finite figure must never be serialised (as null) next to
+    // a "complete" flag. It becomes an incomplete record with a finite, deliberately huge exposure.
+    const total = (this.#anyKnown ? this.#known : 0) + this.#exposure;
+    const finite =
+      Number.isFinite(this.#known) && Number.isFinite(this.#exposure) && Number.isFinite(total);
+    const known = finite ? display(this.#known) : null;
+    const exposure = finite ? display(this.#exposure) : Number.MAX_VALUE;
     return {
-      knownUsd: this.#anyKnown ? known : this.#complete ? 0 : null,
-      complete: this.#complete,
+      knownUsd: !finite ? null : this.#anyKnown ? known : this.#complete ? 0 : null,
+      complete: this.#complete && finite,
       unknownExposureUsd: exposure,
-      maxPossibleUsd: display((this.#anyKnown ? this.#known : 0) + this.#exposure),
+      estimatedExposureUsd: finite ? display(total) : Number.MAX_VALUE,
       budgetUsd: this.budgetUsd,
       pricingLabel: this.pricing.label,
     };

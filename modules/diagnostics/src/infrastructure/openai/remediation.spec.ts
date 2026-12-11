@@ -247,7 +247,7 @@ test('H-1: ordinary content is still sent, and the declared serial and part numb
   }
 });
 
-test('H-1: content that only appears in the serialised request (not in the screened item strings) is still blocked', async () => {
+test('H-1: a credential-shaped identifier that would only appear in the serialised request is refused before dispatch', async () => {
   const s = await server((_req, res) => ok(res));
   try {
     const snapshot = dimmEccSnapshot();
@@ -255,9 +255,15 @@ test('H-1: content that only appears in the serialised request (not in the scree
       ...snapshot,
       logs: snapshot.logs.map((l) => ({ ...l, parserRevision: 'AKIAABCDEFGHIJKLMNOP' })),
     };
-    const record = await realRunner(s.url).run(tampered, declared);
+    // AI-01R-F4: a credential-shaped identifier is refused before anything is built (the error never echoes it).
+    await assert.rejects(
+      realRunner(s.url).run(tampered, declared),
+      (e: unknown) =>
+        e instanceof Error &&
+        e.name === 'SnapshotValidationError' &&
+        !/AKIA/.test(JSON.stringify(e) + e.message),
+    );
     assert.equal(s.seen.length, 0);
-    assert.equal(record.blocked?.reason, 'SENSITIVE_CONTENT_BLOCKED');
   } finally {
     await s.close();
   }
@@ -292,7 +298,7 @@ test('H-2: a request that was accepted and then disconnected produces exactly ON
     assert.equal(record.cost.complete, false);
     assert.equal(record.cost.knownUsd, null, 'unknown cost must not be reported as zero');
     assert.ok(record.cost.unknownExposureUsd > 0);
-    assert.ok(record.cost.maxPossibleUsd <= 0.09);
+    assert.ok(record.cost.estimatedExposureUsd <= 0.09);
   } finally {
     await s.close();
   }
@@ -447,7 +453,7 @@ test('M-6: cumulative cost accounting distinguishes unknown from zero, handles p
   );
   assert.equal(ledger.cost().complete, false);
   assert.equal(ledger.cost().knownUsd, null);
-  assert.ok(ledger.cost().maxPossibleUsd > 0.1);
+  assert.ok(ledger.cost().estimatedExposureUsd > 0.1);
   const mixed = new CostLedger(PRICING, 1, 10_000, 8_000);
   mixed.recordResponse({
     inputTokens: 1_000,
@@ -457,7 +463,7 @@ test('M-6: cumulative cost accounting distinguishes unknown from zero, handles p
   });
   mixed.recordUnknownAttempt();
   assert.equal(mixed.cost().knownUsd, 0.007);
-  assert.ok(mixed.cost().unknownExposureUsd > 0 && mixed.cost().maxPossibleUsd > 0.007);
+  assert.ok(mixed.cost().unknownExposureUsd > 0 && mixed.cost().estimatedExposureUsd > 0.007);
   assert.equal(mixed.usage().inputTokens, 1_000);
 });
 

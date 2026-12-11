@@ -196,11 +196,11 @@ function snapshotOverrides(source: unknown): Readonly<Record<string, unknown>> {
   if (source === undefined) return Object.freeze(copy);
   if (!isPlainObject(source)) throw new Error('requestOverrides must be a plain object.');
   for (const [key, value] of dataEntries(source, 'requestOverrides')) {
+    // Fixed messages: an unknown key is caller-controlled text and is never echoed.
     if (RESERVED_FIELDS.has(key))
-      throw new Error(`The request field "${key}" is reserved and cannot be overridden.`);
+      throw new Error('An override field is reserved and cannot be overridden.');
     if (key === 'reasoning') {
-      if (!isPlainObject(value))
-        throw new Error('The request field "reasoning" is not an approved override.');
+      if (!isPlainObject(value)) throw new Error('An override field is not an approved override.');
       const inner = dataEntries(value, 'reasoning');
       const effort = inner[0]?.[1];
       if (
@@ -209,10 +209,10 @@ function snapshotOverrides(source: unknown): Readonly<Record<string, unknown>> {
         typeof effort !== 'string' ||
         !/^[a-z]{3,12}$/.test(effort)
       )
-        throw new Error('The request field "reasoning" is not an approved override.');
+        throw new Error('An override field is not an approved override.');
       copy[key] = Object.freeze({ effort });
     } else if (isApprovedOverride(key, value)) copy[key] = value;
-    else throw new Error(`The request field "${key}" is not an approved override.`);
+    else throw new Error('An override field is not an approved override.');
   }
   return Object.freeze(copy);
 }
@@ -222,7 +222,22 @@ function plainJson(value: unknown, depth = 0): unknown {
   if (depth > 32) throw new Error('The request schema is nested too deeply.');
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (Array.isArray(value)) return value.map((v) => plainJson(v, depth + 1));
+  if (Array.isArray(value)) {
+    // No caller-owned method is invoked: the array must be a genuine one, with only index properties that are plain data.
+    if (Object.getPrototypeOf(value) !== Array.prototype)
+      throw new Error('The request schema must be plain JSON data.');
+    const keys = Reflect.ownKeys(value);
+    const out: unknown[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const d = Object.getOwnPropertyDescriptor(value, String(i));
+      if (d === undefined || !('value' in d))
+        throw new Error('The request schema must be plain JSON data.');
+      out.push(plainJson(d.value, depth + 1));
+    }
+    if (keys.length !== value.length + 1)
+      throw new Error('The request schema must be plain JSON data.');
+    return out;
+  }
   if (isPlainObject(value))
     return Object.fromEntries(
       dataEntries(value, 'the request schema').map(([k, v]) => [k, plainJson(v, depth + 1)]),
@@ -396,9 +411,10 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
         combined,
       );
       if (read.tooLarge && response.ok)
+        // Receipt of an oversized body is not proof of a usable, terminally processed result: it may have been billed. UNKNOWN.
         throw new ProviderError(
           'MALFORMED_RESPONSE',
-          'PROCESSED',
+          'UNKNOWN',
           'The provider response was larger than the allowed size.',
           { httpStatus: response.status },
         );

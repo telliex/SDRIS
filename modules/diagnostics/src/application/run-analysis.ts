@@ -183,7 +183,9 @@ interface ConfigSnapshot {
 function snapshotConfig(config: AnalysisRunnerConfig): ConfigSnapshot {
   const pricing = (config.pricing ?? {}) as Partial<AnalysisPricing>;
   const backoff = config.backoff ?? { baseMs: 1_000, maxMs: 30_000 };
-  const provider = config.provider as unknown as Record<string, unknown> | undefined;
+  // The provider object is read ONCE; its method and the receiver it is later called with come from this same object.
+  const providerRef = config.provider;
+  const provider = providerRef as unknown as Record<string, unknown> | undefined;
   return {
     model: config.model,
     pricing: {
@@ -197,7 +199,7 @@ function snapshotConfig(config: AnalysisRunnerConfig): ConfigSnapshot {
     maxAttempts: config.maxAttempts ?? 2,
     backoff: { baseMs: backoff.baseMs, maxMs: backoff.maxMs },
     provider: {
-      ref: config.provider,
+      ref: providerRef,
       analyze: provider?.analyze,
       name: provider?.name,
       kind: provider?.kind,
@@ -312,7 +314,9 @@ function withheldRecord(record: AnalysisRecord): AnalysisRecord {
   const usage = record.usage;
   // Even the identifiers and the timestamp are re-validated: a field that fails its format is replaced by a fixed placeholder.
   const safe = (value: unknown, pattern: RegExp, fallback: string): string =>
-    typeof value === 'string' && pattern.test(value) ? value : fallback;
+    typeof value === 'string' && pattern.test(value) && !screenSensitiveContent([value]).blocked
+      ? value
+      : fallback;
   return {
     schemaVersion: RESULT_SCHEMA_REVISION,
     analysisId: safe(record.analysisId, UUID, '00000000-0000-4000-8000-000000000000'),
@@ -388,7 +392,7 @@ function withheldRecord(record: AnalysisRecord): AnalysisRecord {
       knownUsd: nullable(cost.knownUsd),
       complete: cost.complete === true,
       unknownExposureUsd: count(cost.unknownExposureUsd),
-      maxPossibleUsd: count(cost.maxPossibleUsd),
+      estimatedExposureUsd: count(cost.estimatedExposureUsd),
       budgetUsd: count(cost.budgetUsd),
       pricingLabel: 'withheld',
     },
@@ -549,7 +553,7 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
             : []),
           ...(!cost.complete
             ? [
-                'The cost of this execution is not fully known; see cost.unknownExposureUsd and cost.maxPossibleUsd.',
+                'The cost of this execution is not fully known; see cost.unknownExposureUsd and cost.estimatedExposureUsd.',
               ]
             : []),
           'Simulated execution: this is not evidence of live AI inference.',
@@ -901,7 +905,7 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
     early: { reason: BlockReason; detail: string } | null,
   ): Promise<AnalysisRecord> {
     const record = await execute(snapshot, request, analysisId, early);
-    if (record.blocked?.reason === 'SENSITIVE_CONTENT_BLOCKED') return record;
+    // No early-return path skips this screen: a blocked record is screened like every other one.
     const net = screenSensitiveContent([JSON.stringify(record), ...jsonStringLeaves(record)]);
     return net.blocked ? withheldRecord(record) : record;
   }
@@ -978,21 +982,32 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
       if (running !== undefined)
         return running.fingerprint === fingerprint ? running.promise.then(deepCopy) : conflict();
 
-      const promise = exclusive().then(
-        (record) => {
-          inFlight.delete(key);
-          // The stored master is a frozen copy that no caller ever holds. An unknown outcome IS remembered: the same key returns it
-          // and never executes again. Only results in which nothing was processed (blocked, or definitely not processed) are forgotten.
-          const master = deepFreeze(deepCopy(record));
-          if (cacheable(master)) completed.set(key, { fingerprint, record: master });
-          return master;
-        },
-        (error: unknown) => {
-          inFlight.delete(key);
-          throw error;
-        },
-      );
+      // The key is reserved (and counted) BEFORE `exclusive()` can reach provider code, so a provider that re-enters `run`
+      // synchronously sees this key in flight: it cannot start a second run for it, nor exceed the keyed capacity.
+      let resolveRun: (record: AnalysisRecord) => void = () => undefined;
+      let rejectRun: (error: unknown) => void = () => undefined;
+      const promise = new Promise<AnalysisRecord>((resolve, reject) => {
+        resolveRun = resolve;
+        rejectRun = reject;
+      });
       inFlight.set(key, { fingerprint, promise });
+      const settle = (record: AnalysisRecord) => {
+        inFlight.delete(key);
+        // The stored master is a frozen copy that no caller ever holds. An unknown outcome IS remembered: the same key returns it
+        // and never executes again. Only results in which nothing was processed (blocked, or definitely not processed) are forgotten.
+        const master = deepFreeze(deepCopy(record));
+        if (cacheable(master)) completed.set(key, { fingerprint, record: master });
+        resolveRun(master);
+      };
+      const fail = (error: unknown) => {
+        inFlight.delete(key);
+        rejectRun(error);
+      };
+      try {
+        exclusive().then(settle, fail);
+      } catch (error) {
+        fail(error);
+      }
       return promise.then(deepCopy);
     },
   };

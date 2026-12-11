@@ -23,7 +23,11 @@ export interface ManifestItem {
   readonly key: string;
   readonly kind: ManifestItemKind;
   readonly evidenceClass: EvidenceClass;
-  /** Internal references (never sent to the model) that let a result be traced back to the exact evidence. */
+  /**
+   * Opaque identifiers (never sent to the model) that let a result be traced back to the evidence inside SDRIS. They carry NO raw
+   * artifact hash: a hash of the full log would be derived from content that was never screened (omitted lines may hold secrets).
+   * Identifiers must not embed or be deterministically derived from sensitive raw values.
+   */
   readonly refs: Readonly<Record<string, string | number | null>>;
   readonly source: string;
   readonly lines: readonly [number, number] | null;
@@ -184,7 +188,6 @@ export function prepareInput(
             findingId: finding.id,
             evidenceReferenceId: finding.evidenceReferenceId,
             logId: log.id,
-            contentSha256: log.sha256,
           },
           source,
           lines: [finding.lineStart, finding.lineEnd],
@@ -216,7 +219,7 @@ export function prepareInput(
           key,
           kind: 'TEST_RESULT',
           evidenceClass: 'SOURCE_OBSERVATION',
-          refs: { testResultId: result.id, logId: log.id, contentSha256: log.sha256 },
+          refs: { testResultId: result.id, logId: log.id },
           source,
           lines: [result.lineStart, result.lineEnd],
           text: text.text,
@@ -241,7 +244,7 @@ export function prepareInput(
           key,
           kind: 'UNPARSED_SECTION',
           evidenceClass: 'SOURCE_OBSERVATION',
-          refs: { logId: log.id, contentSha256: log.sha256, lineStart: section.lineStart },
+          refs: { logId: log.id, lineStart: section.lineStart },
           source,
           lines: [section.lineStart, section.lineEnd],
           text: text.text,

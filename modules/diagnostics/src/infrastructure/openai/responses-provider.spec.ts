@@ -372,7 +372,7 @@ test('a response body is never copied into an error', async () => {
   }
 });
 
-test('malformed successes are unusable: not JSON is UNKNOWN, no output text and oversized are PROCESSED, a failed status is UNKNOWN', async () => {
+test('malformed successes are unusable: not JSON is UNKNOWN, no output text is PROCESSED, oversized is UNKNOWN, a failed status is UNKNOWN', async () => {
   const bodies: {
     name: string;
     send: (res: http.ServerResponse) => void;
@@ -400,7 +400,7 @@ test('malformed successes are unusable: not JSON is UNKNOWN, no output text and 
       send: (res) => json(res, 200, okBody('x'.repeat(5_000))),
       options: { maxResponseBytes: 1_024 },
       category: 'MALFORMED_RESPONSE',
-      certainty: 'PROCESSED',
+      certainty: 'UNKNOWN',
     },
     {
       name: 'failed status',
@@ -563,7 +563,7 @@ test('an endless response is cut at the size limit while streaming, not buffered
       ),
     );
     assert.equal(error.category, 'MALFORMED_RESPONSE');
-    assert.equal(error.certainty, 'PROCESSED');
+    assert.equal(error.certainty, 'UNKNOWN');
     assert.ok(written < 20_000_000, `the adapter kept reading (${written} bytes written)`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

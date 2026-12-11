@@ -11,10 +11,12 @@
  * checks, separate untrusted rationales, provenance fields, projection fingerprint), prompt and validation rules to `/4`. The
  * output schema stays `/2`. AI-01R-F3 moved the record to `/5` (simulated-only provenance, withheld rejected output has no digest, safe
  * fallback fields), the manifest to `/4` (screening is part of its contract) and the validation rules to `/5` (measurement grounding
- * only from source content); the prompt and the output schema are unchanged.
+ * only from source content); the prompt and the output schema are unchanged. AI-01R-F4 moved the record to `/6` (`cost.maxPossibleUsd`
+ * is renamed `estimatedExposureUsd`: an estimate, not a billing cap), the manifest to `/5` (no raw artifact hash in `refs`) and the
+ * validation rules to `/6` (batch metadata and counts never ground a measurement).
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
-export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/5';
-export const MANIFEST_REVISION = 'sdris.ai-input-manifest/4';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/5';
+export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
+export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/6';

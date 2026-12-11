@@ -9,7 +9,9 @@ export type SensitiveCategory =
   | 'CREDENTIAL_ASSIGNMENT'
   | 'URL_CREDENTIALS'
   | 'EMAIL_ADDRESS'
-  | 'HIGH_ENTROPY_TOKEN';
+  | 'HIGH_ENTROPY_TOKEN'
+  /** Supported encodings were still unfolding when the bounded decoder stopped: the text cannot be assessed, so it is not safe. */
+  | 'UNRESOLVED_ENCODING';
 
 export interface SensitiveHit {
   readonly category: SensitiveCategory;
@@ -26,6 +28,19 @@ export interface ScreeningResult {
 const Q = '(?:\\\\?["\'])?';
 const NAMES =
   'pass(?:word|wd|phrase)?|pwd|secret|api[ _-]?key|access[ _-]?key|(?:access|auth|refresh|session|bearer|api)[ _-]?token|client[ _-]?secret|private[ _-]?key|token|credential';
+/** Credential names whose letters may be separated by whitespace or line breaks ("pass\nword=..."). The value is read as usual. */
+const FRAGMENT_NAMES = [
+  'password',
+  'passwd',
+  'passphrase',
+  'pwd',
+  'secret',
+  'apikey',
+  'token',
+  'credential',
+]
+  .map((n) => [...n].join('\\s*'))
+  .join('|');
 const MASK =
   '(?!(?:\\*+|x+|\\.+|#+|-+|null|none|nil|empty|unset|undefined|required|hidden|redacted|masked|removed|n/a|true|false)(?:[\\s"\',;\\\\]|$))';
 
@@ -61,6 +76,19 @@ const RULES: readonly Rule[] = [
   {
     category: 'CREDENTIAL_ASSIGNMENT',
     pattern: new RegExp(`\\b(?:${NAMES})s?${Q}\\s*[:=]\\s*${Q}${MASK}[^\\s"',;\\\\]{1,}`, 'gi'),
+  },
+  {
+    // A bearer token split by line breaks or spaces into chunks of eight or more characters, with a digit somewhere in it.
+    category: 'BEARER_CREDENTIAL',
+    pattern:
+      /\bBearer\s+(?=(?:[A-Za-z0-9._~+/=-]+\s+){0,3}[A-Za-z0-9._~+/=-]*\d)(?:[A-Za-z0-9._~+/=-]{8,}\s+){1,3}[A-Za-z0-9._~+/=-]{4,}/g,
+  },
+  {
+    category: 'CREDENTIAL_ASSIGNMENT',
+    pattern: new RegExp(
+      `\\b(?:${FRAGMENT_NAMES})s?${Q}\\s*[:=]\\s*${Q}${MASK}[^\\s"',;\\\\]{1,}`,
+      'gi',
+    ),
   },
   {
     // "password is Hunter2xyz": only when the value looks like a secret (it contains a digit), so "password is incorrect" passes.
@@ -113,7 +141,8 @@ function viewsOf(text: string): { readonly plain: string[]; readonly joined: str
   };
 }
 
-const MAX_BASES = 24;
+const MAX_BASES = 64;
+const MAX_ROUNDS = 8;
 
 /** One step of each decoding, applied to one text. Each is cheap and total (it never throws). */
 function decodeSteps(text: string): string[] {
@@ -142,19 +171,30 @@ function decodeSteps(text: string): string[] {
  * repeatedly until nothing new appears (bounded), so layered encodings in any order (`%5Cu0070`, `\\u0070`, full-width letters
  * behind an escape) are seen as written. Decoding comes before the whitespace and invisible-character views.
  */
-function views(text: string): { readonly plain: string[]; readonly joined: string[] } {
+function views(text: string): {
+  readonly plain: string[];
+  readonly joined: string[];
+  readonly exhausted: boolean;
+} {
   const bases = new Set<string>([text]);
   let frontier = [text];
-  for (let round = 0; round < 4 && frontier.length > 0 && bases.size < MAX_BASES; round += 1) {
+  let round = 0;
+  let capped = false;
+  for (; round < MAX_ROUNDS && frontier.length > 0; round += 1) {
     const next: string[] = [];
     for (const base of frontier)
       for (const step of decodeSteps(base))
-        if (!bases.has(step) && bases.size < MAX_BASES) {
-          bases.add(step);
-          next.push(step);
+        if (!bases.has(step)) {
+          if (bases.size >= MAX_BASES) capped = true;
+          else {
+            bases.add(step);
+            next.push(step);
+          }
         }
     frontier = next;
   }
+  // Still unfolding when the limit was reached: the content cannot be assessed, which is never treated as safe.
+  const exhausted = capped || frontier.length > 0;
   const plain: string[] = [];
   const joined: string[] = [];
   for (const base of bases) {
@@ -162,7 +202,7 @@ function views(text: string): { readonly plain: string[]; readonly joined: strin
     plain.push(...v.plain);
     joined.push(v.joined);
   }
-  return { plain, joined };
+  return { plain, joined, exhausted };
 }
 
 /**
@@ -175,6 +215,8 @@ export function screenSensitiveContent(texts: readonly string[]): ScreeningResul
   const totals = new Map<SensitiveCategory, number>();
   for (const text of texts) {
     const v = views(text);
+    if (v.exhausted)
+      totals.set('UNRESOLVED_ENCODING', (totals.get('UNRESOLVED_ENCODING') ?? 0) + 1);
     for (const rule of RULES) {
       let best = 0;
       for (const view of v.plain) best = Math.max(best, view.match(rule.pattern)?.length ?? 0);

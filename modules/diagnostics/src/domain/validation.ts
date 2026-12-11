@@ -170,8 +170,11 @@ function buildScope(items: readonly ManifestItem[]): Scope {
   for (const item of items) {
     const strings = scopeStrings(item);
     all.push(...strings);
-    // Quantities come from the source excerpt only (typed counts below are the only other source).
-    const scan = scanMeasurements(measurementSource(item.text));
+    // Quantities come from SOURCE observations only. Batch metadata (rejected-entry counts, log counts, coverage) describes the
+    // import, not the hardware, and never grounds a measured value. A finding's typed occurrence count is the only other source.
+    const scan = scanMeasurements(
+      item.evidenceClass === 'SOURCE_OBSERVATION' ? measurementSource(item.text) : '',
+    );
     for (const m of scan.measurements) {
       if (m.lineRef) continue;
       add(m.value, { unit: m.unit, role: m.role, dimension: dimensionOfUnit(m.unit) ?? m.hint });
@@ -180,7 +183,10 @@ function buildScope(items: readonly ManifestItem[]): Scope {
       for (const t of identityTokens(text)) ids.add(normalizeId(t.text));
       for (const w of wordTokens(text)) words.add(normalizeId(w));
     }
-    if (typeof item.attributes.occurrenceCount === 'number')
+    if (
+      item.evidenceClass === 'SOURCE_OBSERVATION' &&
+      typeof item.attributes.occurrenceCount === 'number'
+    )
       add(String(item.attributes.occurrenceCount), { unit: '', role: 'COUNT', dimension: null });
     if (item.lines !== null)
       for (let n = item.lines[0]; n <= Math.min(item.lines[1], item.lines[0] + 1000); n += 1)

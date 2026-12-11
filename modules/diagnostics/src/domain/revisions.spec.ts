@@ -24,9 +24,9 @@ const PINNED = {
 test('revision names', () => {
   assert.equal(PROMPT_REVISION, 'sdris-ai-prompt/4');
   assert.equal(OUTPUT_SCHEMA_REVISION, 'sdris.ai-analysis-output/2');
-  assert.equal(RESULT_SCHEMA_REVISION, 'sdris.ai-analysis-record/5');
-  assert.equal(MANIFEST_REVISION, 'sdris.ai-input-manifest/4');
-  assert.equal(VALIDATION_RULES_REVISION, 'sdris-ai-validation/5');
+  assert.equal(RESULT_SCHEMA_REVISION, 'sdris.ai-analysis-record/6');
+  assert.equal(MANIFEST_REVISION, 'sdris.ai-input-manifest/5');
+  assert.equal(VALIDATION_RULES_REVISION, 'sdris-ai-validation/6');
 });
 
 test('the prompt text is pinned to its revision', () => {

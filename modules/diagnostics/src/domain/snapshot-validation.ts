@@ -1,4 +1,5 @@
 import type { EvidenceSnapshot } from './evidence-snapshot';
+import { screenSensitiveContent } from './screening';
 
 export interface SnapshotIssue {
   /** A JSON-path-like location (`$.logs[0].findings[2].lineStart`). Never contains a value from the snapshot. */
@@ -58,6 +59,8 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
   const idStr = (v: unknown, path: string): boolean => {
     if (typeof v !== 'string' || !ID_PATTERN.test(v))
       return (bad(path, 'NOT_AN_IDENTIFIER'), false);
+    // An identifier is copied into records: one that looks like a credential is refused (the code never echoes the value).
+    if (screenSensitiveContent([v]).blocked) return (bad(path, 'SENSITIVE_IDENTIFIER'), false);
     return true;
   };
   const nullableStr = (v: unknown, path: string) => {
@@ -116,6 +119,8 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
       bad(`${p}.sha256`, 'NOT_A_SHA256');
     if (typeof raw.parserRevision !== 'string' || !REVISION_PATTERN.test(raw.parserRevision))
       bad(`${p}.parserRevision`, 'NOT_AN_IDENTIFIER');
+    else if (screenSensitiveContent([raw.parserRevision]).blocked)
+      bad(`${p}.parserRevision`, 'SENSITIVE_IDENTIFIER');
     oneOf(raw.status, `${p}.status`, LOG_STATUS);
     const lc = int(raw.lineCount, `${p}.lineCount`, 0);
     const rc = int(raw.recognizedLineCount, `${p}.recognizedLineCount`, 0);
