@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { newEntityId } from '@sdris/shared-kernel';
 import { actionById } from '../domain/actions';
+import { deepCopy, deepFreeze } from '../domain/freeze';
 import { canonicalJson, sha256Hex } from '../domain/canonical';
 import { CostLedger, costOf, type AnalysisPricing } from '../domain/cost';
 import type { EvidenceSnapshot } from '../domain/evidence-snapshot';
@@ -8,6 +9,7 @@ import {
   assessSufficiency,
   fingerprintSnapshot,
   prepareInput,
+  projectionFingerprint,
   type InputManifest,
 } from '../domain/input-manifest';
 import { DEFAULT_ANALYSIS_LIMITS, estimateTokens, type AnalysisLimits } from '../domain/limits';
@@ -29,6 +31,7 @@ import type {
   RejectedOutput,
   ResolvedCitation,
   RetryStoppedBy,
+  UntrustedRationale,
 } from '../domain/result';
 import {
   MANIFEST_REVISION,
@@ -119,8 +122,15 @@ export interface AnalysisRunner {
 
 const HARD_MAX_ATTEMPTS = 3;
 const REJECTED_TEXT_MAX = 8_000;
-const COMPLETED_CACHE_MAX = 100;
+/** Fail-closed bounds: when full, new work is refused; nothing is evicted, so replay protection is never silently lost. */
+const COMPLETED_CACHE_MAX = 1_000;
 const UNRESOLVED_MAX = 200;
+/** Conservative allowance for protocol framing and fields the estimate does not see. An estimate, never a bill. */
+const REQUEST_OVERHEAD_TOKENS = 256;
+const PROVIDER_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+const HOST_NAME = /^[A-Za-z0-9.:-]{1,253}$/;
+/** Provider-returned identifiers are accepted only as opaque tokens. */
+const SAFE_RESPONSE_ID = /^[A-Za-z0-9_.:/-]{1,128}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
 
@@ -191,12 +201,19 @@ function validateRunnerConfig(config: AnalysisRunnerConfig, limits: AnalysisLimi
     issues.push({ field: 'backoff.maxMs', code: 'OUT_OF_RANGE' });
   if (typeof config.provider?.analyze !== 'function')
     issues.push({ field: 'provider', code: 'MISSING' });
+  else {
+    const p = config.provider as { name?: unknown; kind?: unknown; endpointHost?: unknown };
+    if (typeof p.name !== 'string' || !PROVIDER_NAME.test(p.name))
+      issues.push({ field: 'provider.name', code: 'INVALID_FORMAT' });
+    if (p.kind !== 'REAL' && p.kind !== 'DETERMINISTIC_TEST')
+      issues.push({ field: 'provider.kind', code: 'INVALID_FORMAT' });
+    if (
+      p.endpointHost !== undefined &&
+      (typeof p.endpointHost !== 'string' || !HOST_NAME.test(p.endpointHost))
+    )
+      issues.push({ field: 'provider.endpointHost', code: 'INVALID_FORMAT' });
+  }
   if (issues.length > 0) throw new AnalysisConfigError(issues);
-}
-
-function boundedSet<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
-  map.set(key, value);
-  while (map.size > max) map.delete(map.keys().next().value as K);
 }
 
 function mergeHits(...lists: readonly (readonly SensitiveHit[])[]): SensitiveHit[] {
@@ -221,39 +238,101 @@ function screenProviderRequest(instructions: string, input: string): ScreeningRe
   return screenSensitiveContent(texts);
 }
 
-/** Replaces a record that failed the final serialisation screen by one that carries no analysis content at all. */
+/**
+ * Replaces a record that failed the final serialisation screen. It is REBUILT from a whitelist of fields that are fixed,
+ * validated identifiers or counts; nothing is spread from the failing record. The original failure certainty is preserved:
+ * a withheld record never claims "processed" when the outcome was unknown or definitely not processed.
+ */
 function withheldRecord(record: AnalysisRecord): AnalysisRecord {
+  const certainty: ProviderOutcomeCertainty =
+    record.failure?.certainty ??
+    (record.provenance.responseObserved
+      ? 'PROCESSED'
+      : record.inference.providerCalls > 0
+        ? 'UNKNOWN'
+        : 'DEFINITE_NOT_PROCESSED');
   return {
-    ...record,
+    schemaVersion: RESULT_SCHEMA_REVISION,
+    analysisId: record.analysisId,
+    batchId: record.batchId,
+    createdAt: record.createdAt,
     status: 'FAILED',
-    validationStatus: 'NOT_VALIDATED',
-    output: null,
-    rejectedOutput: null,
-    validation: null,
-    resolvedCitations: [],
-    approvedChecks: [],
+    advisory: true,
+    authority: record.authority,
+    inference: {
+      mode: record.inference.mode,
+      liveInference: record.inference.liveInference,
+      providerCalls: record.inference.providerCalls,
+      notice: 'The record was withheld by the final serialisation screen.',
+    },
+    provider: {
+      name: 'withheld',
+      claimedKind: record.provider.claimedKind,
+      modelRequested: record.provider.modelRequested,
+      modelResolved: null,
+      responseId: null,
+      store: false,
+    },
+    provenance: {
+      claimedProvider: 'withheld',
+      configuredEndpointHost: null,
+      responseObserved: record.provenance.responseObserved,
+      executionMode: record.provenance.executionMode,
+      transportAttested: record.provenance.transportAttested,
+      note: 'The record was withheld by the final serialisation screen.',
+    },
+    revisions: {
+      record: RESULT_SCHEMA_REVISION,
+      prompt: PROMPT_REVISION,
+      outputSchema: OUTPUT_SCHEMA_REVISION,
+      validationRules: VALIDATION_RULES_REVISION,
+      manifest: MANIFEST_REVISION,
+      parser: [],
+      pricing: 'withheld',
+    },
+    evidenceSnapshotFingerprint: null,
+    input: {
+      manifestFingerprint: null,
+      truncated: record.input.truncated,
+      itemCount: record.input.itemCount,
+      estimatedInputTokens: record.input.estimatedInputTokens,
+      manifest: null,
+    },
     insufficiency: null,
     blocked: null,
-    evidenceSnapshotFingerprint: null,
-    provider: { ...record.provider, modelResolved: null, responseId: null },
-    revisions: { ...record.revisions, pricing: 'withheld' },
-    cost: { ...record.cost, pricingLabel: 'withheld' },
-    input: { ...record.input, manifestFingerprint: null, manifest: null },
     failure: {
       category: 'INTERNAL',
-      certainty: 'PROCESSED',
+      certainty,
       detail: 'The finished record matched a sensitive-content pattern and was withheld.',
       httpStatus: null,
       cancellationOrigin: null,
       retryAfterMs: null,
       retryStoppedBy: null,
     },
-  } as AnalysisRecord;
+    approvedChecks: [],
+    untrustedRationales: [],
+    applicationLimitations: ['The record was withheld by the final serialisation screen.'],
+    usage: record.usage,
+    cost: { ...record.cost, pricingLabel: 'withheld' },
+    latencyMs: record.latencyMs,
+    syntheticDataDeclared: record.syntheticDataDeclared,
+    validationStatus: 'NOT_VALIDATED',
+    output: null,
+    rejectedOutput: null,
+    validation: null,
+    resolvedCitations: [],
+  };
 }
 
 export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunner {
   const limits: AnalysisLimits = { ...DEFAULT_ANALYSIS_LIMITS, ...config.limits };
   validateRunnerConfig(config, limits);
+  /** What the provider said about itself, captured ONCE: a later change to the provider object cannot alter a record. */
+  const claimed = {
+    name: config.provider.name,
+    kind: config.provider.kind,
+    host: ((config.provider as { endpointHost?: string }).endpointHost ?? null) as string | null,
+  };
   const clock = config.clock ?? defaultClock;
   const deadlineMs = config.deadlineMs ?? 240_000;
   const attemptTimeoutMs = config.attemptTimeoutMs ?? 120_000;
@@ -274,13 +353,16 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
     early: { reason: BlockReason; detail: string } | null,
   ): Promise<AnalysisRecord> {
     const startedMonotonic = clock.monotonicMs();
-    const snapshotFingerprint = fingerprintSnapshot(snapshot);
     const prepared = prepareInput(snapshot, limits);
     const manifest = prepared.manifest;
     const prompt = buildPrompt(manifest);
-    const estimatedInputTokens = estimateTokens(
-      Buffer.byteLength(prompt.instructions) + Buffer.byteLength(prompt.input),
-    );
+    // Counts the instructions, the payload and the serialised output schema (all sent), in UTF-8 bytes, plus a fixed allowance for framing.
+    const estimatedInputTokens =
+      estimateTokens(
+        Buffer.byteLength(prompt.instructions) +
+          Buffer.byteLength(prompt.input) +
+          Buffer.byteLength(JSON.stringify(OUTPUT_JSON_SCHEMA)),
+      ) + REQUEST_OVERHEAD_TOKENS;
     const provider = config.provider;
     const attested = isRealTransportAttested(provider);
     const ledger = new CostLedger(
@@ -311,6 +393,14 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
           confirmedDiagnosis: false as const,
           engineerApprovedRca: false as const,
           semanticSupportVerified: false as const,
+          prose: 'UNTRUSTED_ADVISORY_TEXT' as const,
+          forbiddenDecisions: [
+            'CONFIRMED_RCA',
+            'APPROVED_REPAIR',
+            'MANUFACTURING_PASS_FAIL',
+            'SHIPMENT_CLEARANCE',
+            'RELEASE_AUTHORIZATION',
+          ] as const,
         },
         inference: {
           mode: receivedResponse
@@ -327,14 +417,17 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
             : 'Simulated or unattested provider: not evidence of live inference.',
         },
         provider: {
-          name: provider.name,
-          claimedKind: provider.kind,
+          name: claimed.name,
+          claimedKind: claimed.kind,
           modelRequested: config.model,
           modelResolved,
           responseId,
           store: false as const,
         },
         provenance: {
+          claimedProvider: claimed.name,
+          configuredEndpointHost: claimed.host,
+          responseObserved: receivedResponse,
           executionMode: attested ? ('REAL_ATTESTED_TRANSPORT' as const) : ('SIMULATED' as const),
           transportAttested: attested,
           note: attested
@@ -350,7 +443,9 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
           parser: manifestVisible ? manifest.parserRevisions : [],
           pricing: config.pricing.label,
         },
-        evidenceSnapshotFingerprint: manifestVisible ? snapshotFingerprint : null,
+        evidenceSnapshotFingerprint: manifestVisible
+          ? projectionFingerprint(snapshot, manifest.fingerprint)
+          : null,
         input: {
           manifestFingerprint: manifestVisible ? manifest.fingerprint : null,
           truncated: manifest.truncated,
@@ -362,6 +457,7 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
         blocked: null,
         failure: null,
         approvedChecks: [] as readonly ApprovedCheck[],
+        untrustedRationales: [] as readonly UntrustedRationale[],
         applicationLimitations: [
           'AI output is advisory and unconfirmed; it is not an engineer decision, an RCA conclusion or an official PASS/FAIL.',
           ...(manifest.truncated
@@ -412,6 +508,11 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
         'The caller must declare that the evidence is synthetic.',
       );
 
+    if (unresolvedUnknown.size >= UNRESOLVED_MAX && !unresolvedUnknown.has(snapshot.batchId))
+      return blocked(
+        'UNKNOWN_OUTCOME_TRACKING_FULL',
+        'The in-memory record of unresolved unknown outcomes is full. No new execution is started: an unknown outcome could no longer be remembered (restart-safe tracking needs AI-02 persistence).',
+      );
     const unresolved = unresolvedUnknown.get(snapshot.batchId);
     const intent = request.intent ?? { kind: 'NEW' as const };
     if (intent.kind === 'RE_EXECUTE_AFTER_UNKNOWN_OUTCOME') {
@@ -493,8 +594,6 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
         stoppedBy = 'DEADLINE';
         break;
       }
-      // The explicit re-execution intent is consumed only when a provider request is actually about to be made.
-      unresolvedUnknown.delete(snapshot.batchId);
       attempts = attempt;
       providerCalls += 1;
       const controller = new AbortController();
@@ -589,8 +688,7 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
       detail: string,
       extra: { httpStatus?: number | null; origin?: CancellationOrigin | null } = {},
     ): AnalysisRecord => {
-      if (certainty === 'UNKNOWN')
-        boundedSet(unresolvedUnknown, snapshot.batchId, analysisId, UNRESOLVED_MAX);
+      if (certainty === 'UNKNOWN') unresolvedUnknown.set(snapshot.batchId, analysisId);
       return {
         ...common('FAILED'),
         ...unvalidated,
@@ -616,8 +714,18 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
     }
 
     receivedResponse = true;
-    modelResolved = result.modelResolved;
-    responseId = result.responseId;
+    // Provider-controlled strings are accepted only as opaque tokens; anything else is dropped, never recorded.
+    modelResolved =
+      result.modelResolved !== null && SAFE_RESPONSE_ID.test(result.modelResolved)
+        ? result.modelResolved
+        : null;
+    responseId =
+      result.responseId !== null && SAFE_RESPONSE_ID.test(result.responseId)
+        ? result.responseId
+        : null;
+    // A deliberate re-execution that obtained a response resolves the earlier unknown outcome; a failed or blocked one never does.
+    if (intent.kind === 'RE_EXECUTE_AFTER_UNKNOWN_OUTCOME')
+      unresolvedUnknown.delete(snapshot.batchId);
     ledger.recordResponse(result.usage);
 
     if (result.kind === 'REFUSED')
@@ -664,14 +772,28 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
         refs: i.refs,
         lines: i.lines,
       }));
-    const approvedChecks: ApprovedCheck[] = checked.output.suggestedChecks.map((c) => ({
-      actionId: c.actionId,
-      safety: 'READ_ONLY',
-      summary: actionById(c.actionId)?.summary ?? '',
-      target: c.target === '' ? null : c.target,
-      purpose: c.purpose,
-      hypothesisIndexes: c.hypothesisIndexes,
-    }));
+    // Every field of an approved check is SDRIS-owned (the catalog) or a validated identifier. The model's words about a check are
+    // kept apart, marked untrusted, and never copied into the approved action.
+    const approvedChecks: ApprovedCheck[] = checked.output.suggestedChecks.map((c) => {
+      const action = actionById(c.actionId);
+      return {
+        actionId: c.actionId,
+        safety: 'READ_ONLY',
+        label: action?.summary ?? '',
+        purpose: action?.purpose ?? '',
+        target: c.target === '' ? null : c.target,
+        hypothesisIndexes: c.hypothesisIndexes,
+        executable: false,
+        autoExecuted: false,
+      };
+    });
+    const untrustedRationales: UntrustedRationale[] = checked.output.suggestedChecks.map(
+      (c, index) => ({
+        checkIndex: index,
+        untrusted: true,
+        text: c.purpose,
+      }),
+    );
     const insufficient = checked.output.outcome === 'INSUFFICIENT_EVIDENCE';
     return {
       ...common(insufficient ? 'INSUFFICIENT_EVIDENCE' : 'COMPLETED'),
@@ -681,6 +803,7 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
       validation: checked.validation,
       resolvedCitations,
       approvedChecks,
+      untrustedRationales,
       insufficiency: insufficient
         ? {
             source: 'MODEL',
@@ -743,20 +866,29 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
           reason: 'IDEMPOTENCY_KEY_CONFLICT',
           detail: 'The idempotency key was already used with different input.',
         });
+      // Replay protection is never silently lost: when the table of remembered results is full, a NEW key is refused (nothing is evicted).
+      if (!completed.has(key) && !inFlight.has(key) && completed.size >= COMPLETED_CACHE_MAX)
+        return executeSealed(snapshot, request, analysisId, {
+          reason: 'IDEMPOTENCY_CAPACITY_REACHED',
+          detail:
+            'The in-memory idempotency table is full. No new keyed execution is started (restart-safe idempotency needs AI-02 persistence).',
+        });
+      // Callers always receive their own deep copy: mutating a returned record can never change a stored or shared result.
       const done = completed.get(key);
-      if (done !== undefined) return done.fingerprint === fingerprint ? done.record : conflict();
+      if (done !== undefined)
+        return done.fingerprint === fingerprint ? deepCopy(done.record) : conflict();
       const running = inFlight.get(key);
       if (running !== undefined)
-        return running.fingerprint === fingerprint ? running.promise : conflict();
+        return running.fingerprint === fingerprint ? running.promise.then(deepCopy) : conflict();
 
       const promise = exclusive().then(
         (record) => {
           inFlight.delete(key);
-          // An unknown outcome IS remembered: the same key returns it and never executes again. Only results in which nothing was
-          // processed (blocked, or definitely not processed) are forgotten, because repeating them cannot duplicate an inference.
-          if (cacheable(record))
-            boundedSet(completed, key, { fingerprint, record }, COMPLETED_CACHE_MAX);
-          return record;
+          // The stored master is a frozen copy that no caller ever holds. An unknown outcome IS remembered: the same key returns it
+          // and never executes again. Only results in which nothing was processed (blocked, or definitely not processed) are forgotten.
+          const master = deepFreeze(deepCopy(record));
+          if (cacheable(master)) completed.set(key, { fingerprint, record: master });
+          return master;
         },
         (error: unknown) => {
           inFlight.delete(key);
@@ -764,7 +896,7 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
         },
       );
       inFlight.set(key, { fingerprint, promise });
-      return promise;
+      return promise.then(deepCopy);
     },
   };
 }

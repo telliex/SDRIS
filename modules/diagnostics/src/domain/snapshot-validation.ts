@@ -37,6 +37,8 @@ const LOG_STATUS = ['ANALYZED', 'UNSUPPORTED'];
 
 /** Identifiers are opaque tokens: a caller-chosen id can never carry free text into a record. */
 const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** A parser revision is an opaque version token (it may contain a slash, as in `sdris-evidence-rules/2`). */
+const REVISION_PATTERN = /^[A-Za-z0-9_.:/-]{1,128}$/;
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -112,7 +114,8 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
     str(raw.name, `${p}.name`, SNAPSHOT_LIMITS.maxShortChars);
     if (typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(raw.sha256))
       bad(`${p}.sha256`, 'NOT_A_SHA256');
-    str(raw.parserRevision, `${p}.parserRevision`, 128);
+    if (typeof raw.parserRevision !== 'string' || !REVISION_PATTERN.test(raw.parserRevision))
+      bad(`${p}.parserRevision`, 'NOT_AN_IDENTIFIER');
     oneOf(raw.status, `${p}.status`, LOG_STATUS);
     const lc = int(raw.lineCount, `${p}.lineCount`, 0);
     const rc = int(raw.recognizedLineCount, `${p}.recognizedLineCount`, 0);

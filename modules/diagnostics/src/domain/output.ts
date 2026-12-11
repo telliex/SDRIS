@@ -1,4 +1,5 @@
 import { ACTION_IDS, TARGET_PATTERN, type ActionId } from './actions';
+import { deepFreeze } from './freeze';
 
 export const COMPONENT_CLASSES = [
   'MEMORY',
@@ -64,7 +65,7 @@ const STRING = { type: 'string' } as const;
  * supported); the application validator enforces them. Revision /2 replaces free-text checks with catalog actions and adds a
  * constrained hypothesis status and a required uncertainty statement.
  */
-export const OUTPUT_JSON_SCHEMA = {
+export const OUTPUT_JSON_SCHEMA = deepFreeze({
   type: 'object',
   additionalProperties: false,
   required: [
@@ -150,7 +151,7 @@ export const OUTPUT_JSON_SCHEMA = {
     },
     limitations: { type: 'array', minItems: 1, maxItems: 8, items: STRING },
   },
-} as const;
+} as const);
 
 export const OUTPUT_SCHEMA_NAME = 'sdris_ai_analysis_output_2';
 

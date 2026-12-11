@@ -356,8 +356,8 @@ export function checkOf(over: Record<string, unknown> = {}): Record<string, unkn
 export function validOutput(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     outcome: 'ANALYSIS',
-    summary: 'The evidence shows memory ECC events on a labelled slot.',
-    observations: [{ text: 'The log records ECC events.', evidenceKeys: ['E2'] }],
+    summary: 'The prepared evidence was reviewed and is summarised here as advisory text.',
+    observations: [{ text: 'The cited evidence line was reviewed.', evidenceKeys: ['E2'] }],
     hypotheses: [],
     suggestedChecks: [],
     missingEvidence: [],

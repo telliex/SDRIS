@@ -179,6 +179,18 @@ async function readBounded(
   return { text: Buffer.concat(chunks).toString('utf8'), tooLarge: false };
 }
 
+function copyOverrides(
+  source: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  const copy: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(source)) {
+    if (key === 'reasoning')
+      copy[key] = Object.freeze({ effort: (value as { effort: string }).effort });
+    else copy[key] = value;
+  }
+  return Object.freeze(copy);
+}
+
 /**
  * OpenAI Responses API adapter (one attempt per call) using the platform `fetch`. It sends `store: false`, a strict
  * `json_schema` text format, no tools and no conversation state, and it never logs or returns the key, request or body.
@@ -189,6 +201,8 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
   readonly name: string;
   /** What this adapter DECLARES. The runner does not trust it: it asks the provenance registry instead. */
   readonly kind: ProviderKind;
+  /** The host this instance was configured to call. Informational and untrusted: the runner records it, it proves nothing. */
+  readonly endpointHost: string;
   readonly #apiKey: string;
   readonly #url: string;
   readonly #timeoutMs: number;
@@ -220,13 +234,22 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
     // Only a provider built with neither an overridden fetch nor an overridden endpoint attests its transport; any other
     // combination is a test or a custom setup and is never reported as live inference, whatever the host name looks like.
     const attested = options.fetchImpl === undefined && options.baseUrl === undefined;
-    if (attested) attestRealTransport(this);
     this.kind = attested ? 'REAL' : 'DETERMINISTIC_TEST';
     this.name = attested ? 'openai-responses' : 'openai-responses-unattested';
     this.#timeoutMs = timeout;
     this.#maxBytes = maxBytes;
     this.#fetch = options.fetchImpl ?? fetch;
-    this.#overrides = options.requestOverrides ?? {};
+    // A frozen, validated COPY: mutating the caller's object (or giving it a toJSON) afterwards cannot change a request.
+    this.#overrides = copyOverrides(options.requestOverrides ?? {});
+    this.endpointHost = new URL(this.#url).hostname;
+    if (attested) {
+      attestRealTransport(this, {
+        prototype: OpenAIResponsesProvider.prototype,
+        analyze: OpenAIResponsesProvider.prototype.analyze,
+      });
+    }
+    // An exact instance is frozen so it cannot gain an own `analyze`; a subclass is never attested and is left alone.
+    if (new.target === OpenAIResponsesProvider) Object.freeze(this);
   }
 
   /** Never reveals the key (for example if the object is logged or serialised). */
@@ -365,7 +388,10 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
     if (status === 401 || status === 403)
       return new ProviderError('AUTH', 'DEFINITE_NOT_PROCESSED', label, opts);
     if (status === 429) {
-      if ((errorCode !== null && QUOTA_CODES.has(errorCode)) || errorType === 'insufficient_quota')
+      if (
+        (errorCode !== null && QUOTA_CODES.has(errorCode)) ||
+        (errorType !== null && QUOTA_CODES.has(errorType))
+      )
         return new ProviderError('QUOTA_EXHAUSTED', 'DEFINITE_NOT_PROCESSED', label, opts);
       return new ProviderError('RATE_LIMITED', 'DEFINITE_NOT_PROCESSED', label, opts);
     }
@@ -390,19 +416,41 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
     const responseId = typeof r.id === 'string' ? r.id.slice(0, 120) : null;
     const common = { modelResolved, responseId, usage };
 
-    if (r.status === 'failed')
-      throw new ProviderError(
-        'UNAVAILABLE',
-        'UNKNOWN',
-        'The provider reported the response as failed.',
-        { httpStatus },
-      );
-    if (r.status === 'incomplete') {
-      const details =
-        typeof r.incomplete_details === 'object' && r.incomplete_details !== null
-          ? (r.incomplete_details as Record<string, unknown>)
-          : {};
-      return { kind: 'INCOMPLETE', reason: safeToken(details.reason), ...common };
+    // Only a completed response is read. Every other status is classified, never parsed.
+    switch (r.status) {
+      case 'completed':
+        break;
+      case 'incomplete': {
+        const details =
+          typeof r.incomplete_details === 'object' && r.incomplete_details !== null
+            ? (r.incomplete_details as Record<string, unknown>)
+            : {};
+        return { kind: 'INCOMPLETE', reason: safeToken(details.reason), ...common };
+      }
+      case 'failed':
+        throw new ProviderError(
+          'UNAVAILABLE',
+          'UNKNOWN',
+          'The provider reported the response as failed.',
+          { httpStatus },
+        );
+      case 'cancelled':
+        throw new ProviderError(
+          'PROVIDER_CANCELLED',
+          'PROCESSED',
+          'The provider reported the response as cancelled.',
+          { httpStatus },
+        );
+      case 'queued':
+      case 'in_progress':
+        throw new ProviderError(
+          'MALFORMED_RESPONSE',
+          'UNKNOWN',
+          'The provider response was not finished.',
+          { httpStatus },
+        );
+      default:
+        throw malformed('The provider response had an unsupported status.');
     }
 
     const parts: string[] = [];
@@ -430,3 +478,7 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
     return { kind: 'COMPLETED', outputText: parts.join(''), ...common };
   }
 }
+
+// The adapter's behaviour cannot be patched after load: no one can replace `analyze` on the prototype to fake a real transport.
+Object.freeze(OpenAIResponsesProvider.prototype);
+Object.freeze(OpenAIResponsesProvider);

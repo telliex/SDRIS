@@ -255,9 +255,17 @@ test('F-3: only catalog actions become approved checks; the wording comes from t
   assert.equal(record.approvedChecks.length, 1);
   assert.equal(record.approvedChecks[0]?.safety, 'READ_ONLY');
   assert.equal(
-    record.approvedChecks[0]?.summary,
+    record.approvedChecks[0]?.label,
     'Read the operating-system kernel log (read-only).',
   );
+  assert.equal(
+    record.approvedChecks[0]?.purpose,
+    'Show what the operating system reported around the events.',
+  );
+  assert.equal(record.untrustedRationales[0]?.text, 'Look at the log around the event.');
+  assert.equal(record.untrustedRationales[0]?.untrusted, true);
+  assert.equal(record.approvedChecks[0]?.executable, false);
+  assert.ok(!JSON.stringify(record.approvedChecks).includes('Look at the log around the event.'));
   assert.equal(record.approvedChecks[0]?.target, null);
 });
 
@@ -404,6 +412,14 @@ test('F-4: every record states that it carries no diagnosis authority and no ver
     confirmedDiagnosis: false,
     engineerApprovedRca: false,
     semanticSupportVerified: false,
+    prose: 'UNTRUSTED_ADVISORY_TEXT',
+    forbiddenDecisions: [
+      'CONFIRMED_RCA',
+      'APPROVED_REPAIR',
+      'MANUFACTURING_PASS_FAIL',
+      'SHIPMENT_CLEARANCE',
+      'RELEASE_AUTHORIZATION',
+    ],
   });
   assert.ok(record.validation?.notes.some((n) => /semantic support is NOT verified/.test(n)));
 });
@@ -573,7 +589,10 @@ test('F-6/F-17: a loopback endpoint is simulated; only an unmodified production 
 
 test('F-6: live inference needs an attested transport AND a received response', async () => {
   const provider = new FakeProvider([completed(validOutput())]);
-  attestRealTransport(provider);
+  attestRealTransport(provider, {
+    prototype: Object.getPrototypeOf(provider),
+    analyze: provider.analyze,
+  });
   const r = await createAnalysisRunner({ provider, model: 'm', pricing: PRICING }).run(
     dimmEccSnapshot(),
     declared,
@@ -620,7 +639,8 @@ test('F-7: the same key still shares one execution, and different batches run in
       runner.run(dimmEccSnapshot(), { ...declared, idempotencyKey: 'k' }),
       runner.run(dimmEccSnapshot(), { ...declared, idempotencyKey: 'k' }),
     ]);
-    assert.equal(x, y);
+    assert.deepEqual(x, y);
+    assert.notEqual(x, y, 'each caller owns its copy');
     assert.equal(s.count, 1);
     const other = (
       await Promise.all([
@@ -881,7 +901,7 @@ test('F-11: citation existence is not semantic support: this limitation is state
   assert.ok(record.validation?.notes.some((n) => /not that it supports the claim/.test(n)));
 });
 
-test('F-12: only true metadata statements may rely on batch context alone', () => {
+test('F-12/N6: batch metadata can never stand alone as the evidence for an observation or a hypothesis', () => {
   const only = (text: string) =>
     verdict(
       validOutput({
@@ -890,24 +910,37 @@ test('F-12: only true metadata statements may rely on batch context alone', () =
           { text: 'The SEL records an uncorrectable ECC event.', evidenceKeys: ['E2'] },
         ],
       }),
-    ).validation.status;
+    ).validation;
   for (const text of [
     'The logs show unusual activity.',
     'The unit exhibited anomalous behaviour.',
     'The import contains a memory error.',
     'Logs indicate hardware problems.',
     'The batch shows critical events.',
-    'The unit looks unhealthy.',
-    'Something unusual happened.',
-  ])
-    assert.equal(only(text), 'REJECTED', text);
-  for (const text of [
+    'The batch documents seized bearings.',
+    'The fan bearings leaked oil.',
     'The batch identity status is declared but unverified.',
     'Two logs were imported in this batch.',
-    'The serial number was declared and its value is withheld.',
-    'The parser revision recorded for the logs is shown.',
-  ])
-    assert.notEqual(only(text), 'REJECTED', text);
+  ]) {
+    const r = only(text);
+    assert.equal(r.status, 'REJECTED', text);
+    assert.ok(
+      r.issues.some((i) => i.code === 'CONTEXT_ONLY_CITATION'),
+      text,
+    );
+  }
+  // Metadata may ACCOMPANY a source citation; it just cannot replace one.
+  const accompanied = verdict(
+    validOutput({
+      observations: [
+        {
+          text: 'The SEL records an uncorrectable ECC event, in a batch whose identity is unverified.',
+          evidenceKeys: ['E1', 'E2'],
+        },
+      ],
+    }),
+  ).validation;
+  assert.notEqual(accompanied.status, 'REJECTED');
 });
 
 test('F-13: safety and authority rules apply to summary, observations, hypotheses, limitations, recommendations and missing evidence', () => {

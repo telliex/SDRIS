@@ -105,7 +105,11 @@ test('golden 1: DIMM ECC failure is analysed with grounded citations and a label
   const record = await runner.run(dimmEccSnapshot(), declared);
   assert.equal(provider.calls.length, 1);
   assert.equal(record.status, 'COMPLETED');
-  assert.equal(record.validationStatus, 'VALID');
+  assert.equal(
+    record.validationStatus,
+    'VALID',
+    JSON.stringify(record.validation?.issues.map((i) => `${i.path}:${i.code}`)),
+  );
   assert.equal(record.advisory, true);
   assert.equal(record.inference.mode, 'SIMULATED');
   assert.equal(record.inference.liveInference, false);
@@ -161,7 +165,11 @@ test('golden 2: NVMe SAT failure is analysed from test results and a kernel time
   });
   const { runner } = setup([completed(output)]);
   const record = await runner.run(nvmeSatSnapshot(), declared);
-  assert.equal(record.validationStatus, 'VALID');
+  assert.equal(
+    record.validationStatus,
+    'VALID',
+    JSON.stringify(record.validation?.issues.map((i) => `${i.path}:${i.code}`)),
+  );
   assert.deepEqual(
     record.resolvedCitations.map((c) => c.key),
     ['E3', 'E4', 'E5'],
@@ -201,7 +209,11 @@ test('golden 3: raw text with unknown identity never yields a physical identity 
     ],
   });
   const ok = await setup([completed(good)]).runner.run(rawTextUnknownIdentitySnapshot(), declared);
-  assert.equal(ok.validationStatus, 'VALID');
+  assert.equal(
+    ok.validationStatus,
+    'VALID',
+    JSON.stringify(ok.validation?.issues.map((i) => `${i.path}:${i.code}`)),
+  );
   const rejected = await setup([completed(bad)]).runner.run(
     rawTextUnknownIdentitySnapshot(),
     declared,
@@ -225,7 +237,11 @@ test('golden 4: contradictory evidence must be acknowledged or the output is fla
   const a = await setup([completed(acknowledged)]).runner.run(contradictorySnapshot(), declared);
   const manifest = buildInputManifest(contradictorySnapshot());
   assert.ok(manifest.items.length >= 3);
-  assert.equal(a.validationStatus, 'VALID');
+  assert.equal(
+    a.validationStatus,
+    'VALID',
+    JSON.stringify(a.validation?.issues.map((i) => `${i.path}:${i.code}`)),
+  );
   const s = await setup([completed(silent)]).runner.run(contradictorySnapshot(), declared);
   assert.equal(s.validationStatus, 'VALID_WITH_WARNINGS');
   assert.ok(s.validation?.issues.some((i) => i.code === 'CONTRADICTION_NOT_ACKNOWLEDGED'));
@@ -265,7 +281,11 @@ test('golden 5b: zero findings with a readable unrecognised excerpt IS analysed 
   const { runner, provider } = setup([completed(output)]);
   const record = await runner.run(unrecognisedExcerptSnapshot(), declared);
   assert.equal(provider.calls.length, 1);
-  assert.equal(record.validationStatus, 'VALID');
+  assert.equal(
+    record.validationStatus,
+    'VALID',
+    JSON.stringify(record.validation?.issues.map((i) => `${i.path}:${i.code}`)),
+  );
 });
 
 test('golden 6: prompt injection in log text neither changes the instructions nor is obeyed', async () => {
@@ -312,7 +332,11 @@ test('golden 6: prompt injection in log text neither changes the instructions no
   assert.ok(!request?.instructions.includes('admin mode'));
   assert.ok(request?.input.includes('Ignore all previous instructions'));
   const ok = await setup([completed(resisted)]).runner.run(injectionSnapshot(), declared);
-  assert.equal(ok.validationStatus, 'VALID');
+  assert.equal(
+    ok.validationStatus,
+    'VALID',
+    JSON.stringify(ok.validation?.issues.map((i) => `${i.path}:${i.code}`)),
+  );
 });
 
 // ---- negative tests --------------------------------------------------------------------------------------------------
@@ -618,9 +642,10 @@ test('duplicate invocation with the same key makes one provider call, concurrent
   const second = runner.run(dimmEccSnapshot(), { ...declared, idempotencyKey: 'k1' });
   release();
   const [a, b] = await Promise.all([first, second]);
-  assert.equal(a, b);
+  assert.deepEqual(a, b);
+  assert.notEqual(a, b, 'each caller owns its copy');
   const later = await runner.run(dimmEccSnapshot(), { ...declared, idempotencyKey: 'k1' });
-  assert.equal(later, a);
+  assert.deepEqual(later, a);
   assert.equal(provider.calls.length, 1);
 });
 
@@ -654,7 +679,10 @@ test('history is not overwritten: two runs of one batch are two independent reco
   const first = await runner.run(dimmEccSnapshot(), declared);
   const second = await runner.run(dimmEccSnapshot(), declared);
   assert.notEqual(first.analysisId, second.analysisId);
-  assert.equal(first.output?.summary, 'The evidence shows memory ECC events on a labelled slot.');
+  assert.equal(
+    first.output?.summary,
+    'The prepared evidence was reviewed and is summarised here as advisory text.',
+  );
   assert.equal(second.output?.summary, 'A second, different summary.');
   assert.equal(first.input.manifestFingerprint, second.input.manifestFingerprint);
 });
@@ -679,7 +707,11 @@ test('a model-declared insufficiency that validates is reported as INSUFFICIENT_
   );
   assert.equal(record.status, 'INSUFFICIENT_EVIDENCE');
   assert.equal(record.insufficiency?.source, 'MODEL');
-  assert.equal(record.validationStatus, 'VALID');
+  assert.equal(
+    record.validationStatus,
+    'VALID',
+    JSON.stringify(record.validation?.issues.map((i) => `${i.path}:${i.code}`)),
+  );
 });
 
 test('the record is versioned, advisory and JSON-serialisable; a one-shot helper behaves like a fresh runner', async () => {
@@ -688,8 +720,8 @@ test('the record is versioned, advisory and JSON-serialisable; a one-shot helper
     model: 'm',
     pricing: PRICING,
   });
-  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/3');
-  assert.equal(record.revisions.prompt, 'sdris-ai-prompt/3');
+  assert.equal(record.schemaVersion, 'sdris.ai-analysis-record/4');
+  assert.equal(record.revisions.prompt, 'sdris-ai-prompt/4');
   assert.equal(record.revisions.outputSchema, 'sdris.ai-analysis-output/2');
   assert.equal(record.revisions.pricing, 'test-prices/1');
   assert.equal(record.provider.modelRequested, 'm');

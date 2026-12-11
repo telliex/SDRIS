@@ -1,16 +1,34 @@
 /**
- * Provenance of a provider. `kind` is whatever a provider object declares about itself and proves nothing. A provider counts
- * as a REAL-provider candidate only when the production adapter attested its own transport: it was built without an
- * overridden `fetch` or endpoint, so its requests go to the default OpenAI endpoint through the platform `fetch`.
+ * Provenance of a provider: an APPLICATION-CONTROLLED trust decision, never a property the provider declares about itself.
  *
- * Trust boundary: this registry is module-private (it is not exported from the public entrypoint), so code outside this
- * package cannot attest a provider. Code INSIDE the package could, and the attestation is not cryptographic proof that a
- * request reached the real service: a patched global `fetch` or a hostile network path is outside what it can detect.
+ * The production adapter registers itself here when it was built with its own transport (no overridden `fetch`, no overridden
+ * endpoint) together with the exact prototype and `analyze` function it was built with. A provider is a real-provider candidate
+ * only while ALL of these still hold: it is registered, its prototype is the adapter's own prototype (so no subclass), `analyze`
+ * is the adapter's own function (so no override on the prototype chain), and the instance has no own `analyze` property (so no
+ * instance override). A Proxy, a wrapper, a subclass, a test double or a custom provider is therefore never a candidate.
+ *
+ * Trust boundary, stated plainly: this registry is not exported from the public entrypoint, so code outside the package cannot
+ * attest anything, but code inside the package can; and it is not cryptographic proof that a request reached the real service
+ * (a patched global `fetch`, a hostile proxy or a hostile network path are outside what it can detect). In AI-01R-F2 no live
+ * inference is authorised, so no record is expected to carry a trusted classification from a real call.
  */
-const attested = new WeakSet<object>();
-
-export function attestRealTransport(provider: object): void {
-  attested.add(provider);
+interface Expectation {
+  readonly prototype: object;
+  readonly analyze: unknown;
 }
 
-export const isRealTransportAttested = (provider: object): boolean => attested.has(provider);
+const registry = new WeakMap<object, Expectation>();
+
+export function attestRealTransport(provider: object, expected: Expectation): void {
+  registry.set(provider, expected);
+}
+
+export function isRealTransportAttested(provider: object): boolean {
+  const expected = registry.get(provider);
+  if (expected === undefined) return false;
+  return (
+    Object.getPrototypeOf(provider) === expected.prototype &&
+    (provider as { analyze?: unknown }).analyze === expected.analyze &&
+    !Object.prototype.hasOwnProperty.call(provider, 'analyze')
+  );
+}

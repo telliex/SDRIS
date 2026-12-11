@@ -4,13 +4,33 @@
  * units, `mb` is ambiguous (bits or bytes), and a bare `degrees` has no scale. Text is Unicode-NFKC-normalised first, so
  * full-width digits read as ASCII; other non-ASCII decimal digits are reported separately and rejected by the validator.
  */
+export type QuantityRole = 'THRESHOLD' | 'COUNT' | 'MEASURED';
+export type Dimension =
+  | 'DATA'
+  | 'RATE'
+  | 'TIME'
+  | 'TEMPERATURE'
+  | 'VOLTAGE'
+  | 'CURRENT'
+  | 'POWER'
+  | 'FREQUENCY'
+  | 'PERCENT'
+  | 'AMBIGUOUS'
+  | 'OTHER';
+
 export interface Measurement {
-  /** Digits as written (thousands separators removed by {@link valueForms}). */
+  /** The number as written WITH its sign (`-12` and `12` are different values). Thousands separators are removed by {@link valueForms}. */
   readonly value: string;
   /** Canonical unit, or an empty string when none is attached. */
   readonly unit: string;
   /** True for a value that is clearly a measurement: it has a unit, a decimal point or colon, or three or more digits. */
   readonly measurementLike: boolean;
+  /** What the words next to the number say it is (a limit, a count, a reading), when they say so. Never inferred from the value. */
+  readonly role: QuantityRole | null;
+  /** The quantity the words next to the number name (latency, temperature ...), independent of any unit. */
+  readonly hint: Dimension | null;
+  /** The number is introduced by "line" or "lines": a position in a log, not a measured value. */
+  readonly lineRef: boolean;
 }
 
 export interface MeasurementScan {
@@ -19,8 +39,76 @@ export interface MeasurementScan {
   readonly nonAsciiDigits: boolean;
 }
 
+/** The physical dimension a canonical unit measures, or null for no unit. A rate and a size are different dimensions. */
+export function dimensionOfUnit(unit: string): Dimension | null {
+  if (unit === '') return null;
+  if (unit.startsWith('AMBIGUOUS:')) return 'AMBIGUOUS';
+  if (/\/s$/.test(unit)) return 'RATE';
+  if (/^[KMGTP]i?[Bb]$/.test(unit)) return 'DATA';
+  if (/^°[CFK]$|^K$|^degrees$/.test(unit)) return 'TEMPERATURE';
+  if (/^[mk]?V$/.test(unit)) return 'VOLTAGE';
+  if (/^m?A$/.test(unit)) return 'CURRENT';
+  if (/^[mk]?W$/.test(unit)) return 'POWER';
+  if (/^(s|ms|µs|ns|min|h|d)$/.test(unit)) return 'TIME';
+  if (/^[kMG]?Hz$/.test(unit)) return 'FREQUENCY';
+  if (unit === '%') return 'PERCENT';
+  return 'OTHER';
+}
+
+const ROLE_BEFORE: readonly [RegExp, QuantityRole][] = [
+  [
+    /^(threshold|limit|maximum|max|minimum|min|expected|target|setpoint|critical|warning|nominal)$/,
+    'THRESHOLD',
+  ],
+  [/^(actual|measured|reading|observed)$/, 'MEASURED'],
+  [/^(count|counts|total)$/, 'COUNT'],
+];
+const COUNT_AFTER = /^(errors?|events?|occurrences?|times|corrected|uncorrectable|failures?)$/;
+const HINTS: readonly [RegExp, Dimension][] = [
+  [/^(latency|time|duration|delay|timeout|uptime|elapsed)$/, 'TIME'],
+  [/^(temp|temperature|thermal)$/, 'TEMPERATURE'],
+  [/^(volt|volts|voltage)$/, 'VOLTAGE'],
+  [/^(power|watt|watts)$/, 'POWER'],
+  [/^(throughput|bandwidth|rate|speed)$/, 'RATE'],
+  [/^(frequency|clock)$/, 'FREQUENCY'],
+  [/^(size|capacity)$/, 'DATA'],
+];
+
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z]+/g) ?? [];
+
+function roleAndHint(
+  before: string,
+  after: string,
+): { role: QuantityRole | null; hint: Dimension | null; lineRef: boolean } {
+  // The words that describe a number lie between it and the neighbouring numbers, never beyond them.
+  const lastDigit = Math.max(before.search(/\d(?!.*\d)/), -1);
+  const firstDigit = after.search(/\d/);
+  const prev = wordsOf(lastDigit >= 0 ? before.slice(lastDigit + 1) : before)
+    .slice(-3)
+    .reverse();
+  const next = wordsOf(firstDigit >= 0 ? after.slice(0, firstDigit) : after).slice(0, 2);
+  let role: QuantityRole | null = null;
+  for (const w of prev) {
+    const hit = ROLE_BEFORE.find(([re]) => re.test(w));
+    if (hit !== undefined) {
+      role = hit[1];
+      break;
+    }
+  }
+  if (role === null && next.some((w) => COUNT_AFTER.test(w))) role = 'COUNT';
+  let hint: Dimension | null = null;
+  for (const w of [...prev, ...next]) {
+    const hit = HINTS.find(([re]) => re.test(w));
+    if (hit !== undefined) {
+      hint = hit[1];
+      break;
+    }
+  }
+  return { role, hint, lineRef: prev[0] === 'line' || prev[0] === 'lines' };
+}
+
 const HEX = /\b0x[0-9a-f]+\b/gi;
-const NUMBER = /(?<![A-Za-z0-9_.])(\d+(?:[.,:]\d+)*)/g;
+const NUMBER = /(?<![A-Za-z0-9_.])([+-]?\d+(?:[.,:]\d+)*)/g;
 const END = '(?![A-Za-z0-9])';
 const PER_SECOND = '(?:\\/s|\\/sec|ps| per (?:second|sec))';
 
@@ -103,20 +191,39 @@ function unitAfter(rest: string): string {
   return '';
 }
 
+const MINUS_SIGN = String.fromCharCode(0x2212);
+
 export function scanMeasurements(input: string): MeasurementScan {
-  const text = input.normalize('NFKC');
+  const text = input.normalize('NFKC').split(MINUS_SIGN).join('-');
   const nonAsciiDigits = [...text].some((ch) => ch.charCodeAt(0) > 127 && /\p{Nd}/u.test(ch));
   const found: Measurement[] = [];
   for (const hex of text.match(HEX) ?? [])
-    found.push({ value: hex.toLowerCase(), unit: '', measurementLike: true });
+    found.push({
+      value: hex.toLowerCase(),
+      unit: '',
+      measurementLike: true,
+      role: null,
+      hint: null,
+      lineRef: false,
+    });
   const withoutHex = text.replace(HEX, ' ');
   for (const m of withoutHex.matchAll(NUMBER)) {
-    const value = m[1] as string;
-    const unit = unitAfter(withoutHex.slice((m.index ?? 0) + value.length));
+    const raw = m[1] as string;
+    const at = m.index ?? 0;
+    const value = raw.startsWith('+') ? raw.slice(1) : raw;
+    const unit = unitAfter(withoutHex.slice(at + raw.length));
+    const unitLength = unit === '' ? 0 : 12;
+    const context = roleAndHint(
+      withoutHex.slice(Math.max(0, at - 48), at),
+      withoutHex.slice(at + raw.length + unitLength, at + raw.length + unitLength + 40),
+    );
     found.push({
       value,
       unit,
       measurementLike: unit !== '' || /[.:]/.test(value) || value.replace(/\D/g, '').length >= 3,
+      role: context.role,
+      hint: context.hint,
+      lineRef: context.lineRef,
     });
   }
   return { measurements: found, nonAsciiDigits };
@@ -125,6 +232,6 @@ export function scanMeasurements(input: string): MeasurementScan {
 /** Equivalent spellings of one value: thousands separators and trailing zero decimals do not make a different number. */
 export function valueForms(value: string): string[] {
   const noCommas = value.replace(/,/g, '');
-  const trimmed = /^\d+\.\d+$/.test(noCommas) ? noCommas.replace(/\.?0+$/, '') : noCommas;
+  const trimmed = /^[+-]?\d+\.\d+$/.test(noCommas) ? noCommas.replace(/\.?0+$/, '') : noCommas;
   return [...new Set([value, noCommas, trimmed])];
 }

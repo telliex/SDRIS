@@ -7,16 +7,16 @@ export interface AnalysisPricing {
   readonly label: string;
 }
 
-const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
+/** Display rounding only (nine decimals). Budget decisions are always taken on the unrounded values. */
+const display = (n: number): number => Math.round(n * 1e9) / 1e9;
 
+/** Unrounded: a sub-micro-dollar budget must not be compared after rounding the cost to zero. */
 export const costOf = (
   inputTokens: number,
   outputTokens: number,
   pricing: AnalysisPricing,
 ): number =>
-  round6(
-    (inputTokens * pricing.inputUsdPerMTok + outputTokens * pricing.outputUsdPerMTok) / 1_000_000,
-  );
+  (inputTokens * pricing.inputUsdPerMTok + outputTokens * pricing.outputUsdPerMTok) / 1_000_000;
 
 export interface CostRecord {
   /** Cost of the usage the provider reported; `null` when none is known and the execution is incomplete. Unknown is never zero. */
@@ -111,17 +111,17 @@ export class CostLedger {
 
   /** Whether one more attempt fits in the budget on top of everything already known or possibly owed. */
   canAffordAnotherAttempt(): boolean {
-    return round6(this.#known + this.#exposure + this.perAttemptWorstUsd) <= this.budgetUsd;
+    return this.#known + this.#exposure + this.perAttemptWorstUsd <= this.budgetUsd;
   }
 
   cost(): CostRecord {
-    const known = round6(this.#known);
-    const exposure = round6(this.#exposure);
+    const known = display(this.#known);
+    const exposure = display(this.#exposure);
     return {
       knownUsd: this.#anyKnown ? known : this.#complete ? 0 : null,
       complete: this.#complete,
       unknownExposureUsd: exposure,
-      maxPossibleUsd: round6((this.#anyKnown ? this.#known : 0) + this.#exposure),
+      maxPossibleUsd: display((this.#anyKnown ? this.#known : 0) + this.#exposure),
       budgetUsd: this.budgetUsd,
       pricingLabel: this.pricing.label,
     };

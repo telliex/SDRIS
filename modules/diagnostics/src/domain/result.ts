@@ -22,6 +22,8 @@ export type BlockReason =
   | 'UNKNOWN_OUTCOME_UNRESOLVED'
   | 'RE_EXECUTION_NOT_APPLICABLE'
   | 'ANALYSIS_ALREADY_IN_PROGRESS'
+  | 'IDEMPOTENCY_CAPACITY_REACHED'
+  | 'UNKNOWN_OUTCOME_TRACKING_FULL'
   | 'INVALID_REQUEST'
   | 'INVALID_CONFIGURATION';
 
@@ -92,14 +94,29 @@ export interface RejectedOutput {
   readonly withheld: 'SENSITIVE_CONTENT' | null;
 }
 
-/** A recommended check that passed the approved read-only catalog. The wording comes from the catalog; `purpose` is untrusted advisory prose. */
+/**
+ * A recommended check that passed the approved read-only catalog. EVERY field is owned by SDRIS, except the optional target
+ * label (validated as a whole identifier that occurs in the evidence) and the hypothesis indexes (validated integers). Nothing
+ * the model wrote is copied into it; the model's rationale is kept apart in `untrustedRationales`. No check is executed.
+ */
 export interface ApprovedCheck {
   readonly actionId: ActionId;
   readonly safety: 'READ_ONLY';
-  readonly summary: string;
-  readonly target: string | null;
+  /** Catalog-owned label. */
+  readonly label: string;
+  /** Catalog-owned purpose. */
   readonly purpose: string;
+  readonly target: string | null;
   readonly hypothesisIndexes: readonly number[];
+  readonly executable: false;
+  readonly autoExecuted: false;
+}
+
+/** What the model wrote about a check. Untrusted advisory text: never an instruction and never part of an approved action. */
+export interface UntrustedRationale {
+  readonly checkIndex: number;
+  readonly untrusted: true;
+  readonly text: string;
 }
 
 /** What an AI result can and cannot be. Constant: it is part of the contract, not a computed claim. */
@@ -109,6 +126,16 @@ export interface AuthorityStatement {
   readonly engineerApprovedRca: false;
   /** Citation keys and token checks do not verify that evidence semantically supports a claim. */
   readonly semanticSupportVerified: false;
+  /** Every free-text field (summary, observations, hypotheses, rationales, limitations) is untrusted advisory text, never a validated finding. */
+  readonly prose: 'UNTRUSTED_ADVISORY_TEXT';
+  /** Decisions that no AI output can make or authorise. */
+  readonly forbiddenDecisions: readonly [
+    'CONFIRMED_RCA',
+    'APPROVED_REPAIR',
+    'MANUFACTURING_PASS_FAIL',
+    'SHIPMENT_CLEARANCE',
+    'RELEASE_AUTHORIZATION',
+  ];
 }
 
 interface RecordCommon {
@@ -138,8 +165,14 @@ interface RecordCommon {
     readonly responseId: string | null;
     readonly store: false;
   };
-  /** Separates the configured identity, the trusted execution mode and the observed transport. */
+  /**
+   * Four separate things: what the provider CLAIMS to be, where it says it was configured to call, whether a response was
+   * actually OBSERVED, and the classification SDRIS TRUSTS (decided by the application from the attested adapter, never by the provider).
+   */
   readonly provenance: {
+    readonly claimedProvider: string;
+    readonly configuredEndpointHost: string | null;
+    readonly responseObserved: boolean;
     readonly executionMode: 'SIMULATED' | 'REAL_ATTESTED_TRANSPORT';
     readonly transportAttested: boolean;
     readonly note: string;
@@ -184,6 +217,8 @@ interface RecordCommon {
   readonly authority: AuthorityStatement;
   /** Approved read-only catalog checks of an accepted output; empty for every other record. */
   readonly approvedChecks: readonly ApprovedCheck[];
+  /** The model's own words about each approved check, kept apart and untrusted. */
+  readonly untrustedRationales: readonly UntrustedRationale[];
 }
 
 /** VALID and VALID_WITH_WARNINGS: the only variants that expose an accepted analysis. */
@@ -212,7 +247,7 @@ export interface UnvalidatedFields {
 }
 
 /**
- * The versioned in-memory result of one analysis (`sdris.ai-analysis-record/3`), discriminated by `validationStatus`.
+ * The versioned in-memory result of one analysis (`sdris.ai-analysis-record/4`), discriminated by `validationStatus`.
  * It is advisory by construction and never an engineer decision.
  */
 export type AnalysisRecord = RecordCommon & (AcceptedFields | RejectedFields | UnvalidatedFields);

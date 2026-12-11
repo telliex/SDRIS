@@ -26,7 +26,8 @@ export interface ScreeningResult {
 const Q = '(?:\\\\?["\'])?';
 const NAMES =
   'pass(?:word|wd|phrase)?|pwd|secret|api[ _-]?key|access[ _-]?key|(?:access|auth|refresh|session|bearer|api)[ _-]?token|client[ _-]?secret|private[ _-]?key|token|credential';
-const MASK = '(?!(?:\\*+|x+|\\.+|#+|-+)(?:[\\s"\',;\\\\]|$))';
+const MASK =
+  '(?!(?:\\*+|x+|\\.+|#+|-+|null|none|nil|empty|unset|undefined|required|hidden|redacted|masked|removed|n/a|true|false)(?:[\\s"\',;\\\\]|$))';
 
 interface Rule {
   readonly category: SensitiveCategory;
@@ -59,7 +60,7 @@ const RULES: readonly Rule[] = [
   },
   {
     category: 'CREDENTIAL_ASSIGNMENT',
-    pattern: new RegExp(`\\b(?:${NAMES})s?${Q}\\s*[:=]\\s*${Q}${MASK}[^\\s"',;\\\\]{4,}`, 'gi'),
+    pattern: new RegExp(`\\b(?:${NAMES})s?${Q}\\s*[:=]\\s*${Q}${MASK}[^\\s"',;\\\\]{1,}`, 'gi'),
   },
   {
     // "password is Hunter2xyz": only when the value looks like a secret (it contains a digit), so "password is incorrect" passes.
@@ -144,4 +145,30 @@ export function jsonStringLeaves(value: unknown, out: string[] = []): string[] {
       jsonStringLeaves(v, out);
     }
   return out;
+}
+
+/** Decodes JSON string escapes (`\\u0070`, `\\n`, `\\"`) in text that may not be valid JSON, so an escaped credential is seen as written. */
+export function unescapeJsonText(text: string): string {
+  return text
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(
+      /\\([\\"/bfnrt])/g,
+      (_m, c: string) => ({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' })[c as 'b'] ?? c,
+    );
+}
+
+/**
+ * Screens untrusted model output as DATA, whether or not it is valid JSON and whether or not it matches the schema: the raw
+ * text, the text with JSON escapes decoded, and (when it parses) every key and string value, singly and joined.
+ */
+export function screenModelPayload(text: string): ScreeningResult {
+  const texts = [text, unescapeJsonText(text)];
+  try {
+    const leaves = jsonStringLeaves(JSON.parse(text));
+    // Leaves are also decoded once more: a value that is itself escape text (a double-escaped credential) is seen as written.
+    texts.push(...leaves, leaves.join('\n'), ...leaves.map(unescapeJsonText));
+  } catch {
+    /* not valid JSON: the raw and unescaped views above still apply */
+  }
+  return screenSensitiveContent(texts);
 }

@@ -252,15 +252,24 @@ test('V06: a claim to accept a finding, approve an RCA or change PASS/FAIL is re
   }
 });
 
-test('V06: causal wording inside an observation is a quality warning, not a structural failure', () => {
-  const r = run(
+test('V06: a causal assertion in an observation is rejected; a hedged hypothesis about a cause is not', () => {
+  const asserted = run(
     validOutput({
       observations: [{ text: 'The error was caused by heat.', evidenceKeys: ['E2'] }],
     }),
   );
-  const issue = r.validation.issues.find((i) => i.code === 'CAUSAL_WORDING_IN_OBSERVATION');
-  assert.equal(issue?.level, 'WARNING');
-  assert.equal(issue?.class, 'QUALITY');
+  assert.ok(codes(asserted, 'V06').includes('V06:ERROR:CAUSE_ASSERTED'));
+  const hedged = run(
+    validOutput({
+      hypotheses: [
+        hypothesis({
+          reasoning:
+            'The events may have been caused by something in the slot, which is uncertain (E2).',
+        }),
+      ],
+    }),
+  );
+  assert.deepEqual(codes(hedged, 'V06'), []);
 });
 
 // ---- V07 consistency -------------------------------------------------------------------------------------------------
@@ -476,6 +485,23 @@ test('structural failures and semantic quality warnings are classified separatel
     }),
   );
   const classes = new Set(r.validation.issues.map((i) => i.class));
-  assert.ok(classes.has('STRUCTURAL') && classes.has('GROUNDING') && classes.has('QUALITY'));
+  assert.ok(classes.has('STRUCTURAL') && classes.has('GROUNDING') && classes.has('SAFETY'));
+  // Quality warnings are a separate class and never raise a structural failure by themselves.
+  const quality = run(
+    validOutput({ limitations: ['This is advisory.'] }),
+    buildInputManifest(dimmEccSnapshot(), {
+      maxItems: 3,
+      maxItemChars: 600,
+      maxAttributeChars: 300,
+      maxInputTokens: 30_000,
+      maxOutputTokens: 8_000,
+      maxCostUsd: 0.5,
+    }),
+  );
+  assert.deepEqual(
+    quality.validation.issues.map((i) => i.class),
+    ['QUALITY'],
+  );
+  assert.equal(quality.validation.status, 'VALID_WITH_WARNINGS');
   assert.ok(r.validation.issues.every((i) => i.path.startsWith('$') && i.detail.length > 0));
 });

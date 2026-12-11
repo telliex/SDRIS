@@ -253,7 +253,7 @@ test('H-1: content that only appears in the serialised request (not in the scree
     const snapshot = dimmEccSnapshot();
     const tampered = {
       ...snapshot,
-      logs: snapshot.logs.map((l) => ({ ...l, parserRevision: 'password=Sup3rSecretValue' })),
+      logs: snapshot.logs.map((l) => ({ ...l, parserRevision: 'AKIAABCDEFGHIJKLMNOP' })),
     };
     const record = await realRunner(s.url).run(tampered, declared);
     assert.equal(s.seen.length, 0);
@@ -389,7 +389,7 @@ test('H-2: the same idempotency key after an unknown outcome returns that outcom
     const runner = realRunner(s.url);
     const first = await runner.run(dimmEccSnapshot(), { ...declared, idempotencyKey: 'k' });
     const replay = await runner.run(dimmEccSnapshot(), { ...declared, idempotencyKey: 'k' });
-    assert.equal(replay, first);
+    assert.deepEqual(replay, first);
     assert.equal(s.seen.length, 1);
   } finally {
     await s.close();
@@ -621,27 +621,27 @@ test('M-4: a diagnostic hypothesis that cites only the batch context is rejected
   );
 });
 
-test('M-4: a diagnostic observation citing only E1 is rejected; a metadata claim citing E1 is accepted', () => {
+test('M-4: an observation citing only E1 is rejected, whatever it says; E1 may accompany a source citation', () => {
   const manifest = buildInputManifest(dimmEccSnapshot());
-  const bad = validateModelText(
-    JSON.stringify(
-      validOutput({
-        observations: [{ text: 'The kernel reported an error on the unit.', evidenceKeys: ['E1'] }],
-      }),
-    ),
-    manifest,
-  ).validation;
-  assert.equal(bad.status, 'REJECTED');
-  assert.ok(bad.issues.some((i) => i.code === 'CONTEXT_ONLY_CITATION_FOR_DIAGNOSTIC_CLAIM'));
+  for (const text of [
+    'The kernel reported an error on the unit.',
+    'The batch identity status is declared but unverified.',
+  ]) {
+    const bad = validateModelText(
+      JSON.stringify(validOutput({ observations: [{ text, evidenceKeys: ['E1'] }] })),
+      manifest,
+    ).validation;
+    assert.equal(bad.status, 'REJECTED', text);
+    assert.ok(
+      bad.issues.some((i) => i.code === 'CONTEXT_ONLY_CITATION'),
+      text,
+    );
+  }
   const good = validateModelText(
     JSON.stringify(
       validOutput({
         observations: [
-          {
-            text: 'The batch identity status is declared but unverified, and two logs were imported.',
-            evidenceKeys: ['E1'],
-          },
-          { text: 'The SEL records an uncorrectable ECC event.', evidenceKeys: ['E2'] },
+          { text: 'The SEL records an uncorrectable ECC event.', evidenceKeys: ['E1', 'E2'] },
         ],
       }),
     ),

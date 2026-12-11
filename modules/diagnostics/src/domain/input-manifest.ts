@@ -28,7 +28,6 @@ export interface ManifestItem {
 export interface InputManifest {
   readonly manifestRevision: string;
   readonly batchId: string;
-  readonly snapshotFingerprint: string;
   readonly parserRevisions: readonly string[];
   readonly truncated: boolean;
   readonly omitted: {
@@ -40,8 +39,39 @@ export interface InputManifest {
   readonly fingerprint: string;
 }
 
+/**
+ * INTERNAL key for idempotency: it hashes the whole snapshot, including fields that are never screened or sent. It is never
+ * published in a record.
+ */
 export const fingerprintSnapshot = (snapshot: EvidenceSnapshot): string =>
   sha256Hex(canonicalJson(snapshot));
+
+/**
+ * The PUBLISHED fingerprint of what an analysis was about. It is derived only from content that passed screening (the manifest)
+ * and from opaque, validated identifiers, counts and presence flags. Declared serial and part numbers, unselected items and
+ * every other unscreened snapshot field contribute nothing to it.
+ */
+export function projectionFingerprint(
+  snapshot: EvidenceSnapshot,
+  manifestFingerprint: string,
+): string {
+  const count = (pick: (l: EvidenceSnapshot['logs'][number]) => number) =>
+    snapshot.logs.reduce((n, l) => n + pick(l), 0);
+  return sha256Hex(
+    canonicalJson({
+      batchId: snapshot.batchId,
+      identityStatus: snapshot.identityStatus,
+      importMethod: snapshot.importMethod,
+      serialDeclared: snapshot.serialNumberDeclared !== null,
+      partDeclared: snapshot.partNumberDeclared !== null,
+      logs: snapshot.logs.length,
+      findings: count((l) => l.findings.length),
+      testResults: count((l) => l.testResults.length),
+      unparsed: count((l) => l.unparsed.length),
+      manifestFingerprint,
+    }),
+  );
+}
 
 interface Candidate {
   readonly priority: number;
@@ -220,11 +250,9 @@ export function prepareInput(
   const truncated =
     omittedCandidates.length > 0 ||
     items.some((item) => item.textCut && item.kind !== 'BATCH_CONTEXT');
-  const snapshotFingerprint = fingerprintSnapshot(snapshot);
   const body = {
     manifestRevision: MANIFEST_REVISION,
     batchId: snapshot.batchId,
-    snapshotFingerprint,
     parserRevisions,
     truncated,
     omitted,

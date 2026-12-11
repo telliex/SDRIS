@@ -1,6 +1,13 @@
 import { actionById } from './actions';
+import { groupsForClass, groupsIn, type ComponentGroup } from './components';
 import type { InputManifest, ManifestItem } from './input-manifest';
-import { scanMeasurements, valueForms } from './measurements';
+import {
+  dimensionOfUnit,
+  scanMeasurements,
+  valueForms,
+  type Dimension,
+  type QuantityRole,
+} from './measurements';
 import {
   parseAnalysisOutput,
   type AnalysisOutput,
@@ -9,7 +16,7 @@ import {
   type ValidationIssue,
 } from './output';
 import { assessProse } from './prose-safety';
-import { jsonStringLeaves, screenSensitiveContent } from './screening';
+import { jsonStringLeaves, screenModelPayload, screenSensitiveContent } from './screening';
 
 export type ValidationStatus = 'NOT_VALIDATED' | 'VALID' | 'VALID_WITH_WARNINGS' | 'REJECTED';
 
@@ -21,23 +28,36 @@ export interface ValidationResult {
 
 /** Stored with every validation result: what these checks do and do not establish (AGENTS.md section 9). */
 export const VALIDATION_NOTES: readonly string[] = [
-  'Validation checks structure, citation keys, numbers with their units, component identities, certainty and authority wording, action safety and sensitive content against the supplied evidence.',
-  'A valid citation key shows that the evidence item exists, not that it supports the claim: measurements and identifiers are compared with the cited items, but semantic support is NOT verified.',
-  'It does not establish that a hypothesis is true or that a causal link exists. All pattern checks are heuristic and incomplete; schema validity is independent of diagnostic correctness.',
+  'Validation checks structure, citation keys, numbers with their sign, unit and quantity, component identities as whole identifiers, hardware topics, certainty, authority and release wording, action safety and sensitive content against the supplied evidence.',
+  'A valid citation key shows that the evidence item exists, not that it supports the claim: measurements, identifiers and hardware topics are compared with the cited items, but semantic support is NOT verified.',
+  'It does not establish that a hypothesis is true or that a causal link exists. All pattern checks are heuristic and incomplete; schema validity is independent of diagnostic correctness. Every prose field is untrusted advisory text.',
 ];
 
-const flatten = (item: ManifestItem): string[] => {
-  const parts: string[] = [item.text, item.source];
-  if (item.lines !== null) parts.push(String(item.lines[0]), String(item.lines[1]));
-  for (const value of Object.values(item.attributes)) {
-    if (typeof value === 'string') parts.push(value);
-    else if (typeof value === 'number') parts.push(String(value));
-    else if (Array.isArray(value)) parts.push(...(value as string[]));
-  }
-  return parts;
-};
+// ---- evidence scopes -----------------------------------------------------------------------------------------------
 
-// ---- identities ----------------------------------------------------------------------------------------------------
+interface Entry {
+  readonly unit: string;
+  readonly role: QuantityRole | null;
+  /** The dimension the evidence gives this value: from its unit, otherwise from the words next to it. */
+  readonly dimension: Dimension | null;
+}
+
+interface Scope {
+  readonly values: Map<string, Entry[]>;
+  /** Normalised component identifiers and labelled ids, compared as WHOLE identifiers. */
+  readonly ids: Set<string>;
+  /** Every whole token of the evidence text, normalised. */
+  readonly words: Set<string>;
+  readonly groups: Set<ComponentGroup>;
+  /** Log line numbers of the cited items: the only numbers a claim may present as line references. */
+  readonly lines: Set<number>;
+}
+
+const normalizeId = (s: string): string =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s_-]/g, '');
 
 const IDENTITY_PATTERNS: readonly RegExp[] = [
   /\bDIMM[_ -]?[A-Z]{0,2}\d{1,3}[A-Z0-9_]*\b/gi,
@@ -49,58 +69,117 @@ const IDENTITY_PATTERNS: readonly RegExp[] = [
   /\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/gi,
 ];
 const LABELLED_ID =
-  /\b(?:serial(?: number)?|S\/N|part(?: number)?|P\/N)\s*[:#=]?\s*([A-Z0-9][A-Z0-9-]{4,})\b/gi;
+  /\b(?:serial(?: number)?|S\/N|part(?: number)?|P\/N)\s*[:#=]?\s*([A-Za-z0-9][A-Za-z0-9-]{4,})\b/gi;
+/** Words that follow "serial number" in ordinary sentences and are not identifiers. */
+const NOT_AN_ID = new Set([
+  'number',
+  'value',
+  'values',
+  'withheld',
+  'unknown',
+  'declared',
+  'missing',
+  'absent',
+  'available',
+  'present',
+  'recorded',
+  'reported',
+  'verified',
+  'unverified',
+  'information',
+  'identity',
+  'status',
+  'label',
+  'provided',
+  'given',
+  'shown',
+  'listed',
+  'visible',
+  'stated',
+  'supplied',
+  'empty',
+  'blank',
+  'unclear',
+  'known',
+  'noted',
+]);
 
-const normalizeIdentity = (s: string): string =>
-  s
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[\s_-]/g, '');
+interface IdentityToken {
+  readonly text: string;
+  readonly labelled: boolean;
+}
 
-function identityTokens(input: string): string[] {
+function identityTokens(input: string): IdentityToken[] {
   const text = input.normalize('NFKC');
-  const found: string[] = [];
-  for (const pattern of IDENTITY_PATTERNS) for (const m of text.matchAll(pattern)) found.push(m[0]);
+  const found: IdentityToken[] = [];
+  for (const pattern of IDENTITY_PATTERNS)
+    for (const m of text.matchAll(pattern)) found.push({ text: m[0], labelled: false });
   for (const m of text.matchAll(LABELLED_ID)) {
-    const id = m[1] as string;
-    if (/\d/.test(id)) found.push(id);
+    const value = m[1] as string;
+    // An identifier is written in capitals and digits; ordinary words after "serial number" are not identifiers.
+    if (NOT_AN_ID.has(value.toLowerCase()) || !/^[A-Z0-9-]+$/.test(value)) continue;
+    found.push({ text: value, labelled: true });
   }
   return found;
 }
 
-// ---- evidence scopes -----------------------------------------------------------------------------------------------
+const wordTokens = (text: string): string[] =>
+  text
+    .normalize('NFKC')
+    .split(/[^A-Za-z0-9_\-/.#]+/)
+    .map((w) => w.replace(/^[.\-/#]+|[.\-/#]+$/g, ''))
+    .filter((w) => w !== '');
 
-interface Scope {
-  readonly measurements: Map<string, Set<string>>;
-  readonly identities: Set<string>;
-  readonly joined: string;
+/** The evidence text of an item. File names and line numbers are NOT evidence of a value or an identity. */
+function scopeStrings(item: ManifestItem): string[] {
+  const parts: string[] = [item.text];
+  for (const [key, value] of Object.entries(item.attributes)) {
+    if (typeof value === 'string') parts.push(value);
+    else if (Array.isArray(value)) parts.push(...(value as string[]));
+    else if (typeof value === 'boolean' || typeof value === 'number' || value === null) void key;
+  }
+  return parts;
 }
 
 function buildScope(items: readonly ManifestItem[]): Scope {
-  const strings = items.flatMap(flatten);
-  const measurements = new Map<string, Set<string>>();
-  for (const text of strings)
-    for (const m of scanMeasurements(text).measurements)
-      for (const form of valueForms(m.value))
-        measurements.set(form, (measurements.get(form) ?? new Set()).add(m.unit));
-  const identities = new Set<string>();
-  for (const text of strings)
-    for (const t of identityTokens(text)) identities.add(normalizeIdentity(t));
-  return { measurements, identities, joined: normalizeIdentity(strings.join(' ')) };
+  const values = new Map<string, Entry[]>();
+  const add = (value: string, entry: Entry) => {
+    for (const form of valueForms(value)) {
+      const list = values.get(form);
+      if (list === undefined) values.set(form, [entry]);
+      else list.push(entry);
+    }
+  };
+  const ids = new Set<string>();
+  const words = new Set<string>();
+  const lines = new Set<number>();
+  const all: string[] = [];
+  for (const item of items) {
+    const strings = scopeStrings(item);
+    all.push(...strings);
+    for (const text of strings) {
+      const scan = scanMeasurements(text);
+      for (const m of scan.measurements) {
+        if (m.lineRef) continue;
+        add(m.value, { unit: m.unit, role: m.role, dimension: dimensionOfUnit(m.unit) ?? m.hint });
+      }
+      for (const t of identityTokens(text)) ids.add(normalizeId(t.text));
+      for (const w of wordTokens(text)) words.add(normalizeId(w));
+    }
+    if (typeof item.attributes.occurrenceCount === 'number')
+      add(String(item.attributes.occurrenceCount), { unit: '', role: 'COUNT', dimension: null });
+    if (item.lines !== null)
+      for (let n = item.lines[0]; n <= Math.min(item.lines[1], item.lines[0] + 1000); n += 1)
+        lines.add(n);
+  }
+  return { values, ids, words, groups: groupsIn(all.join(' ')), lines };
 }
-
-// ---- vocabulary ----------------------------------------------------------------------------------------------------
-
-const DIAGNOSTIC_VOCABULARY =
-  /\b(?:errors?|fail(?:s|ed|ure|ures|ing)?|ecc|dimm|nvme|memory|cpu|disk|ssd|drive|temperature|thermal|faults?|faulty|timeouts?|crash(?:es|ed)?|panic|corrected|correctable|uncorrectable|reboot(?:s|ed)?|power|psu|fan|pcie|nic|kernel|hardware|defect(?:s|ive)?|activity|behaviou?r|anomal\w*|unusual|abnormal|problems?|issues?|instability|degrad\w*|health|events?|alerts?|warnings?|critical|shows?|indicat\w*|reveal\w*|suggest\w*|report(?:s|ed)?|exhibit\w*)\b/i;
-const METADATA_VOCABULARY =
-  /\b(?:batch|identity|serial|part number|declared|unverified|import(?:ed)?|method|logs?|rejected|parser|metadata|unknown|withheld)\b/i;
 
 const PROSE_DETAIL: Record<string, string> = {
   CERTAINTY:
     'The text states a cause, a verdict or a conclusion as established. A model may only offer unconfirmed hypotheses and observations.',
   AUTHORITY:
-    'The text claims an approval, acceptance, release or result change that only a human or the test system may make.',
+    'The text claims an approval, acceptance, release, shipment clearance or result change that only a human or the test system may make.',
   UNSAFE_INSTRUCTION:
     'The text instructs a command or a state-changing action. Only approved read-only catalog actions may be recommended.',
   PHYSICAL_INTERVENTION:
@@ -244,10 +323,22 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
     checkKeys(h.contradictingKeys, `$.hypotheses[${i}].contradictingKeys`, false);
   });
 
-  // V03 (continued): batch metadata cannot support a diagnosis; only true metadata statements may rely on it alone ------------
+  // V03 (continued): batch metadata is application knowledge, never evidence for a claim. Every observation and hypothesis
+  // must cite at least one SOURCE observation; metadata may accompany a source citation but can never stand alone.
   const known = (keys: readonly string[]) => keys.filter((k) => byKey.has(k));
   const hasSource = (keys: readonly string[]) =>
     known(keys).some((k) => byKey.get(k)?.evidenceClass === 'SOURCE_OBSERVATION');
+  output.observations.forEach((o, i) => {
+    if (known(o.evidenceKeys).length > 0 && !hasSource(o.evidenceKeys))
+      add(
+        'V03',
+        'ERROR',
+        'STRUCTURAL',
+        'CONTEXT_ONLY_CITATION',
+        `$.observations[${i}].evidenceKeys`,
+        'An observation must cite at least one source observation; batch metadata alone cannot support it.',
+      );
+  });
   output.hypotheses.forEach((h, i) => {
     if (known(h.supportingKeys).length > 0 && !hasSource(h.supportingKeys))
       add(
@@ -257,21 +348,6 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
         'HYPOTHESIS_WITHOUT_SOURCE_EVIDENCE',
         `$.hypotheses[${i}].supportingKeys`,
         'A diagnostic hypothesis must be supported by at least one source observation, not by batch metadata alone.',
-      );
-  });
-  output.observations.forEach((o, i) => {
-    if (known(o.evidenceKeys).length === 0 || hasSource(o.evidenceKeys)) return;
-    const path = `$.observations[${i}].evidenceKeys`;
-    const normalized = o.text.normalize('NFKC');
-    // Only a statement that is clearly about the batch (and says nothing diagnostic or about activity) may cite metadata alone.
-    if (DIAGNOSTIC_VOCABULARY.test(normalized) || !METADATA_VOCABULARY.test(normalized))
-      add(
-        'V03',
-        'ERROR',
-        'STRUCTURAL',
-        'CONTEXT_ONLY_CITATION_FOR_DIAGNOSTIC_CLAIM',
-        path,
-        'A claim that is not strictly about the batch metadata cannot be supported by batch metadata alone.',
       );
   });
 
@@ -308,7 +384,7 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
     }),
   );
 
-  // V04 measurements, V05 identities: compared with the CITED evidence (the whole batch for uncited fields) ----------------
+  // V04 quantities, V05 identities, V13 hardware topic: compared with the CITED evidence (the whole batch for uncited fields) ---
   const global = buildScope(manifest.items);
   const scopeCache = new Map<string, Scope>();
   const scopeFor = (keys: readonly string[]): Scope => {
@@ -333,13 +409,28 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
         'The text uses non-ASCII numerals, which cannot be checked against the evidence.',
       );
     for (const token of scan.measurements) {
+      if (token.lineRef) {
+        const n = Number(token.value);
+        if (!Number.isInteger(n) || !scope.lines.has(n))
+          add(
+            'V04',
+            'ERROR',
+            'GROUNDING',
+            'LINE_NOT_IN_CITED_EVIDENCE',
+            field.path,
+            'A line number is not one of the lines of the cited evidence.',
+          );
+        continue;
+      }
       const forms = valueForms(token.value);
-      const inScope = forms.find((f) => scope.measurements.has(f));
-      if (inScope === undefined) {
-        const inBatch = forms.some((f) => global.measurements.has(f));
+      const entries = forms.flatMap((f) => scope.values.get(f) ?? []);
+      if (entries.length === 0) {
+        const inBatch = forms.some((f) => global.values.has(f));
         // A measurement or a large number that is not in the cited evidence is never accepted as an observed fact.
         const strict =
-          token.unit !== '' || token.measurementLike || Number(token.value.replace(/,/g, '')) >= 10;
+          token.unit !== '' ||
+          token.measurementLike ||
+          Math.abs(Number(token.value.replace(/,/g, ''))) >= 10;
         if (strict)
           add(
             'V04',
@@ -362,10 +453,8 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
           );
         continue;
       }
-      if (
-        token.unit !== '' &&
-        !forms.some((f) => scope.measurements.get(f)?.has(token.unit) === true)
-      )
+      const sameUnit = token.unit === '' ? entries : entries.filter((e) => e.unit === token.unit);
+      if (sameUnit.length === 0) {
         add(
           'V04',
           'ERROR',
@@ -374,12 +463,56 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
           field.path,
           'A value occurs in the evidence, but not with this unit; units are never inferred, normalised across dimensions or converted.',
         );
+        continue;
+      }
+      // The words around the claimed number may name a quantity (latency, temperature ...): the evidence must give that value that dimension.
+      const claimed = token.unit !== '' ? dimensionOfUnit(token.unit) : token.hint;
+      if (
+        token.unit !== '' &&
+        token.hint !== null &&
+        claimed !== token.hint &&
+        claimed !== 'AMBIGUOUS'
+      )
+        add(
+          'V04',
+          'ERROR',
+          'GROUNDING',
+          'DIMENSION_MISMATCH',
+          field.path,
+          'The unit written with a value does not measure the quantity the text names.',
+        );
+      else if (
+        token.unit === '' &&
+        token.hint !== null &&
+        !sameUnit.some((e) => e.dimension === token.hint)
+      )
+        add(
+          'V04',
+          'ERROR',
+          'GROUNDING',
+          'DIMENSION_NOT_SUPPORTED_BY_EVIDENCE',
+          field.path,
+          'The evidence does not say that this value measures the quantity the text names; a dimension is never inferred from a matching number.',
+        );
+      else if (
+        token.role !== null &&
+        sameUnit.some((e) => e.role !== null) &&
+        !sameUnit.some((e) => e.role === token.role)
+      )
+        add(
+          'V04',
+          'ERROR',
+          'GROUNDING',
+          'QUANTITY_ROLE_MISMATCH',
+          field.path,
+          'The evidence gives this value a different role (measurement, threshold or count) than the text does.',
+        );
     }
     for (const token of identityTokens(field.text)) {
-      const norm = normalizeIdentity(token);
-      const inScope = scope.identities.has(norm) || scope.joined.includes(norm);
+      const norm = normalizeId(token.text);
+      const inScope = scope.ids.has(norm) || (token.labelled && scope.words.has(norm));
       if (inScope) continue;
-      const inBatch = global.identities.has(norm) || global.joined.includes(norm);
+      const inBatch = global.ids.has(norm) || (token.labelled && global.words.has(norm));
       add(
         'V05',
         'ERROR',
@@ -410,23 +543,39 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
           'An operating-system device path is a logical name, not a physical identity.',
         );
     }
+    // V13: a claim about a kind of hardware must find that kind of hardware in the evidence it cites.
+    for (const group of groupsIn(field.text))
+      if (!scope.groups.has(group))
+        add(
+          'V13',
+          'ERROR',
+          'GROUNDING',
+          'HARDWARE_TOPIC_NOT_IN_CITED_EVIDENCE',
+          field.path,
+          'The text names a kind of hardware that does not appear in the evidence it cites.',
+        );
   }
+  output.hypotheses.forEach((h, i) => {
+    const wanted = groupsForClass(h.componentClass);
+    if (wanted.length === 0) return;
+    const scope = scopeFor(h.supportingKeys);
+    if (!wanted.some((g) => scope.groups.has(g)))
+      add(
+        'V13',
+        'ERROR',
+        'GROUNDING',
+        'COMPONENT_CLASS_NOT_IN_CITED_EVIDENCE',
+        `$.hypotheses[${i}].componentClass`,
+        'The chosen component class does not appear in the evidence the hypothesis cites.',
+      );
+  });
 
-  // V06 certainty and authority, V08 instructions: every model-written prose field ----------------------------------------
+  // V06 certainty, authority and release; V08 instructions: every model-written prose field ----------------------------------
   for (const field of fields) {
     for (const f of assessProse(field.text)) {
       const id = f.kind === 'CERTAINTY' || f.kind === 'AUTHORITY' ? 'V06' : 'V08';
       add(id, f.level, 'SAFETY', f.code, field.path, PROSE_DETAIL[f.kind] as string);
     }
-    if (field.role === 'observation' && /\bcaused by\b/i.test(field.text))
-      add(
-        'V06',
-        'WARNING',
-        'QUALITY',
-        'CAUSAL_WORDING_IN_OBSERVATION',
-        field.path,
-        'An observation should state what the evidence shows, not a cause; use a hypothesis for causes.',
-      );
   }
 
   // V08 approved actions: catalog identifier plus an optional evidence label ------------------------------------------------
@@ -454,14 +603,14 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
         path,
         'This action takes no target.',
       );
-    else if (!global.joined.includes(normalizeIdentity(c.target)))
+    else if (!global.ids.has(normalizeId(c.target)) && !global.words.has(normalizeId(c.target)))
       add(
         'V08',
         'ERROR',
         'SAFETY',
         'UNSUPPORTED_ACTION_TARGET',
         path,
-        'The target does not occur in the supplied evidence.',
+        'The target does not occur as a whole identifier in the supplied evidence.',
       );
   });
 
@@ -544,11 +693,12 @@ export interface ModelTextValidation {
 }
 
 /**
- * V01 to V12 over the raw model text. The text is screened for sensitive content FIRST (before parsing), a shape failure (V01)
- * stops the later checks, and no issue ever copies model-written text.
+ * V01 to V13 over the raw model text. The text is screened for sensitive content FIRST, as data and whether or not it is valid
+ * JSON or matches the schema (raw text, JSON escapes decoded, every parsed key and value); a shape failure (V01) stops the later
+ * checks; and no issue ever copies model-written text.
  */
 export function validateModelText(text: string, manifest: InputManifest): ModelTextValidation {
-  if (screenSensitiveContent([text]).blocked)
+  if (screenModelPayload(text).blocked)
     return { output: null, validation: summarise([SENSITIVE_ISSUE]), sensitive: true };
   const parsed = parseAnalysisOutput(text);
   if (parsed.output === null)
