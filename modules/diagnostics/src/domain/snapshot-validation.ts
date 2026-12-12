@@ -46,6 +46,66 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
+ * Projects a validated snapshot into the DECLARED EvidenceSnapshot contract: every declared field is copied by name, every other
+ * member (an undeclared extension, at any level, cyclic or not) is dropped. Only the projection is hashed, screened, put into a
+ * manifest or serialised, so an extension can neither crash canonicalisation nor reach a record, and two snapshots with the same
+ * declared content have the same canonical identity.
+ */
+function projectSnapshot(v: EvidenceSnapshot): EvidenceSnapshot {
+  return {
+    batchId: v.batchId,
+    identityStatus: v.identityStatus,
+    importMethod: v.importMethod,
+    serialNumberDeclared: v.serialNumberDeclared,
+    partNumberDeclared: v.partNumberDeclared,
+    rejectedEntryCount: v.rejectedEntryCount,
+    logs: v.logs.map((l) => ({
+      id: l.id,
+      name: l.name,
+      sha256: l.sha256,
+      parserRevision: l.parserRevision,
+      status: l.status,
+      lineCount: l.lineCount,
+      recognizedLineCount: l.recognizedLineCount,
+      duplicateOfLogId: l.duplicateOfLogId,
+      findings: l.findings.map((f) => ({
+        id: f.id,
+        evidenceReferenceId: f.evidenceReferenceId,
+        ruleId: f.ruleId,
+        origin: f.origin,
+        category: f.category,
+        subcategory: f.subcategory,
+        severity: f.severity,
+        confidence: f.confidence,
+        description: f.description,
+        location: f.location,
+        occurrenceCount: f.occurrenceCount,
+        limitations: [...f.limitations],
+        lineStart: f.lineStart,
+        lineEnd: f.lineEnd,
+        excerpt: f.excerpt,
+      })),
+      testResults: l.testResults.map((t) => ({
+        id: t.id,
+        stage: t.stage,
+        testName: t.testName,
+        result: t.result,
+        scope: t.scope,
+        lineStart: t.lineStart,
+        lineEnd: t.lineEnd,
+        excerpt: t.excerpt,
+      })),
+      unparsed: l.unparsed.map((u) => ({
+        reason: u.reason,
+        lineStart: u.lineStart,
+        lineEnd: u.lineEnd,
+        excerpt: u.excerpt,
+      })),
+    })),
+  };
+}
+
+/**
  * Validates a caller-supplied snapshot at runtime and returns an APPLICATION-OWNED copy: the input is copied once (every property is
  * read exactly once), the copy is validated, and the validated copy is deeply frozen and returned. Nothing the caller keeps a
  * reference to can change the data that was validated (a getter, a nested object or a later mutation). Collects up to 50 issues,
@@ -194,5 +254,5 @@ export function validateEvidenceSnapshot(input: unknown): EvidenceSnapshot {
   });
 
   if (issues.length > 0) throw new SnapshotValidationError(issues);
-  return deepFreeze(value as unknown as EvidenceSnapshot);
+  return deepFreeze(projectSnapshot(value as unknown as EvidenceSnapshot));
 }

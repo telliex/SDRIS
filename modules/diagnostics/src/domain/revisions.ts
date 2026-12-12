@@ -16,10 +16,13 @@
  * validation rules to `/6` (batch metadata and counts never ground a measurement). AI-01R-F5 moved the validation rules to `/7`
  * (a SEL record id, date, time and sensor number, and every parser row ordinal, never ground a measurement). The record, manifest,
  * prompt and output schema are unchanged: ownership of the snapshot, the output-schema read and the cost-ledger bounds change
- * behaviour, not any published shape.
+ * behaviour, not any published shape. AI-01R-F6 moved the validation rules to `/8`: a SEL row is recognised from its structure in any
+ * item (an unparsed section included) and loses only its id, date, time and sensor number; every other numeric cell, including the
+ * leading cell of a non-SEL pipe-delimited line, is evidence again (F5 had stripped it). The record, manifest, prompt and output schema
+ * are unchanged: the snapshot projection, the pricing read and the screening rule change behaviour, not any published shape.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/7';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/8';

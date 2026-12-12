@@ -141,42 +141,55 @@ function scopeStrings(item: ManifestItem): string[] {
   return parts;
 }
 
-const SEL_DATE = /^(?:\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}|\d{4}\/\d{2}\/\d{2}|Pre-Init)/i;
-const ROW_PREFIX = /^\s*\[?(?:L|line\s+)?\d{1,9}\]?\s*[:|]\s*/i;
+// The ipmitool `sel list` / `sel elist` row grammar, mirrored read-only from the Evidence parser (which owns it and is not changed):
+// `id | date | time | sensor | event | direction`, with a hex id of 1 to 8 digits and the date and time shapes below.
+const SEL_ID = /^[0-9a-f]{1,8}$/i;
+const SEL_DATE =
+  /^(?:\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}|Pre-Init|Pre-init Timestamp|\d{4}\/\d{2}\/\d{2})/i;
+const SEL_TIME = /^(?:\d{2}:\d{2}:\d{2}|\|?\s*Pre-Init.*)$/i;
+/** The marker the Evidence excerpt builder puts in front of every quoted line (`L<n>: `). */
+const ROW_MARKER = /^\s*L\d{1,9}:\s*/;
 
 /**
- * An ipmitool SEL row is `id | date | time | sensor | event | direction` (the shape is owned by Evidence; this is a read-only,
- * structural recognition of it). The record id, date, time and the sensor number are row identity and metadata, never a measurement:
- * only the sensor name, the event text and the direction remain. A line that is not a SEL row is returned unchanged.
+ * A SEL row is recognised from its STRUCTURE (id, date, time, sensor, event), whatever item it is in and whatever `origin` says: an
+ * unparsed section can hold a perfectly valid row. Its record id, date, time and the sensor NUMBER (`#0x..` in the sensor field only)
+ * are row identity and metadata, so they are dropped; the sensor name, the event data and the direction are kept whole. A reading and
+ * its threshold are written `Reading 90 > Threshold 85 degrees C`: the unit that follows the threshold also belongs to the reading, so
+ * it is repeated after the reading in this scanning view (the roles stay distinct). Returns null for a line that is not a SEL row.
  */
-function selRowContent(row: string): string {
+function selRowContent(row: string): string | null {
   const fields = row.split('|').map((f) => f.trim());
-  const [id, date] = fields;
-  if (fields.length < 5 || id === undefined || date === undefined) return row;
-  if (!/^[0-9a-f]{1,8}$/i.test(id) || !SEL_DATE.test(date)) return row;
-  return fields
-    .slice(3)
-    .join(' | ')
-    .replace(/#0x[0-9a-f]+/gi, '');
+  const [id, date, time, sensor, event, direction] = fields;
+  if (fields.length < 5) return null;
+  if (id === undefined || !SEL_ID.test(id)) return null;
+  if (date === undefined || !SEL_DATE.test(date)) return null;
+  if (time === undefined || !(SEL_TIME.test(time) || /^\d{2}:\d{2}:\d{2}/.test(time))) return null;
+  if (!sensor || !event) return null;
+  const sensorName = sensor.replace(/\s*#0x[0-9a-f]+/gi, '');
+  const eventData = event.replace(
+    /\b(reading\s+[+-]?\d+(?:\.\d+)?)\s*([<>]=?|=)\s*(threshold\s+[+-]?\d+(?:\.\d+)?)\s*([A-Za-z%][A-Za-z%/ ]{0,30})?$/i,
+    (_m, reading: string, op: string, threshold: string, unit: string | undefined) =>
+      unit === undefined
+        ? `${reading} ${op} ${threshold}`
+        : `${reading} ${unit.trim()} ${op} ${threshold} ${unit.trim()}`,
+  );
+  return [sensorName, eventData, direction ?? ''].filter((f) => f !== '').join(' | ');
 }
 
 /**
  * The text a measured value may be grounded in: the source excerpt only. Newlines are already collapsed in the manifest, so each
- * parser row marker (`L777:`) starts a new row. A row ordinal (`L777:`, `777:`, `line 777 |`) is parser formatting, a SEL record id,
- * date and time are row identity, and a row that holds no letters at all (a bare number) has no quantity role: none of them grounds
- * a value. Parser annotations (description, rule id, location, limitations, test name, reason) are NOT quantity sources either.
+ * Evidence row marker (`L777:`) starts a new row; the marker is parser formatting and is removed. A SEL row loses its metadata fields
+ * (see `selRowContent`). Every other row is kept AS WRITTEN: a numeric cell of a pipe-delimited line that is not a SEL row is evidence
+ * until its role as metadata is established, so nothing else is stripped. A row that holds no letters at all (a bare number) has no
+ * quantity role and grounds nothing. Parser annotations (description, rule id, location, limitations, test name, reason) are NOT
+ * quantity sources either.
  */
-function measurementSource(text: string, origin: unknown): string {
+function measurementSource(text: string): string {
   return text
     .split(/\n+|\s+(?=L\d{1,9}:\s)/)
     .map((row) => {
-      const body = row.replace(ROW_PREFIX, '');
-      if (origin === 'SEL') {
-        const content = selRowContent(body);
-        if (content !== body) return content;
-      }
-      // A second leading ordinal (`L777: 777 | ...`): a bare number followed by a column separator is a row id, not a value.
-      return body.replace(/^\s*\d{1,9}\s*\|\s*/, '');
+      const body = row.replace(ROW_MARKER, '');
+      return selRowContent(body) ?? body;
     })
     .filter((row) => /[A-Za-z]/.test(row))
     .join('\n');
@@ -201,9 +214,7 @@ function buildScope(items: readonly ManifestItem[]): Scope {
     // Quantities come from SOURCE observations only. Batch metadata (rejected-entry counts, log counts, coverage) describes the
     // import, not the hardware, and never grounds a measured value. A finding's typed occurrence count is the only other source.
     const scan = scanMeasurements(
-      item.evidenceClass === 'SOURCE_OBSERVATION'
-        ? measurementSource(item.text, item.attributes.origin)
-        : '',
+      item.evidenceClass === 'SOURCE_OBSERVATION' ? measurementSource(item.text) : '',
     );
     for (const m of scan.measurements) {
       if (m.lineRef) continue;

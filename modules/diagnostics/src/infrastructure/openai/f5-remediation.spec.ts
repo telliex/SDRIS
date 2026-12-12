@@ -191,17 +191,28 @@ test('N5: ids and ordinals on EVERY row of a multi-line excerpt cannot ground a 
     assert.equal(await claim(generic, `The memory count was ${n}.`), 'REJECTED', String(n));
 });
 
-test('N5: a leading numeric row id is not a measurement for any log origin, not only SEL', async () => {
+test('N5 (superseded by the F6 decision): a leading numeric cell of a non-SEL pipe-delimited line is evidence, not a stripped row id', async () => {
+  // F5 dropped any leading `<digits> |` for every origin. The Owner ruled that overbroad (F6, Failure B): the cell is kept unless its
+  // role as metadata is established. A SEL-shaped row is still recognised by its structure and loses its id, date and time.
   for (const origin of ['DMESG', 'TEST_SUMMARY', 'OTHER'])
-    for (const id of [777, 5001])
+    for (const id of [777, 5001]) {
+      const kept = await claim(
+        selSnapshot(`L${id}: ${id} | Memory error total | corrected`, origin),
+        `The memory count was ${id}.`,
+      );
+      assert.notEqual(kept, 'REJECTED', `${origin} ${id}`);
       assert.equal(
         await claim(
-          selSnapshot(`L${id}: ${id} | kernel: EDAC memory error on DIMM_A1`, origin),
+          selSnapshot(
+            `L${id}: ${id} | 05/01/2024 | 10:00:00 | Memory #0x01 | ECC | Asserted`,
+            origin,
+          ),
           `Measured memory value ${id}.`,
         ),
         'REJECTED',
-        `${origin} ${id}`,
+        `SEL structure, ${origin} ${id}`,
       );
+    }
 });
 
 test('N5: a SEL-origin line that is not a SEL row keeps all its content (the row shape is required)', async () => {

@@ -49,6 +49,8 @@ interface Rule {
   readonly pattern: RegExp;
   /** The same shape without word boundaries, applied to text with all whitespace removed (credentials split by line breaks). */
   readonly joined?: RegExp;
+  /** A further test of one candidate match (for example a minimum length of the matched span itself). */
+  readonly accept?: (matched: string) => boolean;
 }
 
 const RULES: readonly Rule[] = [
@@ -69,11 +71,18 @@ const RULES: readonly Rule[] = [
   },
   { category: 'JSON_WEB_TOKEN', pattern: /\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,}){0,2}/g },
   {
-    // A token fragmented right after its short prefix. Whitespace is tolerated ONLY between the prefix and the token and between
-    // token characters, and the span must contain a digit (ordinary words do not), every fragment must be a chunk of four or more token characters, and at most four chunks are joined, so this is not blanket whitespace removal.
+    // The same supported token alphabet as the contiguous rule above (letters, digits, `_` and `-`), fragmented by whitespace.
+    // Prefix-aware: `\b` keeps it away from words such as disk-, task- and risk-. Every fragment is a chunk of four or more token
+    // characters, at most five chunks are joined, and the matched span must hold at least sixteen token characters after the prefix (`accept`). A token starts either
+    // right after the prefix (a first chunk with an upper-case letter, a digit, `_` or `-`, or a lowercase run of eight or more letters), or
+    // after whitespace with a first chunk that does not read as an ordinary lowercase word (it contains an
+    // upper-case letter, a digit, `_` or `-`, or it is a lowercase run of twelve or more letters). No digit is required: an
+    // all-letter token is a token. Not blanket whitespace removal.
     category: 'API_TOKEN',
+    // The matched span itself must hold at least sixteen token characters after the prefix (following prose does not count).
+    accept: (matched) => matched.replace(/^(?:sk-|AIza)/, '').replace(/\s+/g, '').length >= 16,
     pattern:
-      /\b(?:sk-|AIza)(?=(?:\s*[A-Za-z0-9_-]){20})(?=(?:\s*[A-Za-z0-9_-]){0,60}\d)(?:\s*[A-Za-z0-9_-]{4,}){1,4}/g,
+      /\b(?:sk-|AIza)(?:(?:(?=[A-Za-z0-9_-]*[A-Z0-9_-])[A-Za-z0-9_-]{4,}|[a-z]{8,})(?:\s+[A-Za-z0-9_-]{4,}){0,4}|\s+(?:(?=[A-Za-z0-9_-]*[A-Z0-9_-])[A-Za-z0-9_-]{4,}|[a-z]{12,})(?:\s+[A-Za-z0-9_-]{4,}){0,4})/g,
   },
   {
     // `eyJ` is the base64 of `{"`: a first chunk of eight or more token characters after whitespace is a fragmented token.
@@ -231,7 +240,11 @@ export function screenSensitiveContent(texts: readonly string[]): ScreeningResul
       totals.set('UNRESOLVED_ENCODING', (totals.get('UNRESOLVED_ENCODING') ?? 0) + 1);
     for (const rule of RULES) {
       let best = 0;
-      for (const view of v.plain) best = Math.max(best, view.match(rule.pattern)?.length ?? 0);
+      for (const view of v.plain) {
+        const found = view.match(rule.pattern) ?? [];
+        const count = rule.accept === undefined ? found.length : found.filter(rule.accept).length;
+        best = Math.max(best, count);
+      }
       if (rule.joined !== undefined)
         for (const j of v.joined) best = Math.max(best, j.match(rule.joined)?.length ?? 0);
       if (best > 0) totals.set(rule.category, (totals.get(rule.category) ?? 0) + best);

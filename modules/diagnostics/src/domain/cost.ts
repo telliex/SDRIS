@@ -1,4 +1,5 @@
 import type { ProviderUsage } from './provider-types';
+import { screenSensitiveContent } from './screening';
 
 export interface AnalysisPricing {
   readonly inputUsdPerMTok: number;
@@ -88,21 +89,33 @@ export class CostLedger {
     private readonly estimatedInputTokens: number,
     private readonly maxOutputTokens: number,
   ) {
+    // The caller's pricing object is read EXACTLY ONCE per property, before anything is checked. Validation and storage then use
+    // these captured primitives, so a getter that answers differently the second time cannot change the stored price.
+    if (typeof pricing !== 'object' || pricing === null)
+      throw new RangeError('Cost configuration is outside the supported range.');
+    const inputPrice: unknown = pricing.inputUsdPerMTok;
+    const outputPrice: unknown = pricing.outputUsdPerMTok;
+    const label: unknown = pricing.label;
     const within = (n: unknown, max: number): n is number =>
       typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= max;
     if (
-      !within(pricing.inputUsdPerMTok, COST_LIMITS.maxUsdPerMTok) ||
-      !within(pricing.outputUsdPerMTok, COST_LIMITS.maxUsdPerMTok) ||
+      !within(inputPrice, COST_LIMITS.maxUsdPerMTok) ||
+      !within(outputPrice, COST_LIMITS.maxUsdPerMTok) ||
       !within(budgetUsd, COST_LIMITS.maxBudgetUsd) ||
       !within(estimatedInputTokens, COST_LIMITS.maxEstimatedInputTokens) ||
       !within(maxOutputTokens, COST_LIMITS.maxOutputTokens) ||
-      !Number.isInteger(maxOutputTokens)
+      !Number.isInteger(maxOutputTokens) ||
+      typeof label !== 'string' ||
+      label.trim() === '' ||
+      label.length > 64 ||
+      screenSensitiveContent([label]).blocked
     )
       throw new RangeError('Cost configuration is outside the supported range.');
+    // A new inert object of captured primitives: no caller-owned reference or accessor is kept.
     this.pricing = Object.freeze({
-      inputUsdPerMTok: pricing.inputUsdPerMTok,
-      outputUsdPerMTok: pricing.outputUsdPerMTok,
-      label: pricing.label,
+      inputUsdPerMTok: inputPrice,
+      outputUsdPerMTok: outputPrice,
+      label,
     });
   }
 
