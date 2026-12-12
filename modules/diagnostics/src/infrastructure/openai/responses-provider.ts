@@ -168,6 +168,8 @@ async function readBounded(
   return { text: Buffer.concat(chunks).toString('utf8'), tooLarge: false };
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
 /** True for an object literal or a null-prototype object: no class instance, no exotic prototype chain. */
 function isPlainObject(value: unknown): value is object {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -326,7 +328,10 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
     const instructions: unknown = request.instructions;
     const input: unknown = request.input;
     const maxOutputTokens: unknown = request.maxOutputTokens;
-    const schemaName: unknown = request.outputSchema.name;
+    // The output schema object is read ONCE, then its name and schema once each: both come from the same object.
+    const outputSchema: unknown = request.outputSchema;
+    const schemaName: unknown = isObject(outputSchema) ? outputSchema.name : undefined;
+    const rawSchema: unknown = isObject(outputSchema) ? outputSchema.schema : undefined;
     if (
       typeof model !== 'string' ||
       typeof instructions !== 'string' ||
@@ -338,7 +343,7 @@ export class OpenAIResponsesProvider implements AIAnalysisProvider {
       throw new ProviderError('INTERNAL', 'DEFINITE_NOT_PROCESSED', 'The request was malformed.');
     let schema: unknown;
     try {
-      schema = plainJson(request.outputSchema.schema);
+      schema = plainJson(rawSchema);
     } catch {
       throw new ProviderError(
         'INTERNAL',

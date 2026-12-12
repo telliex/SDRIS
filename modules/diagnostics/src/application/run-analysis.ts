@@ -406,6 +406,27 @@ function withheldRecord(record: AnalysisRecord): AnalysisRecord {
   };
 }
 
+/** Reads every field of the caller's request exactly once into a frozen copy (the intent is copied field by field). */
+function captureRequest(raw: RunRequest): RunRequest {
+  const source = (raw ?? {}) as Partial<RunRequest>;
+  const intent = source.intent;
+  return Object.freeze({
+    syntheticDataDeclared: source.syntheticDataDeclared as boolean,
+    idempotencyKey: source.idempotencyKey,
+    signal: source.signal,
+    analysisId: source.analysisId,
+    intent:
+      intent === undefined
+        ? undefined
+        : intent.kind === 'RE_EXECUTE_AFTER_UNKNOWN_OUTCOME'
+          ? Object.freeze({
+              kind: 'RE_EXECUTE_AFTER_UNKNOWN_OUTCOME' as const,
+              previousAnalysisId: intent.previousAnalysisId,
+            })
+          : Object.freeze({ kind: 'NEW' as const }),
+  });
+}
+
 export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunner {
   const snap = snapshotConfig(config);
   validateRunnerConfig(snap);
@@ -915,7 +936,10 @@ export function createAnalysisRunner(config: AnalysisRunnerConfig): AnalysisRunn
     !(record.status === 'FAILED' && record.failure?.certainty === 'DEFINITE_NOT_PROCESSED');
 
   return {
-    async run(rawSnapshot, request) {
+    async run(rawSnapshot, rawRequest) {
+      // Both caller-owned inputs are captured ONCE, before any injectable code can run: the snapshot becomes an owned, validated,
+      // frozen copy and the request an owned, frozen copy. One batch identity is then used from admission to cleanup.
+      const request = captureRequest(rawRequest);
       const snapshot = validateEvidenceSnapshot(rawSnapshot);
       const analysisId = request.analysisId ?? newId();
       if (!UUID.test(analysisId))

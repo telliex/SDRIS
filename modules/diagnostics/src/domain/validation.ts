@@ -141,16 +141,44 @@ function scopeStrings(item: ManifestItem): string[] {
   return parts;
 }
 
+const SEL_DATE = /^(?:\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}|\d{4}\/\d{2}\/\d{2}|Pre-Init)/i;
+const ROW_PREFIX = /^\s*\[?(?:L|line\s+)?\d{1,9}\]?\s*[:|]\s*/i;
+
 /**
- * The text a measured value may be grounded in: the source excerpt only. A leading line ordinal (`L777:`, `777:`, `line 777 |`) is
- * parser formatting, not content, and a line that holds no letters at all (a bare number) has no quantity role and grounds nothing.
- * Parser annotations (description, rule id, location, limitations, test name, reason) are NOT quantity sources.
+ * An ipmitool SEL row is `id | date | time | sensor | event | direction` (the shape is owned by Evidence; this is a read-only,
+ * structural recognition of it). The record id, date, time and the sensor number are row identity and metadata, never a measurement:
+ * only the sensor name, the event text and the direction remain. A line that is not a SEL row is returned unchanged.
  */
-function measurementSource(text: string): string {
+function selRowContent(row: string): string {
+  const fields = row.split('|').map((f) => f.trim());
+  const [id, date] = fields;
+  if (fields.length < 5 || id === undefined || date === undefined) return row;
+  if (!/^[0-9a-f]{1,8}$/i.test(id) || !SEL_DATE.test(date)) return row;
+  return fields
+    .slice(3)
+    .join(' | ')
+    .replace(/#0x[0-9a-f]+/gi, '');
+}
+
+/**
+ * The text a measured value may be grounded in: the source excerpt only. Newlines are already collapsed in the manifest, so each
+ * parser row marker (`L777:`) starts a new row. A row ordinal (`L777:`, `777:`, `line 777 |`) is parser formatting, a SEL record id,
+ * date and time are row identity, and a row that holds no letters at all (a bare number) has no quantity role: none of them grounds
+ * a value. Parser annotations (description, rule id, location, limitations, test name, reason) are NOT quantity sources either.
+ */
+function measurementSource(text: string, origin: unknown): string {
   return text
-    .split('\n')
-    .map((line) => line.replace(/^\s*\[?(?:L|line\s+)?\d{1,9}\]?\s*[:|]\s*/i, ''))
-    .filter((line) => /[A-Za-z]/.test(line))
+    .split(/\n+|\s+(?=L\d{1,9}:\s)/)
+    .map((row) => {
+      const body = row.replace(ROW_PREFIX, '');
+      if (origin === 'SEL') {
+        const content = selRowContent(body);
+        if (content !== body) return content;
+      }
+      // A second leading ordinal (`L777: 777 | ...`): a bare number followed by a column separator is a row id, not a value.
+      return body.replace(/^\s*\d{1,9}\s*\|\s*/, '');
+    })
+    .filter((row) => /[A-Za-z]/.test(row))
     .join('\n');
 }
 
@@ -173,7 +201,9 @@ function buildScope(items: readonly ManifestItem[]): Scope {
     // Quantities come from SOURCE observations only. Batch metadata (rejected-entry counts, log counts, coverage) describes the
     // import, not the hardware, and never grounds a measured value. A finding's typed occurrence count is the only other source.
     const scan = scanMeasurements(
-      item.evidenceClass === 'SOURCE_OBSERVATION' ? measurementSource(item.text) : '',
+      item.evidenceClass === 'SOURCE_OBSERVATION'
+        ? measurementSource(item.text, item.attributes.origin)
+        : '',
     );
     for (const m of scan.measurements) {
       if (m.lineRef) continue;

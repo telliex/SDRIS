@@ -13,10 +13,13 @@
  * fallback fields), the manifest to `/4` (screening is part of its contract) and the validation rules to `/5` (measurement grounding
  * only from source content); the prompt and the output schema are unchanged. AI-01R-F4 moved the record to `/6` (`cost.maxPossibleUsd`
  * is renamed `estimatedExposureUsd`: an estimate, not a billing cap), the manifest to `/5` (no raw artifact hash in `refs`) and the
- * validation rules to `/6` (batch metadata and counts never ground a measurement).
+ * validation rules to `/6` (batch metadata and counts never ground a measurement). AI-01R-F5 moved the validation rules to `/7`
+ * (a SEL record id, date, time and sensor number, and every parser row ordinal, never ground a measurement). The record, manifest,
+ * prompt and output schema are unchanged: ownership of the snapshot, the output-schema read and the cost-ledger bounds change
+ * behaviour, not any published shape.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/6';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/7';

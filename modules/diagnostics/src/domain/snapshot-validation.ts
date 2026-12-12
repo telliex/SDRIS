@@ -1,4 +1,5 @@
 import type { EvidenceSnapshot } from './evidence-snapshot';
+import { deepFreeze } from './freeze';
 import { screenSensitiveContent } from './screening';
 
 export interface SnapshotIssue {
@@ -44,8 +45,20 @@ const REVISION_PATTERN = /^[A-Za-z0-9_.:/-]{1,128}$/;
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Validates a caller-supplied snapshot at runtime and returns it typed. Collects up to 50 issues, then throws one typed error. */
-export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
+/**
+ * Validates a caller-supplied snapshot at runtime and returns an APPLICATION-OWNED copy: the input is copied once (every property is
+ * read exactly once), the copy is validated, and the validated copy is deeply frozen and returned. Nothing the caller keeps a
+ * reference to can change the data that was validated (a getter, a nested object or a later mutation). Collects up to 50 issues,
+ * then throws one typed error.
+ */
+export function validateEvidenceSnapshot(input: unknown): EvidenceSnapshot {
+  let value: unknown;
+  try {
+    value = structuredClone(input);
+  } catch {
+    // Functions, symbols, proxies and other non-data values cannot be copied: the snapshot is not plain data.
+    throw new SnapshotValidationError([{ path: '$', code: 'NOT_PLAIN_DATA' }]);
+  }
   const issues: SnapshotIssue[] = [];
   const bad = (path: string, code: string) => {
     if (issues.length < SNAPSHOT_LIMITS.maxIssues) issues.push({ path, code });
@@ -181,5 +194,5 @@ export function validateEvidenceSnapshot(value: unknown): EvidenceSnapshot {
   });
 
   if (issues.length > 0) throw new SnapshotValidationError(issues);
-  return value as unknown as EvidenceSnapshot;
+  return deepFreeze(value as unknown as EvidenceSnapshot);
 }

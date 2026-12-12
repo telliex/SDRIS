@@ -775,7 +775,7 @@ test('N11: a finite but enormous usage report cannot overflow the arithmetic: it
 test('N11: the largest credible usage is accumulated exactly and stays finite across attempts', () => {
   const ledger = new CostLedger(
     { ...PRICING, inputUsdPerMTok: 1_000, outputUsdPerMTok: 1_000 },
-    1e18,
+    1_000,
     100,
     100,
   );

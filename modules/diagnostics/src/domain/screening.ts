@@ -69,6 +69,18 @@ const RULES: readonly Rule[] = [
   },
   { category: 'JSON_WEB_TOKEN', pattern: /\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,}){0,2}/g },
   {
+    // A token fragmented right after its short prefix. Whitespace is tolerated ONLY between the prefix and the token and between
+    // token characters, and the span must contain a digit (ordinary words do not), every fragment must be a chunk of four or more token characters, and at most four chunks are joined, so this is not blanket whitespace removal.
+    category: 'API_TOKEN',
+    pattern:
+      /\b(?:sk-|AIza)(?=(?:\s*[A-Za-z0-9_-]){20})(?=(?:\s*[A-Za-z0-9_-]){0,60}\d)(?:\s*[A-Za-z0-9_-]{4,}){1,4}/g,
+  },
+  {
+    // `eyJ` is the base64 of `{"`: a first chunk of eight or more token characters after whitespace is a fragmented token.
+    category: 'JSON_WEB_TOKEN',
+    pattern: /\beyJ\s+[A-Za-z0-9_-]{8,}/g,
+  },
+  {
     category: 'BEARER_CREDENTIAL',
     pattern:
       /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}|\bAuthorization\s*[:=]\s*(?:Basic|Bearer|Token)\s+\S{8,}/gi,

@@ -13,6 +13,17 @@ const display = (n: number): number => Math.round(n * 1e9) / 1e9;
 /** A reported token count above this is not credible (and could overflow arithmetic): it is treated as unknown, never as usage. */
 export const MAX_REPORTED_TOKENS = 1e12;
 
+/**
+ * Supported bounds of the exported ledger. With every term inside these bounds the largest single cost is 1e12 tokens * 1000 USD per
+ * million = 1e9 USD, so sums and display rounding (x 1e9) stay finite. Anything outside is refused at construction.
+ */
+export const COST_LIMITS = Object.freeze({
+  maxUsdPerMTok: 1_000,
+  maxBudgetUsd: 1_000,
+  maxEstimatedInputTokens: 1e9,
+  maxOutputTokens: 1e7,
+});
+
 /** Unrounded: a sub-micro-dollar budget must not be compared after rounding the cost to zero. */
 export const costOf = (
   inputTokens: number,
@@ -77,16 +88,17 @@ export class CostLedger {
     private readonly estimatedInputTokens: number,
     private readonly maxOutputTokens: number,
   ) {
-    const finite = (n: unknown): n is number =>
-      typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    const within = (n: unknown, max: number): n is number =>
+      typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= max;
     if (
-      !finite(pricing.inputUsdPerMTok) ||
-      !finite(pricing.outputUsdPerMTok) ||
-      !finite(budgetUsd) ||
-      !finite(estimatedInputTokens) ||
-      !finite(maxOutputTokens)
+      !within(pricing.inputUsdPerMTok, COST_LIMITS.maxUsdPerMTok) ||
+      !within(pricing.outputUsdPerMTok, COST_LIMITS.maxUsdPerMTok) ||
+      !within(budgetUsd, COST_LIMITS.maxBudgetUsd) ||
+      !within(estimatedInputTokens, COST_LIMITS.maxEstimatedInputTokens) ||
+      !within(maxOutputTokens, COST_LIMITS.maxOutputTokens) ||
+      !Number.isInteger(maxOutputTokens)
     )
-      throw new RangeError('Cost configuration must be finite and non-negative.');
+      throw new RangeError('Cost configuration is outside the supported range.');
     this.pricing = Object.freeze({
       inputUsdPerMTok: pricing.inputUsdPerMTok,
       outputUsdPerMTok: pricing.outputUsdPerMTok,
@@ -148,15 +160,25 @@ export class CostLedger {
     // Defence in depth: the bounds above make overflow impossible, but a non-finite figure must never be serialised (as null) next to
     // a "complete" flag. It becomes an incomplete record with a finite, deliberately huge exposure.
     const total = (this.#anyKnown ? this.#known : 0) + this.#exposure;
-    const finite =
-      Number.isFinite(this.#known) && Number.isFinite(this.#exposure) && Number.isFinite(total);
-    const known = finite ? display(this.#known) : null;
-    const exposure = finite ? display(this.#exposure) : Number.MAX_VALUE;
+    const roundedKnown = display(this.#known);
+    const roundedExposure = display(this.#exposure);
+    const roundedTotal = display(total);
+    // The ROUNDED values are checked too: rounding must not be where a finite figure becomes Infinity.
+    const finite = [
+      this.#known,
+      this.#exposure,
+      total,
+      roundedKnown,
+      roundedExposure,
+      roundedTotal,
+    ].every(Number.isFinite);
+    const known = finite ? roundedKnown : null;
+    const exposure = finite ? roundedExposure : Number.MAX_VALUE;
     return {
       knownUsd: !finite ? null : this.#anyKnown ? known : this.#complete ? 0 : null,
       complete: this.#complete && finite,
       unknownExposureUsd: exposure,
-      estimatedExposureUsd: finite ? display(total) : Number.MAX_VALUE,
+      estimatedExposureUsd: finite ? roundedTotal : Number.MAX_VALUE,
       budgetUsd: this.budgetUsd,
       pricingLabel: this.pricing.label,
     };
