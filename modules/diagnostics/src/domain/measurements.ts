@@ -84,7 +84,8 @@ const HINTS: readonly [RegExp, Dimension][] = [
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z]+/g) ?? [];
 
 /** Split bounded lexical contexts without breaking decimal points or numeric group separators. */
-const CLAUSE_SEPARATOR = /[|;\n]|[.,!?](?=\s|$)|[<>]=?|=|\b(?:and|but|whereas|while)\b/gi;
+const CLAUSE_SEPARATOR =
+  /[|;\n]|[.,!?](?=\s|$)|[<>]=?|==|=(?=\s*(?:reading|threshold|reference)\b)|\b(?:and|but|whereas|while)\b/gi;
 
 function roleAndHint(
   before: string,
@@ -113,7 +114,9 @@ function roleAndHint(
 }
 
 const HEX = /\b0x[0-9a-f]+\b/gi;
-const NUMBER = /(?<![A-Za-z0-9_.])([+-]?\d+(?:[.,:]\d+)*)/g;
+// Never restart on the unsigned suffix of a signed candidate. A sign attached to a label
+// can start a candidate, but needs measurement syntax before it is usable.
+const NUMBER = /(?:(?<![A-Za-z0-9_.+-])|(?<=[A-Za-z])(?=[+-]))([+-]?\d+(?:[.,:]\d+)*)/g;
 const END = '(?![A-Za-z0-9])';
 const PER_SECOND = '(?:\\/s|\\/sec|ps| per (?:second|sec))';
 
@@ -222,6 +225,15 @@ export function scanMeasurements(input: string): MeasurementScan {
       const at = match.index;
       const value = raw;
       const { unit, length } = unitAfter(clause.slice(at + raw.length));
+      if (at > 0 && /^[+-]/.test(raw) && /[A-Za-z]/.test(clause[at - 1] ?? '')) {
+        const label = /(?:^|[\s:(])([A-Za-z]+)$/.exec(clause.slice(0, at))?.[1]?.toLowerCase();
+        if (
+          unit === '' ||
+          label === undefined ||
+          ![...HINTS, ...ROLE_BEFORE].some(([pattern]) => pattern.test(label))
+        )
+          continue;
+      }
       const unitEnd = at + raw.length + length;
       const beforeNumber = decimals[i - 1];
       const afterNumber = decimals[i + 1];

@@ -172,9 +172,15 @@ function quantityRegions(row: string, start: number): QuantityRegion[] {
     cellStart += text.length + 1;
     return cell;
   });
-  const [id, date, clock, sensor, event, direction] = cells;
-  if (!SEL_ID.test(id?.text.trim() ?? '') || !SEL_DATE.test(date?.text.trim() ?? ''))
+  const idIndex = cells.findIndex((cell) => cell.text.trim() !== '');
+  const dateIndex = cells.findIndex((cell, index) => index > idIndex && cell.text.trim() !== '');
+  if (
+    !SEL_ID.test(cells[idIndex]?.text.trim() ?? '') ||
+    !SEL_DATE.test(cells[dateIndex]?.text.trim() ?? '')
+  )
     return [{ text: row, start }];
+  // Empty identity fields before the ID or date do not shift the event relative to the date.
+  const [clock, sensor, event, direction] = cells.slice(dateIndex + 1);
   // The metadata columns are usable only for identifying the row. Discard all quantity candidates when an
   // extra delimiter, invalid clock, or empty sensor/event prevents an unambiguous positional interpretation.
   const metadata: QuantityRegion = { text: row, start, role: 'METADATA' };
@@ -184,7 +190,7 @@ function quantityRegions(row: string, start: number): QuantityRegion[] {
     !sensor?.text.trim() ||
     SEL_CLOCK.test(sensor.text.trim()) ||
     !event?.text.trim() ||
-    cells.length > 6
+    cells.length - dateIndex > 5
   )
     return [metadata];
   return [
