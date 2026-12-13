@@ -146,34 +146,35 @@ function scopeStrings(item: ManifestItem): string[] {
 const SEL_ID = /^[0-9a-f]{1,8}$/i;
 const SEL_DATE =
   /^(?:\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}|Pre-Init|Pre-init Timestamp|\d{4}\/\d{2}\/\d{2})/i;
-const SEL_TIME = /^(?:\d{2}:\d{2}:\d{2}|\|?\s*Pre-Init.*)$/i;
 /** The marker the Evidence excerpt builder puts in front of every quoted line (`L<n>: `). */
 const ROW_MARKER = /^\s*L\d{1,9}:\s*/;
 
 /**
- * A SEL row is recognised from its STRUCTURE (id, date, time, sensor, event), whatever item it is in and whatever `origin` says: an
- * unparsed section can hold a perfectly valid row. Its record id, date, time and the sensor NUMBER (`#0x..` in the sensor field only)
- * are row identity and metadata, so they are dropped; the sensor name, the event data and the direction are kept whole. A reading and
- * its threshold are written `Reading 90 > Threshold 85 degrees C`: the unit that follows the threshold also belongs to the reading, so
- * it is repeated after the reading in this scanning view (the roles stay distinct). Returns null for a line that is not a SEL row.
+ * A SEL row is recognised from its STRUCTURE, whatever item it is in and whatever `origin` says: an unparsed section can hold a valid
+ * row, and a damaged row (a missing or malformed clock) is still a SEL row. The marks are a hex record id in the first field and a
+ * SEL date in the second, in a row of at least four fields. The first FOUR fields are row metadata by position (record id, date, clock,
+ * sensor name and number) and are never a source of measured values: a year, a hexadecimal sensor number and the digits of a sensor
+ * label (`Fan 25`, `PS1 +12V`) are labels, not readings. Only the event data and the direction after them are kept, whole. When the
+ * clock is missing or malformed the sensor can no longer be told from the event; the same four fields are dropped, so a row like that
+ * grounds LESS, never more. A reading and its threshold are written `Reading 90 > Threshold 85 degrees C`: the unit that follows
+ * the threshold also belongs to the reading, so it is repeated after the reading in this scanning view (the roles stay distinct).
+ * Returns null for a line that is not a SEL row. The Evidence parser owns the full grammar and is not duplicated here.
  */
 function selRowContent(row: string): string | null {
   const fields = row.split('|').map((f) => f.trim());
-  const [id, date, time, sensor, event, direction] = fields;
-  if (fields.length < 5) return null;
+  if (fields.length < 4) return null;
+  const [id, date] = fields;
   if (id === undefined || !SEL_ID.test(id)) return null;
   if (date === undefined || !SEL_DATE.test(date)) return null;
-  if (time === undefined || !(SEL_TIME.test(time) || /^\d{2}:\d{2}:\d{2}/.test(time))) return null;
-  if (!sensor || !event) return null;
-  const sensorName = sensor.replace(/\s*#0x[0-9a-f]+/gi, '');
-  const eventData = event.replace(
+  const [event, ...rest] = fields.slice(4);
+  const eventData = (event ?? '').replace(
     /\b(reading\s+[+-]?\d+(?:\.\d+)?)\s*([<>]=?|=)\s*(threshold\s+[+-]?\d+(?:\.\d+)?)\s*([A-Za-z%][A-Za-z%/ ]{0,30})?$/i,
     (_m, reading: string, op: string, threshold: string, unit: string | undefined) =>
       unit === undefined
         ? `${reading} ${op} ${threshold}`
         : `${reading} ${unit.trim()} ${op} ${threshold} ${unit.trim()}`,
   );
-  return [sensorName, eventData, direction ?? ''].filter((f) => f !== '').join(' | ');
+  return [eventData, ...rest].filter((f) => f !== '').join(' | ');
 }
 
 /**
@@ -556,9 +557,14 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
           'The evidence does not say that this value measures the quantity the text names; a dimension is never inferred from a matching number.',
         );
       else if (
-        token.role !== null &&
-        sameUnit.some((e) => e.role !== null) &&
-        !sameUnit.some((e) => e.role === token.role)
+        (token.role !== null &&
+          sameUnit.some((e) => e.role !== null) &&
+          !sameUnit.some((e) => e.role === token.role)) ||
+        // A value that the evidence gives ONLY as a threshold is never an observed or measured value: an observation (or any claim
+        // that says "measured") cannot rest on it. The role comes from the evidence structure and words, not from the claim's word order.
+        (sameUnit.every((e) => e.role === 'THRESHOLD') &&
+          (field.role === 'observation' || token.role === 'MEASURED') &&
+          token.role !== 'THRESHOLD')
       )
         add(
           'V04',

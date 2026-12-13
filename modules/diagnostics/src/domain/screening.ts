@@ -51,6 +51,52 @@ interface Rule {
   readonly joined?: RegExp;
   /** A further test of one candidate match (for example a minimum length of the matched span itself). */
   readonly accept?: (matched: string) => boolean;
+  /** Procedural detection for shapes a pattern cannot express (chunked tokens): the number of hits in one view. */
+  readonly scan?: (view: string) => number;
+}
+
+const MAX_FRAGMENT_CHUNKS = 40;
+const FRAGMENT_WINDOW = 800;
+const CHUNK = /(\s*)([A-Za-z0-9_-]+)/y;
+
+/**
+ * Tokens of a supported family (`sk-`, `AIza`, `eyJ`) split by whitespace into chunks of ANY size. After a case-sensitive,
+ * boundary-anchored prefix the following token-alphabet chunks are read; a hit is a run of at least four chunks of the same size
+ * (a fragmenter splits evenly: sizes may differ by one, and the last chunk may be shorter) holding at least sixteen token characters
+ * (eight, and three chunks, for `eyJ`; an `eyJ` whose first chunk touches the prefix needs no even sizes). Ordinary words do not read this way: they are neither even nor long enough.
+ * Bounded: at most 40 chunks of an 800-character window per prefix. Chunks of different sizes mixed on purpose are NOT detected here.
+ */
+function fragmentedTokens(view: string): number {
+  let hits = 0;
+  for (const prefix of view.matchAll(/\b(?:sk-|AIza|eyJ)/g)) {
+    const start = (prefix.index ?? 0) + prefix[0].length;
+    const window = view.slice(start, start + FRAGMENT_WINDOW);
+    const sizes: number[] = [];
+    let adjacent = false;
+    CHUNK.lastIndex = 0;
+    for (
+      let m = CHUNK.exec(window);
+      m !== null && sizes.length < MAX_FRAGMENT_CHUNKS;
+      m = CHUNK.exec(window)
+    ) {
+      if (sizes.length === 0) adjacent = m[1] === '';
+      sizes.push((m[2] as string).length);
+    }
+    const jwt = prefix[0] === 'eyJ';
+    const minTotal = jwt ? 8 : 16;
+    for (let n = jwt && adjacent ? 2 : jwt ? 3 : 4; n <= sizes.length; n += 1) {
+      const total = sizes.slice(0, n).reduce((a, b) => a + b, 0);
+      if (total < minTotal) continue;
+      if (jwt && adjacent) hits += 1;
+      else {
+        const body = sizes.slice(0, n - 1);
+        const spread = Math.max(...body) - Math.min(...body);
+        if (spread <= (n >= 5 ? 1 : 0) && (sizes[n - 1] as number) <= Math.max(...body)) hits += 1;
+      }
+      if (hits > 0) break;
+    }
+  }
+  return hits;
 }
 
 const RULES: readonly Rule[] = [
@@ -83,6 +129,12 @@ const RULES: readonly Rule[] = [
     accept: (matched) => matched.replace(/^(?:sk-|AIza)/, '').replace(/\s+/g, '').length >= 16,
     pattern:
       /\b(?:sk-|AIza)(?:(?:(?=[A-Za-z0-9_-]*[A-Z0-9_-])[A-Za-z0-9_-]{4,}|[a-z]{8,})(?:\s+[A-Za-z0-9_-]{4,}){0,4}|\s+(?:(?=[A-Za-z0-9_-]*[A-Z0-9_-])[A-Za-z0-9_-]{4,}|[a-z]{12,})(?:\s+[A-Za-z0-9_-]{4,}){0,4})/g,
+  },
+  {
+    // Chunks of any size: see `fragmentedTokens`.
+    category: 'API_TOKEN',
+    pattern: /(?!)/g,
+    scan: fragmentedTokens,
   },
   {
     // `eyJ` is the base64 of `{"`: a first chunk of eight or more token characters after whitespace is a fragmented token.
@@ -243,7 +295,7 @@ export function screenSensitiveContent(texts: readonly string[]): ScreeningResul
       for (const view of v.plain) {
         const found = view.match(rule.pattern) ?? [];
         const count = rule.accept === undefined ? found.length : found.filter(rule.accept).length;
-        best = Math.max(best, count);
+        best = Math.max(best, count, rule.scan === undefined ? 0 : rule.scan(view));
       }
       if (rule.joined !== undefined)
         for (const j of v.joined) best = Math.max(best, j.match(rule.joined)?.length ?? 0);

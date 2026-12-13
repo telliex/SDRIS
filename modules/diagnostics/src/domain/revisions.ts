@@ -20,9 +20,13 @@
  * item (an unparsed section included) and loses only its id, date, time and sensor number; every other numeric cell, including the
  * leading cell of a non-SEL pipe-delimited line, is evidence again (F5 had stripped it). The record, manifest, prompt and output schema
  * are unchanged: the snapshot projection, the pricing read and the screening rule change behaviour, not any published shape.
+ * AI-01R-F7 moved the validation rules to `/9`: a value the evidence gives only as a threshold cannot ground an observation (roles are
+ * read before and after the number), the first four fields of any SEL-like row (damaged clock included) are metadata, and tokens of a
+ * supported family are screened when fragmented into chunks of any size. Snapshot validation rejects array holes (`SPARSE_ARRAY_HOLE`)
+ * and reads only declared members. No published shape changes.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/8';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/9';

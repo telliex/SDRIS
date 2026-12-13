@@ -63,6 +63,11 @@ const ROLE_BEFORE: readonly [RegExp, QuantityRole][] = [
   [/^(actual|measured|reading|observed)$/, 'MEASURED'],
   [/^(count|counts|total)$/, 'COUNT'],
 ];
+/** A role word AFTER the number ("85 degrees C is the threshold", "90 C was the reading"): word order never decides a role. */
+const ROLE_AFTER: readonly [RegExp, QuantityRole][] = [
+  [/^(threshold|limit|maximum|max|minimum|min|expected|target|setpoint|nominal)$/, 'THRESHOLD'],
+  [/^(measured|observed|reading|actual)$/, 'MEASURED'],
+];
 const COUNT_AFTER = /^(errors?|events?|occurrences?|times|corrected|uncorrectable|failures?)$/;
 const HINTS: readonly [RegExp, Dimension][] = [
   [/^(latency|time|duration|delay|timeout|uptime|elapsed)$/, 'TIME'],
@@ -77,16 +82,25 @@ const HINTS: readonly [RegExp, Dimension][] = [
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z]+/g) ?? [];
 
 function roleAndHint(
-  before: string,
+  beforeText: string,
   after: string,
 ): { role: QuantityRole | null; hint: Dimension | null; lineRef: boolean } {
-  // The words that describe a number lie between it and the neighbouring numbers, never beyond them.
+  // The words that describe a number lie between it and the neighbouring numbers, never beyond them, and never in another table cell.
+  const before = beforeText.slice(beforeText.lastIndexOf('|') + 1);
   const lastDigit = Math.max(before.search(/\d(?!.*\d)/), -1);
   const firstDigit = after.search(/\d/);
   const prev = wordsOf(lastDigit >= 0 ? before.slice(lastDigit + 1) : before)
     .slice(-3)
     .reverse();
   const next = wordsOf(firstDigit >= 0 ? after.slice(0, firstDigit) : after).slice(0, 2);
+  // Role words after the number, within its own sentence and table cell. A role word that stands right before the NEXT number belongs to that number
+  // ("Reading 90 > Threshold 85": `Threshold` describes 85, not 90).
+  const sentence = after.split(/[.;!?|](?:\s|$)|[|\n]/)[0] ?? '';
+  const digitAt = sentence.search(/\d/);
+  // The three words before the next number describe THAT number (the same window `prev` reads), so they are not read here.
+  const later = (
+    digitAt >= 0 ? wordsOf(sentence.slice(0, digitAt)).slice(0, -3) : wordsOf(sentence)
+  ).slice(0, 4);
   let role: QuantityRole | null = null;
   for (const w of prev) {
     const hit = ROLE_BEFORE.find(([re]) => re.test(w));
@@ -96,6 +110,14 @@ function roleAndHint(
     }
   }
   if (role === null && next.some((w) => COUNT_AFTER.test(w))) role = 'COUNT';
+  if (role === null)
+    for (const w of later) {
+      const hit = ROLE_AFTER.find(([re]) => re.test(w));
+      if (hit !== undefined) {
+        role = hit[1];
+        break;
+      }
+    }
   let hint: Dimension | null = null;
   for (const w of [...prev, ...next]) {
     const hit = HINTS.find(([re]) => re.test(w));
@@ -183,12 +205,12 @@ const RULES: readonly UnitRule[] = [
   [/^\s?percent(?![A-Za-z0-9])/i, () => '%'],
 ];
 
-function unitAfter(rest: string): string {
+function unitAfter(rest: string): { readonly unit: string; readonly length: number } {
   for (const [pattern, canonical] of RULES) {
     const m = pattern.exec(rest);
-    if (m !== null) return canonical(m);
+    if (m !== null) return { unit: canonical(m), length: m[0].length };
   }
-  return '';
+  return { unit: '', length: 0 };
 }
 
 const MINUS_SIGN = String.fromCharCode(0x2212);
@@ -211,8 +233,7 @@ export function scanMeasurements(input: string): MeasurementScan {
     const raw = m[1] as string;
     const at = m.index ?? 0;
     const value = raw.startsWith('+') ? raw.slice(1) : raw;
-    const unit = unitAfter(withoutHex.slice(at + raw.length));
-    const unitLength = unit === '' ? 0 : 12;
+    const { unit, length: unitLength } = unitAfter(withoutHex.slice(at + raw.length));
     const context = roleAndHint(
       withoutHex.slice(Math.max(0, at - 48), at),
       withoutHex.slice(at + raw.length + unitLength, at + raw.length + unitLength + 40),

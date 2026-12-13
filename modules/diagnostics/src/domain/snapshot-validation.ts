@@ -45,83 +45,124 @@ const REVISION_PATTERN = /^[A-Za-z0-9_.:/-]{1,128}$/;
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+const hasOwn = (o: object, k: string | number): boolean =>
+  Object.prototype.hasOwnProperty.call(o, k);
+
+/** The declared members of one object, each read ONCE (own members only). Anything that is not an object is returned as it is: validation reports it. */
+const pickRecord = (
+  v: unknown,
+  keys: readonly string[],
+  nested: Readonly<Record<string, (x: unknown) => unknown>> = {},
+): unknown => {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return v;
+  const out: Record<string, unknown> = {};
+  for (const k of keys)
+    if (hasOwn(v, k)) {
+      const value = (v as Record<string, unknown>)[k];
+      out[k] = nested[k] === undefined ? value : nested[k](value);
+    }
+  return out;
+};
+
+/** The items of one array, each read once, holes kept as holes (they are rejected by validation). An array over the limit keeps only its length. */
+const pickArray = (v: unknown, max: number, item: (x: unknown) => unknown): unknown => {
+  if (!Array.isArray(v)) return v;
+  const out: unknown[] = new Array(v.length);
+  if (v.length > max) return out;
+  for (let i = 0; i < v.length; i += 1) if (hasOwn(v, i)) out[i] = item(v[i]);
+  return out;
+};
+
+const L = SNAPSHOT_LIMITS;
+const pickFinding = (x: unknown) =>
+  pickRecord(
+    x,
+    [
+      'id',
+      'evidenceReferenceId',
+      'ruleId',
+      'origin',
+      'category',
+      'subcategory',
+      'severity',
+      'confidence',
+      'description',
+      'location',
+      'occurrenceCount',
+      'limitations',
+      'lineStart',
+      'lineEnd',
+      'excerpt',
+    ],
+    { limitations: (l) => pickArray(l, L.maxLimitations, (e) => e) },
+  );
+const pickResult = (x: unknown) =>
+  pickRecord(x, ['id', 'stage', 'testName', 'result', 'scope', 'lineStart', 'lineEnd', 'excerpt']);
+const pickUnparsed = (x: unknown) => pickRecord(x, ['reason', 'lineStart', 'lineEnd', 'excerpt']);
+const pickLog = (x: unknown) =>
+  pickRecord(
+    x,
+    [
+      'id',
+      'name',
+      'sha256',
+      'parserRevision',
+      'status',
+      'lineCount',
+      'recognizedLineCount',
+      'duplicateOfLogId',
+      'findings',
+      'testResults',
+      'unparsed',
+    ],
+    {
+      findings: (f) => pickArray(f, L.maxRecordsPerLog, pickFinding),
+      testResults: (f) => pickArray(f, L.maxRecordsPerLog, pickResult),
+      unparsed: (f) => pickArray(f, L.maxRecordsPerLog, pickUnparsed),
+    },
+  );
+
 /**
- * Projects a validated snapshot into the DECLARED EvidenceSnapshot contract: every declared field is copied by name, every other
- * member (an undeclared extension, at any level, cyclic or not) is dropped. Only the projection is hashed, screened, put into a
- * manifest or serialised, so an extension can neither crash canonicalisation nor reach a record, and two snapshots with the same
- * declared content have the same canonical identity.
+ * Projects caller input into the DECLARED EvidenceSnapshot contract BEFORE anything else touches it: only declared members are read
+ * (each once), so an undeclared extension (a getter, a cyclic or a very deep object) is never enumerated, invoked or traversed, and
+ * can neither crash canonicalisation nor reach a record. Only the projection is cloned, validated, hashed, screened and serialised, so
+ * two snapshots with the same declared content have the same canonical identity.
  */
-function projectSnapshot(v: EvidenceSnapshot): EvidenceSnapshot {
-  return {
-    batchId: v.batchId,
-    identityStatus: v.identityStatus,
-    importMethod: v.importMethod,
-    serialNumberDeclared: v.serialNumberDeclared,
-    partNumberDeclared: v.partNumberDeclared,
-    rejectedEntryCount: v.rejectedEntryCount,
-    logs: v.logs.map((l) => ({
-      id: l.id,
-      name: l.name,
-      sha256: l.sha256,
-      parserRevision: l.parserRevision,
-      status: l.status,
-      lineCount: l.lineCount,
-      recognizedLineCount: l.recognizedLineCount,
-      duplicateOfLogId: l.duplicateOfLogId,
-      findings: l.findings.map((f) => ({
-        id: f.id,
-        evidenceReferenceId: f.evidenceReferenceId,
-        ruleId: f.ruleId,
-        origin: f.origin,
-        category: f.category,
-        subcategory: f.subcategory,
-        severity: f.severity,
-        confidence: f.confidence,
-        description: f.description,
-        location: f.location,
-        occurrenceCount: f.occurrenceCount,
-        limitations: [...f.limitations],
-        lineStart: f.lineStart,
-        lineEnd: f.lineEnd,
-        excerpt: f.excerpt,
-      })),
-      testResults: l.testResults.map((t) => ({
-        id: t.id,
-        stage: t.stage,
-        testName: t.testName,
-        result: t.result,
-        scope: t.scope,
-        lineStart: t.lineStart,
-        lineEnd: t.lineEnd,
-        excerpt: t.excerpt,
-      })),
-      unparsed: l.unparsed.map((u) => ({
-        reason: u.reason,
-        lineStart: u.lineStart,
-        lineEnd: u.lineEnd,
-        excerpt: u.excerpt,
-      })),
-    })),
-  };
+function projectSnapshot(input: unknown): unknown {
+  return pickRecord(
+    input,
+    [
+      'batchId',
+      'identityStatus',
+      'importMethod',
+      'serialNumberDeclared',
+      'partNumberDeclared',
+      'rejectedEntryCount',
+      'logs',
+    ],
+    { logs: (l) => pickArray(l, L.maxLogs, pickLog) },
+  );
 }
 
 /**
- * Validates a caller-supplied snapshot at runtime and returns an APPLICATION-OWNED copy: the input is copied once (every property is
- * read exactly once), the copy is validated, and the validated copy is deeply frozen and returned. Nothing the caller keeps a
+ * Validates a caller-supplied snapshot at runtime and returns an APPLICATION-OWNED copy: only DECLARED members are read (each once) and
+ * copied, the copy is validated, and the validated copy is deeply frozen and returned. Nothing the caller keeps a
  * reference to can change the data that was validated (a getter, a nested object or a later mutation). Collects up to 50 issues,
  * then throws one typed error.
  */
 export function validateEvidenceSnapshot(input: unknown): EvidenceSnapshot {
   let value: unknown;
   try {
-    value = structuredClone(input);
+    value = structuredClone(projectSnapshot(input));
   } catch {
     // Functions, symbols, proxies and other non-data values cannot be copied: the snapshot is not plain data.
     throw new SnapshotValidationError([{ path: '$', code: 'NOT_PLAIN_DATA' }]);
   }
   const issues: SnapshotIssue[] = [];
   const bad = (path: string, code: string) => {
-    if (issues.length < SNAPSHOT_LIMITS.maxIssues) issues.push({ path, code });
+    // One issue per location: a hole in an array is reported once, not again as a missing object or string.
+    if (issues.length < SNAPSHOT_LIMITS.maxIssues && !issues.some((i) => i.path === path))
+      issues.push({ path, code });
   };
   const str = (v: unknown, path: string, max: number, allowEmpty = false): boolean => {
     if (typeof v !== 'string') return (bad(path, 'NOT_A_STRING'), false);
@@ -153,7 +194,13 @@ export function validateEvidenceSnapshot(input: unknown): EvidenceSnapshot {
       bad(path, 'TOO_MANY_ITEMS');
       return [];
     }
-    return v;
+    // Every declared index is checked: array iteration skips holes, which would let an absent element through to later stages.
+    const dense: unknown[] = [];
+    for (let i = 0; i < v.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(v, i)) bad(`${path}[${i}]`, 'SPARSE_ARRAY_HOLE');
+      dense.push(v[i]);
+    }
+    return dense;
   };
   const lines = (o: Record<string, unknown>, path: string, minStart: number) => {
     const startOk = int(o.lineStart, `${path}.lineStart`, minStart);
@@ -254,5 +301,5 @@ export function validateEvidenceSnapshot(input: unknown): EvidenceSnapshot {
   });
 
   if (issues.length > 0) throw new SnapshotValidationError(issues);
-  return deepFreeze(projectSnapshot(value as unknown as EvidenceSnapshot));
+  return deepFreeze(value as unknown as EvidenceSnapshot);
 }
