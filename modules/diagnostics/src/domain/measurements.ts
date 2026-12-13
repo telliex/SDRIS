@@ -4,7 +4,7 @@
  * units, `mb` is ambiguous (bits or bytes), and a bare `degrees` has no scale. Text is Unicode-NFKC-normalised first, so
  * full-width digits read as ASCII; other non-ASCII decimal digits are reported separately and rejected by the validator.
  */
-export type QuantityRole = 'THRESHOLD' | 'COUNT' | 'MEASURED';
+export type QuantityRole = 'READING' | 'THRESHOLD' | 'REFERENCE' | 'METADATA' | 'UNKNOWN' | 'COUNT';
 export type Dimension =
   | 'DATA'
   | 'RATE'
@@ -26,11 +26,11 @@ export interface Measurement {
   /** True for a value that is clearly a measurement: it has a unit, a decimal point or colon, or three or more digits. */
   readonly measurementLike: boolean;
   /** What the words next to the number say it is (a limit, a count, a reading), when they say so. Never inferred from the value. */
-  readonly role: QuantityRole | null;
+  readonly role: QuantityRole;
+  /** Offsets in the normalized scanning text, including the original written unit. */
+  readonly span: readonly [start: number, end: number];
   /** The quantity the words next to the number name (latency, temperature ...), independent of any unit. */
   readonly hint: Dimension | null;
-  /** The number is introduced by "line" or "lines": a position in a log, not a measured value. */
-  readonly lineRef: boolean;
 }
 
 export interface MeasurementScan {
@@ -60,13 +60,15 @@ const ROLE_BEFORE: readonly [RegExp, QuantityRole][] = [
     /^(threshold|limit|maximum|max|minimum|min|expected|target|setpoint|critical|warning|nominal)$/,
     'THRESHOLD',
   ],
-  [/^(actual|measured|reading|observed)$/, 'MEASURED'],
+  [/^(actual|measured|reading|observed|read|transferred)$/, 'READING'],
+  [/^(reference|baseline)$/, 'REFERENCE'],
   [/^(count|counts|total)$/, 'COUNT'],
 ];
 /** A role word AFTER the number ("85 degrees C is the threshold", "90 C was the reading"): word order never decides a role. */
 const ROLE_AFTER: readonly [RegExp, QuantityRole][] = [
   [/^(threshold|limit|maximum|max|minimum|min|expected|target|setpoint|nominal)$/, 'THRESHOLD'],
-  [/^(measured|observed|reading|actual)$/, 'MEASURED'],
+  [/^(measured|observed|reading|actual)$/, 'READING'],
+  [/^(reference|baseline)$/, 'REFERENCE'],
 ];
 const COUNT_AFTER = /^(errors?|events?|occurrences?|times|corrected|uncorrectable|failures?)$/;
 const HINTS: readonly [RegExp, Dimension][] = [
@@ -81,52 +83,33 @@ const HINTS: readonly [RegExp, Dimension][] = [
 
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z]+/g) ?? [];
 
+/** Split bounded lexical contexts without breaking decimal points or numeric group separators. */
+const CLAUSE_SEPARATOR = /[|;\n]|[.,!?](?=\s|$)|[<>]=?|=|\b(?:and|but|whereas|while)\b/gi;
+
 function roleAndHint(
-  beforeText: string,
+  before: string,
   after: string,
-): { role: QuantityRole | null; hint: Dimension | null; lineRef: boolean } {
-  // The words that describe a number lie between it and the neighbouring numbers, never beyond them, and never in another table cell.
-  const before = beforeText.slice(beforeText.lastIndexOf('|') + 1);
-  const lastDigit = Math.max(before.search(/\d(?!.*\d)/), -1);
-  const firstDigit = after.search(/\d/);
-  const prev = wordsOf(lastDigit >= 0 ? before.slice(lastDigit + 1) : before)
-    .slice(-3)
-    .reverse();
-  const next = wordsOf(firstDigit >= 0 ? after.slice(0, firstDigit) : after).slice(0, 2);
-  // Role words after the number, within its own sentence and table cell. A role word that stands right before the NEXT number belongs to that number
-  // ("Reading 90 > Threshold 85": `Threshold` describes 85, not 90).
-  const sentence = after.split(/[.;!?|](?:\s|$)|[|\n]/)[0] ?? '';
-  const digitAt = sentence.search(/\d/);
-  // The three words before the next number describe THAT number (the same window `prev` reads), so they are not read here.
-  const later = (
-    digitAt >= 0 ? wordsOf(sentence.slice(0, digitAt)).slice(0, -3) : wordsOf(sentence)
-  ).slice(0, 4);
-  let role: QuantityRole | null = null;
-  for (const w of prev) {
-    const hit = ROLE_BEFORE.find(([re]) => re.test(w));
-    if (hit !== undefined) {
-      role = hit[1];
-      break;
-    }
-  }
-  if (role === null && next.some((w) => COUNT_AFTER.test(w))) role = 'COUNT';
-  if (role === null)
-    for (const w of later) {
-      const hit = ROLE_AFTER.find(([re]) => re.test(w));
-      if (hit !== undefined) {
-        role = hit[1];
-        break;
-      }
-    }
-  let hint: Dimension | null = null;
-  for (const w of [...prev, ...next]) {
-    const hit = HINTS.find(([re]) => re.test(w));
-    if (hit !== undefined) {
-      hint = hit[1];
-      break;
-    }
-  }
-  return { role, hint, lineRef: prev[0] === 'line' || prev[0] === 'lines' };
+): {
+  role: QuantityRole;
+  hint: Dimension | null;
+} {
+  const prev = wordsOf(before).slice(-3).reverse();
+  const next = wordsOf(after).slice(0, 4);
+  const beforeRole = prev
+    .map((word) => ROLE_BEFORE.find(([re]) => re.test(word))?.[1])
+    .find(Boolean);
+  const afterRole = next.map((word) => ROLE_AFTER.find(([re]) => re.test(word))?.[1]).find(Boolean);
+  const role =
+    prev[0] === 'line' || prev[0] === 'lines'
+      ? 'METADATA'
+      : (beforeRole ??
+        afterRole ??
+        (next.slice(0, 2).some((word) => COUNT_AFTER.test(word)) ? 'COUNT' : 'UNKNOWN'));
+  const hint =
+    [...prev, ...next.slice(0, 2)]
+      .map((word) => HINTS.find(([re]) => re.test(word))?.[1])
+      .find(Boolean) ?? null;
+  return { role, hint };
 }
 
 const HEX = /\b0x[0-9a-f]+\b/gi;
@@ -219,40 +202,57 @@ export function scanMeasurements(input: string): MeasurementScan {
   const text = input.normalize('NFKC').split(MINUS_SIGN).join('-');
   const nonAsciiDigits = [...text].some((ch) => ch.charCodeAt(0) > 127 && /\p{Nd}/u.test(ch));
   const found: Measurement[] = [];
-  for (const hex of text.match(HEX) ?? [])
-    found.push({
-      value: hex.toLowerCase(),
-      unit: '',
-      measurementLike: true,
-      role: null,
-      hint: null,
-      lineRef: false,
-    });
-  const withoutHex = text.replace(HEX, ' ');
-  for (const m of withoutHex.matchAll(NUMBER)) {
-    const raw = m[1] as string;
-    const at = m.index ?? 0;
-    const value = raw.startsWith('+') ? raw.slice(1) : raw;
-    const { unit, length: unitLength } = unitAfter(withoutHex.slice(at + raw.length));
-    const context = roleAndHint(
-      withoutHex.slice(Math.max(0, at - 48), at),
-      withoutHex.slice(at + raw.length + unitLength, at + raw.length + unitLength + 40),
-    );
-    found.push({
-      value,
-      unit,
-      measurementLike: unit !== '' || /[.:]/.test(value) || value.replace(/\D/g, '').length >= 3,
-      role: context.role,
-      hint: context.hint,
-      lineRef: context.lineRef,
-    });
+  let start = 0;
+  const scanClause = (end: number) => {
+    // Mask hexadecimal values at the same offsets so decimal scanning cannot pick up their digits.
+    const clause = text.slice(start, end);
+    const withoutHex = clause.replace(HEX, (hex) => ' '.repeat(hex.length));
+    const decimals = [...withoutHex.matchAll(NUMBER)];
+    for (const match of clause.matchAll(HEX))
+      found.push({
+        value: match[0].toLowerCase(),
+        unit: '',
+        measurementLike: true,
+        role: 'UNKNOWN',
+        hint: null,
+        span: [start + match.index, start + match.index + match[0].length],
+      });
+    for (const [i, match] of decimals.entries()) {
+      const raw = match[1] as string;
+      const at = match.index;
+      const value = raw;
+      const { unit, length } = unitAfter(clause.slice(at + raw.length));
+      const unitEnd = at + raw.length + length;
+      const beforeNumber = decimals[i - 1];
+      const afterNumber = decimals[i + 1];
+      const previousEnd = beforeNumber ? beforeNumber.index + beforeNumber[0].length : 0;
+      const nextStart = afterNumber?.index ?? clause.length;
+      // Before and after the same number must not compete for another number's prefix.
+      const after = withoutHex.slice(unitEnd, Math.min(nextStart, unitEnd + 40));
+      const context = roleAndHint(
+        withoutHex.slice(Math.max(previousEnd, at - 48), at),
+        afterNumber && !/^\s+(?:was|is|were|are)\b/i.test(after) ? '' : after,
+      );
+      found.push({
+        value,
+        unit,
+        measurementLike: unit !== '' || /[.:]/.test(value) || value.replace(/\D/g, '').length >= 3,
+        ...context,
+        span: [start + at, start + unitEnd],
+      });
+    }
+  };
+  for (const separator of text.matchAll(CLAUSE_SEPARATOR)) {
+    scanClause(separator.index);
+    start = separator.index + separator[0].length;
   }
+  scanClause(text.length);
   return { measurements: found, nonAsciiDigits };
 }
 
 /** Equivalent spellings of one value: thousands separators and trailing zero decimals do not make a different number. */
 export function valueForms(value: string): string[] {
-  const noCommas = value.replace(/,/g, '');
+  const noCommas = value.replace(/^\+/, '').replace(/,/g, '');
   const trimmed = /^[+-]?\d+\.\d+$/.test(noCommas) ? noCommas.replace(/\.?0+$/, '') : noCommas;
   return [...new Set([value, noCommas, trimmed])];
 }

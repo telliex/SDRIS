@@ -36,8 +36,11 @@ export const VALIDATION_NOTES: readonly string[] = [
 // ---- evidence scopes -----------------------------------------------------------------------------------------------
 
 interface Entry {
+  readonly source: ManifestItem;
+  /** Candidate location in the normalized excerpt; typed counts have no text span. */
+  readonly span: readonly [number, number] | null;
   readonly unit: string;
-  readonly role: QuantityRole | null;
+  readonly role: QuantityRole;
   /** The dimension the evidence gives this value: from its unit, otherwise from the words next to it. */
   readonly dimension: Dimension | null;
 }
@@ -149,52 +152,106 @@ const SEL_DATE =
 /** The marker the Evidence excerpt builder puts in front of every quoted line (`L<n>: `). */
 const ROW_MARKER = /^\s*L\d{1,9}:\s*/;
 
-/**
- * A SEL row is recognised from its STRUCTURE, whatever item it is in and whatever `origin` says: an unparsed section can hold a valid
- * row, and a damaged row (a missing or malformed clock) is still a SEL row. The marks are a hex record id in the first field and a
- * SEL date in the second, in a row of at least four fields. The first FOUR fields are row metadata by position (record id, date, clock,
- * sensor name and number) and are never a source of measured values: a year, a hexadecimal sensor number and the digits of a sensor
- * label (`Fan 25`, `PS1 +12V`) are labels, not readings. Only the event data and the direction after them are kept, whole. When the
- * clock is missing or malformed the sensor can no longer be told from the event; the same four fields are dropped, so a row like that
- * grounds LESS, never more. A reading and its threshold are written `Reading 90 > Threshold 85 degrees C`: the unit that follows
- * the threshold also belongs to the reading, so it is repeated after the reading in this scanning view (the roles stay distinct).
- * Returns null for a line that is not a SEL row. The Evidence parser owns the full grammar and is not duplicated here.
- */
-function selRowContent(row: string): string | null {
-  const fields = row.split('|').map((f) => f.trim());
-  if (fields.length < 4) return null;
-  const [id, date] = fields;
-  if (id === undefined || !SEL_ID.test(id)) return null;
-  if (date === undefined || !SEL_DATE.test(date)) return null;
-  const [event, ...rest] = fields.slice(4);
-  const eventData = (event ?? '').replace(
-    /\b(reading\s+[+-]?\d+(?:\.\d+)?)\s*([<>]=?|=)\s*(threshold\s+[+-]?\d+(?:\.\d+)?)\s*([A-Za-z%][A-Za-z%/ ]{0,30})?$/i,
-    (_m, reading: string, op: string, threshold: string, unit: string | undefined) =>
-      unit === undefined
-        ? `${reading} ${op} ${threshold}`
-        : `${reading} ${unit.trim()} ${op} ${threshold} ${unit.trim()}`,
-  );
-  return [eventData, ...rest].filter((f) => f !== '').join(' | ');
+const SEL_CLOCK = /^(?:\d{2}:\d{2}:\d{2}|Pre-Init)/i;
+const SHARED_SEL_UNIT =
+  /\breading\s+[+-]?\d+(?:\.\d+)?\s*(?:[<>]=?|=)\s*threshold\s+[+-]?\d+(?:\.\d+)?\s+[A-Za-z%][A-Za-z%/ ]{0,30}$/i;
+
+interface QuantityRegion {
+  readonly text: string;
+  readonly start: number;
+  readonly role?: 'METADATA';
+  readonly sharedSelUnit?: boolean;
 }
 
-/**
- * The text a measured value may be grounded in: the source excerpt only. Newlines are already collapsed in the manifest, so each
- * Evidence row marker (`L777:`) starts a new row; the marker is parser formatting and is removed. A SEL row loses its metadata fields
- * (see `selRowContent`). Every other row is kept AS WRITTEN: a numeric cell of a pipe-delimited line that is not a SEL row is evidence
- * until its role as metadata is established, so nothing else is stripped. A row that holds no letters at all (a bare number) has no
- * quantity role and grounds nothing. Parser annotations (description, rule id, location, limitations, test name, reason) are NOT
- * quantity sources either.
- */
-function measurementSource(text: string): string {
-  return text
-    .split(/\n+|\s+(?=L\d{1,9}:\s)/)
-    .map((row) => {
-      const body = row.replace(ROW_MARKER, '');
-      return selRowContent(body) ?? body;
-    })
-    .filter((row) => /[A-Za-z]/.test(row))
-    .join('\n');
+/** Recognize only the SEL field boundaries needed for quantity provenance. */
+function quantityRegions(row: string, start: number): QuantityRegion[] {
+  if (!row.includes('|')) return [{ text: row, start }];
+  let cellStart = start;
+  const cells = row.split('|').map((text) => {
+    const cell = { text, start: cellStart };
+    cellStart += text.length + 1;
+    return cell;
+  });
+  const [id, date, clock, sensor, event, direction] = cells;
+  if (!SEL_ID.test(id?.text.trim() ?? '') || !SEL_DATE.test(date?.text.trim() ?? ''))
+    return [{ text: row, start }];
+  // The metadata columns are usable only for identifying the row. Discard all quantity candidates when an
+  // extra delimiter, invalid clock, or empty sensor/event prevents an unambiguous positional interpretation.
+  const metadata: QuantityRegion = { text: row, start, role: 'METADATA' };
+  if (
+    !clock ||
+    (clock.text.trim() !== '' && !SEL_CLOCK.test(clock.text.trim())) ||
+    !sensor?.text.trim() ||
+    SEL_CLOCK.test(sensor.text.trim()) ||
+    !event?.text.trim() ||
+    cells.length > 6
+  )
+    return [metadata];
+  return [
+    { ...metadata, text: row.slice(0, event.start - start) },
+    { ...event, sharedSelUnit: SHARED_SEL_UNIT.test(event.text.trim()) },
+    ...(direction ? [direction] : []),
+  ];
 }
+
+function sourceQuantities(item: ManifestItem): EntryWithValue[] {
+  if (item.evidenceClass !== 'SOURCE_OBSERVATION') return [];
+  const text = item.text.normalize('NFKC').replace(/−/g, '-');
+  const rows = text.split(/\n+|\s+(?=L\d{1,9}:\s)/);
+  let offset = 0;
+  const entries: EntryWithValue[] = [];
+  for (const row of rows) {
+    const rowStart = text.indexOf(row, offset);
+    offset = rowStart + row.length;
+    const body = row.replace(ROW_MARKER, '');
+    if (!/[A-Za-z]/.test(body)) continue;
+    for (const region of quantityRegions(body, rowStart + row.length - body.length)) {
+      if (region.role === 'METADATA') continue;
+      const { measurements } = scanMeasurements(region.text);
+      const sharedUnit = region.sharedSelUnit
+        ? measurements.find((quantity) => quantity.role === 'THRESHOLD')?.unit
+        : undefined;
+      for (const quantity of measurements) {
+        if (quantity.role === 'METADATA') continue;
+        const unit =
+          quantity.role === 'READING' && quantity.unit === '' ? (sharedUnit ?? '') : quantity.unit;
+        const dimension = dimensionOfUnit(unit) ?? quantity.hint;
+        // Recognize conventional labeled data cells without promoting a bare value or incidental
+        // mention of a physical quantity. A leading value needs a label in the following pipe cell.
+        const preceding = region.text.slice(0, quantity.span[0]).split('|');
+        const following = region.text.slice(quantity.span[1]).split('|');
+        const before = preceding.at(-1)?.trim() ?? '';
+        const labels =
+          before === '' && following[0]?.trim() === ''
+            ? [preceding.at(-2) ?? '', following[1] ?? '']
+            : [before.replace(/^.*\d/, '')];
+        const measuredCell =
+          unit !== '' &&
+          !labels.some((label) =>
+            /\b(?:reference|baseline|threshold|limit|nominal|target|setting|expected)\b/i.test(
+              label,
+            ),
+          ) &&
+          labels.some((label) =>
+            /\b(?:temp(?:erature)?|volts?|voltage|latency|time|duration|power|frequency|throughput|bandwidth|size|capacity)\s*[:=]?$/i.test(
+              label.trim(),
+            ),
+          );
+        entries.push({
+          value: quantity.value,
+          source: item,
+          span: [region.start + quantity.span[0], region.start + quantity.span[1]],
+          unit,
+          dimension,
+          role: quantity.role === 'UNKNOWN' && measuredCell ? 'READING' : quantity.role,
+        });
+      }
+    }
+  }
+  return entries;
+}
+
+type EntryWithValue = Entry & { readonly value: string };
 
 function buildScope(items: readonly ManifestItem[]): Scope {
   const values = new Map<string, Entry[]>();
@@ -212,15 +269,7 @@ function buildScope(items: readonly ManifestItem[]): Scope {
   for (const item of items) {
     const strings = scopeStrings(item);
     all.push(...strings);
-    // Quantities come from SOURCE observations only. Batch metadata (rejected-entry counts, log counts, coverage) describes the
-    // import, not the hardware, and never grounds a measured value. A finding's typed occurrence count is the only other source.
-    const scan = scanMeasurements(
-      item.evidenceClass === 'SOURCE_OBSERVATION' ? measurementSource(item.text) : '',
-    );
-    for (const m of scan.measurements) {
-      if (m.lineRef) continue;
-      add(m.value, { unit: m.unit, role: m.role, dimension: dimensionOfUnit(m.unit) ?? m.hint });
-    }
+    for (const quantity of sourceQuantities(item)) add(quantity.value, quantity);
     for (const text of strings) {
       for (const t of identityTokens(text)) ids.add(normalizeId(t.text));
       for (const w of wordTokens(text)) words.add(normalizeId(w));
@@ -229,7 +278,13 @@ function buildScope(items: readonly ManifestItem[]): Scope {
       item.evidenceClass === 'SOURCE_OBSERVATION' &&
       typeof item.attributes.occurrenceCount === 'number'
     )
-      add(String(item.attributes.occurrenceCount), { unit: '', role: 'COUNT', dimension: null });
+      add(String(item.attributes.occurrenceCount), {
+        source: item,
+        span: null,
+        unit: '',
+        role: 'COUNT',
+        dimension: null,
+      });
     if (item.lines !== null)
       for (let n = item.lines[0]; n <= Math.min(item.lines[1], item.lines[0] + 1000); n += 1)
         lines.add(n);
@@ -471,7 +526,7 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
         'The text uses non-ASCII numerals, which cannot be checked against the evidence.',
       );
     for (const token of scan.measurements) {
-      if (token.lineRef) {
+      if (token.role === 'METADATA') {
         const n = Number(token.value);
         if (!Number.isInteger(n) || !scope.lines.has(n))
           add(
@@ -556,24 +611,37 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
           field.path,
           'The evidence does not say that this value measures the quantity the text names; a dimension is never inferred from a matching number.',
         );
-      else if (
-        (token.role !== null &&
-          sameUnit.some((e) => e.role !== null) &&
-          !sameUnit.some((e) => e.role === token.role)) ||
-        // A value that the evidence gives ONLY as a threshold is never an observed or measured value: an observation (or any claim
-        // that says "measured") cannot rest on it. The role comes from the evidence structure and words, not from the claim's word order.
-        (sameUnit.every((e) => e.role === 'THRESHOLD') &&
-          (field.role === 'observation' || token.role === 'MEASURED') &&
-          token.role !== 'THRESHOLD')
-      )
-        add(
-          'V04',
-          'ERROR',
-          'GROUNDING',
-          'QUANTITY_ROLE_MISMATCH',
-          field.path,
-          'The evidence gives this value a different role (measurement, threshold or count) than the text does.',
-        );
+      else {
+        const candidates =
+          token.unit === '' && token.hint !== null
+            ? sameUnit.filter((entry) => entry.dimension === token.hint)
+            : sameUnit;
+        const requestedRole =
+          token.role !== 'UNKNOWN'
+            ? token.role
+            : field.role === 'observation' &&
+                (token.hint !== null ||
+                  token.unit !== '' ||
+                  candidates.some(
+                    (entry) => entry.role === 'THRESHOLD' || entry.role === 'REFERENCE',
+                  ))
+              ? 'READING'
+              : 'UNKNOWN';
+        const compatible = candidates.some((entry) => entry.role === requestedRole);
+        // Keep legacy unitless count observations grounded in a matching source value when that
+        // source gave no competing role. A reading or threshold always needs affirmative evidence.
+        const unclassifiedCount =
+          requestedRole === 'COUNT' && candidates.every((entry) => entry.role === 'UNKNOWN');
+        if (requestedRole !== 'UNKNOWN' && !compatible && !unclassifiedCount)
+          add(
+            'V04',
+            'ERROR',
+            'GROUNDING',
+            'QUANTITY_ROLE_MISMATCH',
+            field.path,
+            'The cited evidence does not support the claimed quantity role.',
+          );
+      }
     }
     for (const token of identityTokens(field.text)) {
       const norm = normalizeId(token.text);

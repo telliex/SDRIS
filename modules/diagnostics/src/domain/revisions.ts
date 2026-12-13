@@ -23,10 +23,11 @@
  * AI-01R-F7 moved the validation rules to `/9`: a value the evidence gives only as a threshold cannot ground an observation (roles are
  * read before and after the number), the first four fields of any SEL-like row (damaged clock included) are metadata, and tokens of a
  * supported family are screened when fragmented into chunks of any size. Snapshot validation rejects array holes (`SPARSE_ARRAY_HOLE`)
- * and reads only declared members. No published shape changes.
+ * and reads only declared members. AI-01R-F8 moved validation to `/10`: quantity roles and source spans are kept separate,
+ * and ambiguous SEL alignment withholds the row from measurement grounding. No published shape changes.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/9';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/10';
