@@ -37,7 +37,7 @@ export const VALIDATION_NOTES: readonly string[] = [
 
 interface Entry {
   readonly source: ManifestItem;
-  /** Candidate location in the normalized excerpt; typed counts have no text span. */
+  /** Candidate location in the original excerpt; typed counts have no text span. */
   readonly span: readonly [number, number] | null;
   readonly unit: string;
   readonly role: QuantityRole;
@@ -153,8 +153,8 @@ const SEL_DATE =
 const ROW_MARKER = /^\s*L\d{1,9}:\s*/;
 
 const SEL_CLOCK = /^(?:\d{2}:\d{2}:\d{2}|Pre-Init)/i;
-/** A clock-shaped value, including a damaged one (`07:XX`, `7:16`, `07:??:00`). */
-const CLOCK_LIKE = /^\d{1,2}:[0-9A-Za-z?*]{1,2}(?::[0-9A-Za-z?*]{1,2})?$|^Pre-Init/i;
+/** A clock-shaped value, including damaged components or a suffix. */
+const CLOCK_LIKE = /^(?:[\d?*]{1,2}\s*:|Pre-Init)/i;
 const SHARED_SEL_UNIT =
   /\breading\s+[+-]?\d+(?:\.\d+)?\s*(?:[<>]=?|=)\s*threshold\s+[+-]?\d+(?:\.\d+)?\s+[A-Za-z%][A-Za-z%/ ]{0,30}$/i;
 
@@ -167,9 +167,9 @@ interface QuantityRegion {
 
 /** Recognize only the SEL field boundaries needed for quantity provenance. */
 function quantityRegions(row: string, start: number): QuantityRegion[] {
-  if (!row.includes('|')) return [{ text: row, start }];
+  if (!/[|｜]/.test(row)) return [{ text: row, start }];
   let cellStart = start;
-  const cells = row.split('|').map((text) => {
+  const cells = row.split(/[|｜]/).map((text) => {
     const cell = { text, start: cellStart };
     cellStart += text.length + 1;
     return cell;
@@ -177,8 +177,8 @@ function quantityRegions(row: string, start: number): QuantityRegion[] {
   const idIndex = cells.findIndex((cell) => cell.text.trim() !== '');
   const dateIndex = cells.findIndex((cell, index) => index > idIndex && cell.text.trim() !== '');
   if (
-    !SEL_ID.test(cells[idIndex]?.text.trim() ?? '') ||
-    !SEL_DATE.test(cells[dateIndex]?.text.trim() ?? '')
+    !SEL_ID.test(cells[idIndex]?.text.normalize('NFKC').trim() ?? '') ||
+    !SEL_DATE.test(cells[dateIndex]?.text.normalize('NFKC').trim() ?? '')
   )
     return [{ text: row, start }];
   // Empty identity fields before the ID or date do not shift the event relative to the date.
@@ -188,25 +188,25 @@ function quantityRegions(row: string, start: number): QuantityRegion[] {
   const metadata: QuantityRegion = { text: row, start, role: 'METADATA' };
   if (
     !clock ||
-    (clock.text.trim() !== '' && !SEL_CLOCK.test(clock.text.trim())) ||
+    (clock.text.trim() !== '' && !SEL_CLOCK.test(clock.text.normalize('NFKC').trim())) ||
     !sensor?.text.trim() ||
     // A clock-like sensor field (valid or damaged, such as `07:XX`) means the clock column has shifted: the fields after it cannot be
     // told apart, so no quantity candidate is taken from this row.
-    CLOCK_LIKE.test(sensor.text.trim()) ||
+    CLOCK_LIKE.test(sensor.text.normalize('NFKC').trim()) ||
     !event?.text.trim() ||
     cells.length - dateIndex > 5
   )
     return [metadata];
   return [
     { ...metadata, text: row.slice(0, event.start - start) },
-    { ...event, sharedSelUnit: SHARED_SEL_UNIT.test(event.text.trim()) },
+    { ...event, sharedSelUnit: SHARED_SEL_UNIT.test(event.text.normalize('NFKC').trim()) },
     ...(direction ? [direction] : []),
   ];
 }
 
 function sourceQuantities(item: ManifestItem): EntryWithValue[] {
   if (item.evidenceClass !== 'SOURCE_OBSERVATION') return [];
-  const text = item.text.normalize('NFKC').replace(/−/g, '-');
+  const text = item.text;
   const rows = text.split(/\n+|\s+(?=L\d{1,9}:\s)/);
   let offset = 0;
   const entries: EntryWithValue[] = [];
@@ -214,7 +214,7 @@ function sourceQuantities(item: ManifestItem): EntryWithValue[] {
     const rowStart = text.indexOf(row, offset);
     offset = rowStart + row.length;
     const body = row.replace(ROW_MARKER, '');
-    if (!/[A-Za-z]/.test(body)) continue;
+    if (!/[A-Za-z]/.test(body.normalize('NFKC'))) continue;
     for (const region of quantityRegions(body, rowStart + row.length - body.length)) {
       if (region.role === 'METADATA') continue;
       const { measurements } = scanMeasurements(region.text);
@@ -222,14 +222,15 @@ function sourceQuantities(item: ManifestItem): EntryWithValue[] {
         ? measurements.find((quantity) => quantity.role === 'THRESHOLD')?.unit
         : undefined;
       for (const quantity of measurements) {
-        if (quantity.role === 'METADATA') continue;
+        if (quantity.role === 'METADATA' || !quantity.sourceEligible) continue;
         const unit =
           quantity.role === 'READING' && quantity.unit === '' ? (sharedUnit ?? '') : quantity.unit;
-        const dimension = dimensionOfUnit(unit) ?? quantity.hint;
+        const dimension =
+          unit === quantity.unit ? quantity.dimension : (dimensionOfUnit(unit) ?? quantity.hint);
         // Recognize conventional labeled data cells without promoting a bare value or incidental
         // mention of a physical quantity. A leading value needs a label in the following pipe cell.
-        const preceding = region.text.slice(0, quantity.span[0]).split('|');
-        const following = region.text.slice(quantity.span[1]).split('|');
+        const preceding = region.text.slice(0, quantity.span[0]).normalize('NFKC').split('|');
+        const following = region.text.slice(quantity.span[1]).normalize('NFKC').split('|');
         const before = preceding.at(-1)?.trim() ?? '';
         const labels =
           before === '' && following[0]?.trim() === ''

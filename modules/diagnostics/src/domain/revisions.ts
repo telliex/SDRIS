@@ -27,10 +27,11 @@
  * and ambiguous SEL alignment withholds the row from measurement grounding. F9 moved validation to `/11` to preserve attached
  * measurement signs and assignment roles, and to exclude SEL metadata when leading identity fields shift. F10 moved validation to `/12`: a sign written apart from its number
  * is a unary sign after a quantity label (otherwise the candidate is withheld), a hyphenated part or inventory identifier is not a
- * reading, and a clock-shaped sensor field (damaged clock) withholds the SEL row. No published shape changes.
+ * reading, and a clock-shaped sensor field (damaged clock) withholds the SEL row. F11 moved validation to `/13` for original
+ * signed spans, source-role eligibility across signed and unsigned forms, and wider recognition of shifted clocks. No published shape changes.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/12';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/13';

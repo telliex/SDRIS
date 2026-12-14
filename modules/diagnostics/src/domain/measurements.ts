@@ -21,13 +21,18 @@ export type Dimension =
 export interface Measurement {
   /** The number as written WITH its sign (`-12` and `12` are different values). Thousands separators are removed by {@link valueForms}. */
   readonly value: string;
+  readonly originalValue: string;
+  readonly sign: '+' | '-' | null;
+  readonly dimension: Dimension | null;
+  /** Whether the local phrase can supply a source quantity. */
+  readonly sourceEligible: boolean;
   /** Canonical unit, or an empty string when none is attached. */
   readonly unit: string;
   /** True for a value that is clearly a measurement: it has a unit, a decimal point or colon, or three or more digits. */
   readonly measurementLike: boolean;
   /** What the words next to the number say it is (a limit, a count, a reading), when they say so. Never inferred from the value. */
   readonly role: QuantityRole;
-  /** Offsets in the normalized scanning text, including the original written unit. */
+  /** Offsets in the original input, including the sign and written unit. */
   readonly span: readonly [start: number, end: number];
   /** The quantity the words next to the number name (latency, temperature ...), independent of any unit. */
   readonly hint: Dimension | null;
@@ -201,40 +206,63 @@ function unitAfter(rest: string): { readonly unit: string; readonly length: numb
 
 // U+2212 MINUS SIGN and the hyphen forms U+2010/U+2011 (NFKC already maps U+FE63 and U+FF0D to a hyphen-minus).
 const MINUS_SIGNS = /[\u2212\u2010\u2011]/g;
-const ID_CONTEXT =
-  /(?:\b(?:inventory|part|parts|model|fru|sku|serial|product|component|assembly|revision|rev|chassis|hardware|pn|p\/n)\b[^.;|]{0,40})$/i;
+/** Find the last explicit role cue in the local prefix. A measurement cue after an inventory
+ * cue can introduce a separate measurement. An identifier cue after it still takes precedence. */
+function sourceEligible(prefix: string): boolean {
+  const cues = prefix.matchAll(
+    /\b(inventory|parts?|model|fru|sku|serial|product|component|assembly|revision|rev|chassis|hardware|pn|p\/n|actual|measured|reading|observed|read|transferred)\b/gi,
+  );
+  let eligible = true;
+  for (const cue of cues)
+    eligible = /^(?:actual|measured|reading|observed|read|transferred)$/i.test(cue[0]);
+  return eligible;
+}
+
 const QUANTITY_LABELS = [...HINTS, ...ROLE_BEFORE];
 const isQuantityLabel = (label: string | undefined): boolean =>
   label !== undefined && QUANTITY_LABELS.some(([pattern]) => pattern.test(label));
 
-/**
- * A sign written apart from its number ("voltage - 24 V", "Reading = + 24 V") is moved next to the digits, keeping every offset
- * (the text length does not change). It is a unary sign only after a word, `=`, `:` or `(` or at the start of the clause: after a
- * number and its unit ("5 V - 24 V") it is a range or a difference and is left alone. The word before the sign is returned so the
- * caller can decide whether that word names a quantity.
- */
+/** Relocate potential unary signs without changing scan length. Retain their original offsets. */
 function attachSpacedSigns(clause: string): {
   text: string;
-  spaced: Map<number, string | undefined>;
+  spaced: Map<number, { offset: number; label: string | undefined }>;
 } {
-  const spaced = new Map<number, string | undefined>();
+  const spaced = new Map<number, { offset: number; label: string | undefined }>();
   const text = clause.replace(
     /([+-])(\s+)(?=\d)/g,
     (m, sign: string, ws: string, offset: number) => {
       const before = clause.slice(0, offset);
-      // After a number (with or without its unit) the sign is a range or a difference, not a unary sign.
+      // After a number (with or without its unit), preserve range or difference syntax.
       const tail = /\d\s*([A-Za-z%°/]{0,8})\s*$/.exec(before)?.[1];
       if (tail !== undefined && (tail === '' || unitAfter(tail).length === tail.length)) return m;
-      if (!/(?:^\s*|[A-Za-z]\s*|[=:(]\s*)$/.test(before)) return m;
-      spaced.set(offset + ws.length, /([A-Za-z]+)[\s:=(]*$/.exec(before)?.[1]?.toLowerCase());
+      const label = /([A-Za-z]+)(?:\s|[=:(]|\[|\{)*$/.exec(before)?.[1];
+      spaced.set(offset + ws.length, { offset, label });
       return `${' '.repeat(ws.length)}${sign}`;
     },
   );
   return { text, spaced };
 }
 
-export function scanMeasurements(input: string): MeasurementScan {
+function normalizedSource(input: string) {
   const text = input.normalize('NFKC').replace(MINUS_SIGNS, '-');
+  if (text === input) return { text, span: (start: number, end: number) => [start, end] as const };
+  const starts: number[] = [];
+  const ends: number[] = [];
+  // Normalize graphemes for offset mapping so expansions and composed characters retain their source coordinates.
+  for (const { segment, index } of new Intl.Segmenter().segment(input)) {
+    for (let i = 0; i < segment.normalize('NFKC').length; i += 1) {
+      starts.push(index);
+      ends.push(index + segment.length);
+    }
+  }
+  return {
+    text,
+    span: (start: number, end: number) => [starts[start] ?? start, ends[end - 1] ?? end] as const,
+  };
+}
+
+export function scanMeasurements(input: string): MeasurementScan {
+  const { text, span: sourceSpan } = normalizedSource(input);
   const nonAsciiDigits = [...text].some((ch) => ch.charCodeAt(0) > 127 && /\p{Nd}/u.test(ch));
   const found: Measurement[] = [];
   let start = 0;
@@ -247,11 +275,17 @@ export function scanMeasurements(input: string): MeasurementScan {
     for (const match of clause.matchAll(HEX))
       found.push({
         value: match[0].toLowerCase(),
+        originalValue: input.slice(
+          ...sourceSpan(start + match.index, start + match.index + match[0].length),
+        ),
+        sign: null,
+        dimension: null,
+        sourceEligible: sourceEligible(clause.slice(0, match.index)),
         unit: '',
         measurementLike: true,
         role: 'UNKNOWN',
         hint: null,
-        span: [start + match.index, start + match.index + match[0].length],
+        span: sourceSpan(start + match.index, start + match.index + match[0].length),
       });
     for (const [i, match] of decimals.entries()) {
       const raw = match[1] as string;
@@ -260,12 +294,14 @@ export function scanMeasurements(input: string): MeasurementScan {
       const { unit, length } = unitAfter(clause.slice(at + raw.length));
       const signed = /^[+-]/.test(raw);
       const glued = signed && /[A-Za-z]/.test(clause[at - 1] ?? '');
-      if (signed && (glued || attached.spaced.has(at))) {
+      const spaced = attached.spaced.get(at);
+      const originalStart = start + (spaced?.offset ?? at);
+      if (signed && (glued || spaced !== undefined)) {
         // A sign that is attached to a word or was written apart from its number needs a quantity label and a unit. Anything else
         // is ambiguous (a hyphenated identifier, a dash) and the candidate is withheld rather than read as an unsigned value.
         const label = glued
           ? /(?:^|[\s:(])([A-Za-z]+)$/.exec(clause.slice(0, at))?.[1]
-          : attached.spaced.get(at);
+          : spaced?.label;
         const glue = glued ? (label ?? '').length : 0;
         const beforeLabel = clause.slice(0, at - glue);
         const affirmative = wordsOf(beforeLabel)
@@ -278,12 +314,7 @@ export function scanMeasurements(input: string): MeasurementScan {
           label === label.toUpperCase() &&
           length > 0 &&
           !/^\s/.test(clause.slice(at + raw.length));
-        if (
-          unit === '' ||
-          !isQuantityLabel(label?.toLowerCase()) ||
-          ID_CONTEXT.test(beforeLabel) ||
-          (partName && !affirmative)
-        )
+        if (unit === '' || !isQuantityLabel(label?.toLowerCase()) || (partName && !affirmative))
           continue;
       }
       const unitEnd = at + raw.length + length;
@@ -299,10 +330,14 @@ export function scanMeasurements(input: string): MeasurementScan {
       );
       found.push({
         value,
+        originalValue: input.slice(...sourceSpan(originalStart, start + at + raw.length)),
+        sign: raw.startsWith('-') ? '-' : raw.startsWith('+') ? '+' : null,
+        dimension: dimensionOfUnit(unit) ?? context.hint,
+        sourceEligible: sourceEligible(clause.slice(0, at)),
         unit,
         measurementLike: unit !== '' || /[.:]/.test(value) || value.replace(/\D/g, '').length >= 3,
         ...context,
-        span: [start + at, start + unitEnd],
+        span: sourceSpan(originalStart, start + unitEnd),
       });
     }
   };
