@@ -42,6 +42,12 @@ export interface MeasurementScan {
   readonly measurements: readonly Measurement[];
   /** Non-ASCII decimal digits remain after NFKC normalisation (for example Arabic-Indic digits): an obfuscated numeral. */
   readonly nonAsciiDigits: boolean;
+  /**
+   * Source spans of numbers written with a sign whose role cannot be determined safely (a spaced or bracketed sign after a word that
+   * names no quantity, a doubled sign). Such a number is never read as unsigned: it yields no measurement, and a validator that reads
+   * CLAIM text must reject it rather than skip it.
+   */
+  readonly ambiguous: readonly (readonly [start: number, end: number])[];
 }
 
 /** The physical dimension a canonical unit measures, or null for no unit. A rate and a size are different dimensions. */
@@ -90,7 +96,7 @@ const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z]+/g) 
 
 /** Split bounded lexical contexts without breaking decimal points or numeric group separators. */
 const CLAUSE_SEPARATOR =
-  /[|;\n]|[.,!?](?=\s|$)|[<>]=?|==|=(?=\s*(?:reading|threshold|reference)\b)|\b(?:and|but|whereas|while)\b/gi;
+  /[|;]|(?<![+-][ \t]*)\n|[.,!?](?=\s|$)|[<>]=?|==|=(?=\s*(?:reading|threshold|reference)\b)|\b(?:and|but|whereas|while)\b/gi;
 
 function roleAndHint(
   before: string,
@@ -206,30 +212,45 @@ function unitAfter(rest: string): { readonly unit: string; readonly length: numb
 
 // U+2212 MINUS SIGN and the hyphen forms U+2010/U+2011 (NFKC already maps U+FE63 and U+FF0D to a hyphen-minus).
 const MINUS_SIGNS = /[\u2212\u2010\u2011]/g;
-/** Find the last explicit role cue in the local prefix. A measurement cue after an inventory
- * cue can introduce a separate measurement. An identifier cue after it still takes precedence. */
-function sourceEligible(prefix: string): boolean {
-  const cues = prefix.matchAll(
-    /\b(inventory|parts?|model|fru|sku|serial|product|component|assembly|revision|rev|chassis|hardware|pn|p\/n|actual|measured|reading|observed|read|transferred)\b/gi,
-  );
+// An identifier declaration is identifier SYNTAX, not a noun: `part`, `model`, `FRU`, `SKU`, `serial`, `inventory`, `P/N`, or a
+// generic noun (`component`, `hardware`, `product`, `assembly`, `chassis`) only together with `number`, `id`, `label`, `code` or `name`.
+const IDENTIFIER_NOUN =
+  '(?:(?:product|component|assembly|hardware|chassis|part|model|serial|inventory|fru|sku)\\s*(?:number|no\\.?|id|identifier|label|code|name|tag)|inventory|parts?|model|fru|sku|serial|revision|rev|pn|p\\/n)';
+const MEASURE_CUE = 'actual|measured|reading|observed|read|transferred';
+const PREFIX_CUE = new RegExp(`\\b(${IDENTIFIER_NOUN}|${MEASURE_CUE})\\b`, 'gi');
+/** The quantity is itself declared an identifier by what follows it in the same clause (`24 V is the model number`). */
+const POSTFIX_DECLARATION = new RegExp(
+  `^[\\s)\\]}]*(?:(?:is|was|are|were|as|called|named|labell?ed)\\s+)?(?:(?:the|a|an|our|its)\\s+)?${IDENTIFIER_NOUN}\\b`,
+  'i',
+);
+
+/**
+ * Source eligibility of one quantity candidate, decided inside its own clause: the last explicit role cue before it governs (a
+ * measurement cue after an inventory cue starts a separate measurement; an identifier cue after it takes precedence), and a
+ * declaration after it (`is the model number`) makes it an identifier whatever stands in front. No other candidate's role is borrowed.
+ */
+function sourceEligible(prefix: string, rest: string): boolean {
   let eligible = true;
-  for (const cue of cues)
-    eligible = /^(?:actual|measured|reading|observed|read|transferred)$/i.test(cue[0]);
-  return eligible;
+  for (const cue of prefix.matchAll(PREFIX_CUE))
+    eligible = new RegExp(`^(?:${MEASURE_CUE})$`, 'i').test(cue[0]);
+  return eligible && !POSTFIX_DECLARATION.test(rest);
 }
 
 const QUANTITY_LABELS = [...HINTS, ...ROLE_BEFORE];
 const isQuantityLabel = (label: string | undefined): boolean =>
   label !== undefined && QUANTITY_LABELS.some(([pattern]) => pattern.test(label));
 
-/** Relocate potential unary signs without changing scan length. Retain their original offsets. */
+/**
+ * Relocate a potential unary sign next to its digits without changing scan length, keeping its original offset. Whitespace, line
+ * breaks and opening brackets between the sign and the number belong to the same logical candidate (`-(24 V)`, `- 24 V`).
+ */
 function attachSpacedSigns(clause: string): {
   text: string;
   spaced: Map<number, { offset: number; label: string | undefined }>;
 } {
   const spaced = new Map<number, { offset: number; label: string | undefined }>();
   const text = clause.replace(
-    /([+-])(\s+)(?=\d)/g,
+    /([+-])([\s([{]+)(?=\d)/g,
     (m, sign: string, ws: string, offset: number) => {
       const before = clause.slice(0, offset);
       // After a number (with or without its unit), preserve range or difference syntax.
@@ -265,6 +286,7 @@ export function scanMeasurements(input: string): MeasurementScan {
   const { text, span: sourceSpan } = normalizedSource(input);
   const nonAsciiDigits = [...text].some((ch) => ch.charCodeAt(0) > 127 && /\p{Nd}/u.test(ch));
   const found: Measurement[] = [];
+  const ambiguous: (readonly [number, number])[] = [];
   let start = 0;
   const scanClause = (end: number) => {
     // Mask hexadecimal values at the same offsets so decimal scanning cannot pick up their digits.
@@ -272,6 +294,8 @@ export function scanMeasurements(input: string): MeasurementScan {
     const clause = attached.text;
     const withoutHex = clause.replace(HEX, (hex) => ' '.repeat(hex.length));
     const decimals = [...withoutHex.matchAll(NUMBER)];
+    for (const doubled of clause.matchAll(/[+-]{2,}\s*\d/g))
+      ambiguous.push(sourceSpan(start + doubled.index, start + doubled.index + doubled[0].length));
     for (const match of clause.matchAll(HEX))
       found.push({
         value: match[0].toLowerCase(),
@@ -280,7 +304,10 @@ export function scanMeasurements(input: string): MeasurementScan {
         ),
         sign: null,
         dimension: null,
-        sourceEligible: sourceEligible(clause.slice(0, match.index)),
+        sourceEligible: sourceEligible(
+          clause.slice(0, match.index),
+          clause.slice(match.index + match[0].length),
+        ),
         unit: '',
         measurementLike: true,
         role: 'UNKNOWN',
@@ -314,8 +341,12 @@ export function scanMeasurements(input: string): MeasurementScan {
           label === label.toUpperCase() &&
           length > 0 &&
           !/^\s/.test(clause.slice(at + raw.length));
-        if (unit === '' || !isQuantityLabel(label?.toLowerCase()) || (partName && !affirmative))
+        if (unit === '' || !isQuantityLabel(label?.toLowerCase()) || (partName && !affirmative)) {
+          // A glued hyphen is a hyphenated identifier (`PSU-24`); a spaced or bracketed sign is a sign that could not be placed.
+          if (spaced !== undefined)
+            ambiguous.push(sourceSpan(originalStart, start + at + raw.length));
           continue;
+        }
       }
       const unitEnd = at + raw.length + length;
       const beforeNumber = decimals[i - 1];
@@ -333,7 +364,7 @@ export function scanMeasurements(input: string): MeasurementScan {
         originalValue: input.slice(...sourceSpan(originalStart, start + at + raw.length)),
         sign: raw.startsWith('-') ? '-' : raw.startsWith('+') ? '+' : null,
         dimension: dimensionOfUnit(unit) ?? context.hint,
-        sourceEligible: sourceEligible(clause.slice(0, at)),
+        sourceEligible: sourceEligible(clause.slice(0, at), clause.slice(unitEnd)),
         unit,
         measurementLike: unit !== '' || /[.:]/.test(value) || value.replace(/\D/g, '').length >= 3,
         ...context,
@@ -346,7 +377,7 @@ export function scanMeasurements(input: string): MeasurementScan {
     start = separator.index + separator[0].length;
   }
   scanClause(text.length);
-  return { measurements: found, nonAsciiDigits };
+  return { measurements: found, nonAsciiDigits, ambiguous };
 }
 
 /** Equivalent spellings of one value: thousands separators and trailing zero decimals do not make a different number. */

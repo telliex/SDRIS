@@ -26,7 +26,7 @@ test('revision names', () => {
   assert.equal(OUTPUT_SCHEMA_REVISION, 'sdris.ai-analysis-output/2');
   assert.equal(RESULT_SCHEMA_REVISION, 'sdris.ai-analysis-record/6');
   assert.equal(MANIFEST_REVISION, 'sdris.ai-input-manifest/5');
-  assert.equal(VALIDATION_RULES_REVISION, 'sdris-ai-validation/13');
+  assert.equal(VALIDATION_RULES_REVISION, 'sdris-ai-validation/14');
 });
 
 test('the prompt text is pinned to its revision', () => {

@@ -153,8 +153,12 @@ const SEL_DATE =
 const ROW_MARKER = /^\s*L\d{1,9}:\s*/;
 
 const SEL_CLOCK = /^(?:\d{2}:\d{2}:\d{2}|Pre-Init)/i;
-/** A clock-shaped value, including damaged components or a suffix. */
-const CLOCK_LIKE = /^(?:[\d?*]{1,2}\s*:|Pre-Init)/i;
+/**
+ * A clock-shaped value, structurally: a short hour-like field (digits, `?`, `*`, or alphabetic placeholders such as `XX` or `HH`)
+ * directly followed by a colon and another clock component or placeholder. No list of damaged spellings: `07:XXX`, `XX:16:00`,
+ * `07:XX:00Z` and `HH:MM` are all one shape. A sensor name does not read this way (`Temperature #0x30`, `PS1 voltage`).
+ */
+const CLOCK_LIKE = /^(?:[A-Za-z0-9?*_-]{1,4}\s*:\s*[A-Za-z0-9?*_-]|Pre-Init)/i;
 const SHARED_SEL_UNIT =
   /\breading\s+[+-]?\d+(?:\.\d+)?\s*(?:[<>]=?|=)\s*threshold\s+[+-]?\d+(?:\.\d+)?\s+[A-Za-z%][A-Za-z%/ ]{0,30}$/i;
 
@@ -527,6 +531,15 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
     const scope = scopeFor(field.keys);
     const cited = scope !== global;
     const scan = scanMeasurements(field.text);
+    if (scan.ambiguous.length > 0)
+      add(
+        'V04',
+        'ERROR',
+        'GROUNDING',
+        'AMBIGUOUS_SIGNED_QUANTITY',
+        field.path,
+        'A number is written with a sign whose role cannot be determined safely, so it cannot be checked against the evidence.',
+      );
     if (scan.nonAsciiDigits)
       add(
         'V04',

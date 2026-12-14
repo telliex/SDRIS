@@ -29,9 +29,13 @@
  * is a unary sign after a quantity label (otherwise the candidate is withheld), a hyphenated part or inventory identifier is not a
  * reading, and a clock-shaped sensor field (damaged clock) withholds the SEL row. F11 moved validation to `/13` for original
  * signed spans, source-role eligibility across signed and unsigned forms, and wider recognition of shifted clocks. No published shape changes.
+ * AI-01R-F12 moved validation to `/14`: a unary sign and its number are one candidate across whitespace, line breaks and brackets; an
+ * ambiguous signed number in claim text is rejected (`AMBIGUOUS_SIGNED_QUANTITY`) instead of skipped; an identifier declared after
+ * the quantity makes it source-ineligible; generic nouns such as hardware or component are identifier cues only with identifier
+ * syntax; a masked clock in the sensor field is recognised structurally. No published shape changes.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/13';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/14';
