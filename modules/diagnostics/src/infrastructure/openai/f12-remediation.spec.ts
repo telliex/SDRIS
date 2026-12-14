@@ -335,10 +335,11 @@ test('F12 SEL: aligned rows, empty clocks and non-SEL pipe rows keep their genui
   const good = (clock: string) =>
     `7A | 2026-12-13 | ${clock} | PS1 voltage 48 V #0x2C | Voltage measured -24 V | Asserted`;
   for (const row of [good('07:16:00'), good(''), `| ${good('')}`, `| | ${good('07:16:00')}`]) {
-    // AI-01R-F13 (S-1): a leading-empty row is SEL_SUSPECT, so its event data no longer grounds a reading; everything else is unchanged.
+    // AI-01R-F13 (S-1): a leading-empty row is SEL_SUSPECT, so its event data no longer grounds a reading.
+    // AI-01R-F14 (S-1A): so is every row with an EMPTY CLOCK (previously VALID, now REJECTED).
     assert.equal(
       await status(row, 'Measured voltage -24 V.'),
-      row.startsWith('|') ? 'REJECTED' : 'VALID',
+      row.startsWith('|') || row.includes('2026-12-13 |  |') ? 'REJECTED' : 'VALID',
       row,
     );
     assert.ok(await fabricated(row, 'Measured voltage 48 V.'), row);
@@ -346,15 +347,16 @@ test('F12 SEL: aligned rows, empty clocks and non-SEL pipe rows keep their genui
   }
   const cmp =
     '7A | 2026-12-13 | | Temperature #0x2C | Reading 90 > Threshold 85 degrees C | Asserted';
+  // AI-01R-F14 (S-1A): empty-clock rows ground nothing (both assertions were VALID, now REJECTED).
   assert.equal(
     await status(cmp, '90 degrees C was measured and 85 degrees C was the threshold.'),
-    'VALID',
+    'REJECTED',
   );
   assert.equal(await status('| 24 V | Voltage | Device trace', 'Measured voltage 24 V.'), 'VALID');
-  // A sensor label that merely contains a colon later in the text is not a clock.
+  // A sensor label that merely contains a colon later in the text is not a clock (here with a real clock).
   assert.equal(
     await status(
-      '7A | 2026-12-13 | | Temperature sensor: PS1 | Reading -24 V | Asserted',
+      '7A | 2026-12-13 | 07:16:00 | Temperature sensor: PS1 | Reading -24 V | Asserted',
       'Measured voltage -24 V.',
     ),
     'VALID',

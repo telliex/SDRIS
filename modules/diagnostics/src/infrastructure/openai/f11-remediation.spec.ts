@@ -148,6 +148,7 @@ test('F11 SEL: wider damaged clocks cannot expose sensor metadata', async () => 
     'L5: ７Ａ ｜ 2026-12-13 ｜ ｜ ０７：ＸＸＸ ｜ PS1 voltage 48 V #0x2C ｜ Discrete state changed',
   );
   assert.equal((await claim(fullwidth, 'Measured voltage 48 V.')).status, 'REJECTED');
+  // AI-01R-F14 (S-1A): an empty clock no longer keeps its event data (the '' case was VALID, now REJECTED).
   for (const clock of ['', '07:16:00']) {
     const row = `L5: 7A | 2026-12-13 | ${clock} | Temperature #0x2C | Reading 90 > Threshold 85 degrees C | Asserted`;
     assert.equal(
@@ -157,7 +158,7 @@ test('F11 SEL: wider damaged clocks cannot expose sensor metadata', async () => 
           '90 degrees C was measured and 85 degrees C was the threshold.',
         )
       ).status,
-      'VALID',
+      clock === '' ? 'REJECTED' : 'VALID',
     );
     assert.equal((await claim(unparsedOnly(row), '85 degrees C was measured.')).status, 'REJECTED');
   }

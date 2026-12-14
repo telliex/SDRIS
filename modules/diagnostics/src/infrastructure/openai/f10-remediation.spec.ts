@@ -183,11 +183,12 @@ test('F10 N5-B: aligned rows (valid clock, empty clock, leading empty fields) ke
   const good = (clock: string) =>
     `7A | 2026-12-13 | ${clock} | PS1 voltage 48 V #0x2C | Voltage measured -24 V | Asserted`;
   for (const row of [good('07:16:00'), good(''), `| ${good('')}`, `| | ${good('07:16:00')}`]) {
-    // AI-01R-F13 (S-1): a leading-empty row is SEL_SUSPECT, so its event data no longer grounds a reading; everything else is unchanged.
-    const leadingEmpty = row.startsWith('|');
+    // AI-01R-F13 (S-1): a leading-empty row is SEL_SUSPECT, so its event data no longer grounds a reading.
+    // AI-01R-F14 (S-1A): so is every row with an EMPTY CLOCK (previously VALID, now REJECTED).
+    const quarantined = row.startsWith('|') || row.includes('2026-12-13 |  |');
     assert.equal(
       await status(row, 'Measured voltage -24 V.'),
-      leadingEmpty ? 'REJECTED' : 'VALID',
+      quarantined ? 'REJECTED' : 'VALID',
       row,
     );
     assert.equal(await status(row, 'Measured voltage 48 V.'), 'REJECTED', row);
@@ -196,9 +197,10 @@ test('F10 N5-B: aligned rows (valid clock, empty clock, leading empty fields) ke
   }
   const cmp =
     '7A | 2026-12-13 | | Temperature #0x2C | Reading 90 > Threshold 85 degrees C | Asserted';
+  // AI-01R-F14 (S-1A): an empty-clock row grounds nothing (previously VALID).
   assert.equal(
     await status(cmp, '90 degrees C was measured and 85 degrees C was the threshold.'),
-    'VALID',
+    'REJECTED',
   );
   assert.equal(await status('| 24 V | Voltage | Device trace', 'Measured voltage 24 V.'), 'VALID');
 });

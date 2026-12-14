@@ -145,6 +145,9 @@ function scopeStrings(item: ManifestItem): string[] {
   return parts;
 }
 
+/** A row that ends in a sign (supported or not), possibly followed by opening brackets, hands it to the next row's first number. */
+const SIGN_THEN_OPENER = /[+\-\u2212\p{Pd}\u00B1\u2213][\s([{]*$/u;
+
 function sourceQuantities(item: ManifestItem): EntryWithValue[] {
   if (item.evidenceClass !== 'SOURCE_OBSERVATION') return [];
   const entries: EntryWithValue[] = [];
@@ -154,7 +157,7 @@ function sourceQuantities(item: ManifestItem): EntryWithValue[] {
     if (!/[A-Za-z]/.test(body.normalize('NFKC'))) continue;
     // A row that ends in a sign hands it to the next row's first number: the pair is one quantity of unknown sign, never an unsigned one.
     const continuesSign = signPending;
-    signPending = /[+\-\u2212]\s*$/.test(body);
+    signPending = SIGN_THEN_OPENER.test(body);
     for (const region of classifyRow(body, row.start).regions) {
       if (region.role === 'METADATA') continue;
       const { measurements } = scanMeasurements(region.text, { continuesSign });
@@ -478,6 +481,15 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
         field.path,
         'A number is written with a sign whose role cannot be determined safely, so it cannot be checked against the evidence.',
       );
+    if (scan.unsupported.length > 0)
+      add(
+        'V04',
+        'ERROR',
+        'GROUNDING',
+        'UNSUPPORTED_NUMERIC_SYNTAX',
+        field.path,
+        'A number is written in a syntax that is not supported (an unsupported sign character, scientific notation, or a word glued to its number and unit), so it cannot be checked against the evidence.',
+      );
     if (scan.nonAsciiDigits)
       add(
         'V04',
@@ -505,11 +517,15 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
       const entries = forms.flatMap((f) => scope.values.get(f) ?? []);
       if (entries.length === 0) {
         const inBatch = forms.some((f) => global.values.has(f));
-        // A measurement or a large number that is not in the cited evidence is never accepted as an observed fact.
+        // A measurement or a large number that is not in the cited evidence is never accepted as an observed fact. Neither is an
+        // asserted count (`logged 2 errors`) whatever its size, nor any number in an observation field: only a number in a
+        // hypothesis, a limitation or a recommendation that names no unit, count or large value stays an advisory warning.
         const strict =
           token.unit !== '' ||
           token.measurementLike ||
-          Math.abs(Number(token.value.replace(/,/g, ''))) >= 10;
+          Math.abs(Number(token.value.replace(/,/g, ''))) >= 10 ||
+          field.role === 'observation' ||
+          (token.role === 'COUNT' && field.role !== 'recommendation');
         if (strict)
           add(
             'V04',

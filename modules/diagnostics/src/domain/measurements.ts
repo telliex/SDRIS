@@ -28,8 +28,8 @@ export interface Measurement {
   readonly sourceEligible: boolean;
   /** Tri-state source eligibility. Only ELIGIBLE candidates may enter the grounding index; INELIGIBLE and UNDETERMINED are sticky. */
   readonly eligibility: SourceEligibility;
-  /** QUANTITY, or UNCLASSIFIED for a number whose syntax is not documented (it is checked as a claim but never supplies evidence). */
-  readonly disposition: 'QUANTITY' | 'UNCLASSIFIED';
+  /** Always QUANTITY: a number whose syntax is unsupported is never a measurement (see `MeasurementScan.unsupported`). */
+  readonly disposition: 'QUANTITY';
   /** How the sign (if any) was written. */
   readonly signSyntax: SignSyntax;
   /** Canonical unit, or an empty string when none is attached. */
@@ -54,6 +54,12 @@ export interface MeasurementScan {
    * CLAIM text must reject it rather than skip it.
    */
   readonly ambiguous: readonly (readonly [start: number, end: number])[];
+  /**
+   * Source spans of numeric expressions whose syntax is not supported (an unsupported sign character, scientific notation, a quantity
+   * word or identifier glued to its number and unit). The whole expression is one candidate: it is never broken into a shorter,
+   * supported quantity. It supplies no evidence, and a validator that reads CLAIM text must reject it.
+   */
+  readonly unsupported: readonly (readonly [start: number, end: number])[];
   /** Every numeric span of the input and its disposition: each digit belongs to exactly one candidate (accounting invariant). */
   readonly candidates: readonly NumericCandidate[];
 }
@@ -216,16 +222,30 @@ function unitAfter(rest: string): { readonly unit: string; readonly length: numb
 
 // U+2212 MINUS SIGN and the hyphen forms U+2010/U+2011 (NFKC already maps U+FE63 and U+FF0D to a hyphen-minus).
 const MINUS_SIGNS = /[−‐‑]/g;
-// An identifier declaration is identifier SYNTAX, not a noun: `part`, `model`, `FRU`, `SKU`, `serial`, `inventory`, `P/N`, or a
-// generic noun (`component`, `hardware`, `product`, `assembly`, `chassis`) only together with `number`, `id`, `label`, `code` or `name`.
-const IDENTIFIER_NOUN =
-  '(?:(?:product|component|assembly|hardware|chassis|part|model|serial|inventory|fru|sku)\\s*(?:number|no\\.?|id|identifier|label|code|name|tag)|inventory|parts?|model|fru|sku|serial|revision|rev|pn|p\\/n)';
+// An identifier declaration is identifier SYNTAX, not a noun. A STRONG declaration noun is a compound (`part number`, `model id`,
+// `serial no`, `FRU label` ...) or an unambiguous abbreviation (`FRU`, `SKU`, `P/N`). A BARE noun (`model`, `part`, `serial`, `label`,
+// `tag`, `code`, `id`, `inventory`) declares an identifier only when it closes its clause (`24 V is the part.`, `24 V (label)`):
+// `12 V, part of the rail` and `12 V, model PSU` declare nothing.
+const COMPOUND_HEAD =
+  'product|component|assembly|hardware|chassis|part|model|serial|inventory|fru|sku';
+const COMPOUND_TAIL = 'number|no\\.?|id|identifier|label|code|name|tag';
+const STRONG_NOUN = `(?:(?:${COMPOUND_HEAD})\\s*(?:${COMPOUND_TAIL})|fru|sku|pn|p\\/n)`;
+const BARE_NOUN = '(?:inventory|parts?|model|serial|label|tag|code|id|identifier|revision|rev)';
+const IDENTIFIER_NOUN = `(?:${STRONG_NOUN}|inventory|parts?|model|fru|sku|serial|revision|rev|pn|p\\/n)`;
 const MEASURE_CUE = 'actual|measured|reading|observed|read|transferred';
 const PREFIX_CUE = new RegExp(`\\b(${IDENTIFIER_NOUN}|${MEASURE_CUE})\\b`, 'gi');
 const MEASURE_CUE_ONLY = new RegExp(`^(?:${MEASURE_CUE})$`, 'i');
-/** The quantity is itself declared an identifier by what follows it in the same clause (`24 V is the model number`). */
+const ARTICLE = '(?:(?:the|a|an|our|its|this|that)\\s+)?';
+/**
+ * Declaration frame AFTER the quantity: a short run of plain words (at most FILLER_WORDS, no digit, no punctuation, no measurement
+ * cue, so it can never cross another quantity, a clause boundary or a new reading) followed by a declaration noun. The words in
+ * between are not enumerated (`is`, `is listed as`, `was recorded as`, `is also known as`, `is stored in the ... field` all read
+ * the same way): the frame is the noun's position, not a verb list.
+ */
+const FILLER_WORDS = 5;
+const FILLER = `(?:(?!(?:${MEASURE_CUE})\\b)[A-Za-z]+\\s+){0,${FILLER_WORDS}}?`;
 const POSTFIX_DECLARATION = new RegExp(
-  `^[\\s)\\]}]*(?:(?:is|was|are|were|as|called|named|labell?ed)\\s+)?(?:(?:the|a|an|our|its)\\s+)?${IDENTIFIER_NOUN}\\b`,
+  `^[\\s)\\]}]*${FILLER}${ARTICLE}(?:${STRONG_NOUN}\\b|${BARE_NOUN}\\b(?=\\s*$|\\s*[)\\]}]))`,
   'i',
 );
 /**
@@ -234,15 +254,16 @@ const POSTFIX_DECLARATION = new RegExp(
  * number X-24` declares X-24, not 24 V; `24 V, model 5 V` introduces another quantity).
  */
 const APPOSITION = new RegExp(
-  `^\\s*[,(\\[{]\\s*(?:(?:the|a|an|our|its)\\s+)?(?=(${IDENTIFIER_NOUN}\\b))\\1(?![\\s:=#]*[^\\s,.;)\\]}]*\\d)`,
+  `^\\s*[,(\\[{]\\s*${ARTICLE}(?:(?=(${STRONG_NOUN}\\b))\\1(?![\\s:=#]*[^\\s,.;)\\]}]*\\d)|${BARE_NOUN}\\b(?=\\s*[)\\]}]|\\s*$))`,
   'i',
 );
 /** The same apposition BEFORE the quantity (`Part number, 24 V`): the identifier noun directly precedes the comma. */
 const PRE_APPOSITION = new RegExp(`\\b${IDENTIFIER_NOUN}\\s*,\\s*$`, 'i');
 /** A hard boundary ends a declaration's reach; a comma does not. */
 const HARD_BOUNDARY = /[|;\r\n\u2028\u2029]|[.!?](?=\s|$)/;
+const HARD_BOUNDARY_ALL = new RegExp(HARD_BOUNDARY, 'g');
 
-export type NumericDisposition = 'QUANTITY' | 'NON_MEASUREMENT' | 'AMBIGUOUS' | 'UNCLASSIFIED';
+export type NumericDisposition = 'QUANTITY' | 'NON_MEASUREMENT' | 'AMBIGUOUS' | 'UNSUPPORTED';
 export type SignSyntax =
   'NONE' | 'ATTACHED' | 'SPACED' | 'BRACKETED' | 'GLUED_TO_LABEL' | 'RANGE_OPERATOR';
 export type SourceEligibility =
@@ -266,6 +287,14 @@ export interface NumericCandidate {
 }
 
 const NUM = /\d+(?:[.,:]\d+)*/g;
+/** Scientific notation (`24e3`, `2.4E1`, `24E+3`): one unsupported expression, consumed whole so no shorter number is read from it. */
+const SCIENTIFIC = /(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*[eE][+-]?\d+(?!\d)/g;
+/**
+ * Sign-like punctuation that is NOT a supported sign (en dash, em dash, figure dash, horizontal bar and every other dash
+ * punctuation, plus plus-minus). Recognised by Unicode category, so the set is bounded by the standard and not by a list of
+ * observed characters. The supported signs are `+`, `-` and the three minus forms normalised above.
+ */
+const UNSUPPORTED_SIGN = /[\p{Pd}\u00B1\u2213]/u;
 const HEX = /\b0x[0-9a-f]+\b/gi;
 // A recognised identifier is masked out before numbers are read, so its digits can never impersonate a quantity.
 const PCI_ADDRESS = /\b(?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.\d\b/gi;
@@ -328,7 +357,6 @@ type Plan =
       readonly ne: number;
       readonly signed: boolean;
       readonly syntax: SignSyntax;
-      readonly disposition: 'QUANTITY' | 'UNCLASSIFIED';
       readonly neighbor: true;
     }
   | {
@@ -336,7 +364,7 @@ type Plan =
       readonly start: number;
       readonly ns: number;
       readonly ne: number;
-      readonly disposition: 'NON_MEASUREMENT' | 'AMBIGUOUS';
+      readonly disposition: 'NON_MEASUREMENT' | 'AMBIGUOUS' | 'UNSUPPORTED';
       readonly kind: string;
       readonly syntax: SignSyntax;
       readonly neighbor: boolean;
@@ -374,6 +402,13 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       candidate('NON_MEASUREMENT', kind, m.index, m.index + m[0].length, 'NONE', ELIGIBLE);
     masked = mask(masked, pattern);
   }
+  // Scientific notation is consumed whole (unsupported) so that neither `24` nor an `e3` remainder is ever read on its own.
+  for (const m of masked.matchAll(SCIENTIFIC))
+    candidate('UNSUPPORTED', 'SCIENTIFIC_NOTATION', m.index, m.index + m[0].length, 'NONE', {
+      state: 'UNDETERMINED',
+      reason: 'SCIENTIFIC_NOTATION',
+    });
+  masked = mask(masked, SCIENTIFIC);
   const dates = [...masked.matchAll(DATE_TOKEN)].map(
     (m) => [m.index, m.index + m[0].length] as const,
   );
@@ -383,16 +418,26 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
   const separators = [...masked.matchAll(CLAUSE_SEPARATOR)].map(
     (m) => [m.index, m.index + m[0].length] as const,
   );
+  // Separators are sorted and disjoint, so a window is two binary searches (the last one ending at or before `from`, the first one
+  // starting at or after `to`), not a scan of every separator for every number.
   const windowOf = (from: number, to: number): readonly [number, number] => {
-    let start = 0;
-    let end = masked.length;
-    for (const [s, e] of separators) {
-      if (e <= from) start = e;
-      else if (s >= to) {
-        end = s;
-        break;
-      }
+    let lo = 0;
+    let hi = separators.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((separators[mid] as readonly [number, number])[1] <= from) lo = mid + 1;
+      else hi = mid;
     }
+    const start = lo === 0 ? 0 : (separators[lo - 1] as readonly [number, number])[1];
+    lo = 0;
+    hi = separators.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((separators[mid] as readonly [number, number])[0] < to) lo = mid + 1;
+      else hi = mid;
+    }
+    const end =
+      lo < separators.length ? (separators[lo] as readonly [number, number])[0] : masked.length;
     return [start, end];
   };
   // A declaration reaches at most this far, so a very long text with no boundary cannot make the scan quadratic.
@@ -400,7 +445,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
   const hardWindow = (from: number, to: number): readonly [number, number] => {
     const base = Math.max(0, from - REACH);
     let start = base;
-    for (const m of masked.slice(base, from).matchAll(new RegExp(HARD_BOUNDARY, 'g')))
+    for (const m of masked.slice(base, from).matchAll(HARD_BOUNDARY_ALL))
       start = base + m.index + m[0].length;
     const after = HARD_BOUNDARY.exec(masked.slice(to, to + REACH));
     return [start, after === null ? Math.min(masked.length, to + REACH) : to + after.index];
@@ -417,33 +462,74 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     while (g > 0 && /[\s([{]/.test(masked[g - 1] as string)) g -= 1;
     const signIdx = g > 0 && /[+-]/.test(masked[g - 1] as string) ? g - 1 : -1;
     const other = (
-      disposition: 'NON_MEASUREMENT' | 'AMBIGUOUS',
+      disposition: 'NON_MEASUREMENT' | 'AMBIGUOUS' | 'UNSUPPORTED',
       kind: string,
       start: number,
       syntax: SignSyntax,
       neighbor = false,
     ): Plan => ({ type: 'OTHER', start, ns, ne, disposition, kind, syntax, neighbor });
-    const measure = (
-      start: number,
-      signed: boolean,
-      syntax: SignSyntax,
-      disposition: 'QUANTITY' | 'UNCLASSIFIED' = 'QUANTITY',
-    ): Plan => ({ type: 'MEASURE', start, ns, ne, signed, syntax, disposition, neighbor: true });
-    const unit = unitAfter(masked.slice(ne)).unit;
+    const measure = (start: number, signed: boolean, syntax: SignSyntax): Plan => ({
+      type: 'MEASURE',
+      start,
+      ns,
+      ne,
+      signed,
+      syntax,
+      neighbor: true,
+    });
+    const { unit, length: unitLength } = unitAfter(masked.slice(ne));
     const [windowStart] = windowOf(signIdx >= 0 ? signIdx : ns, ne);
     const gluedToWord = (): Plan => {
       const word = /[A-Za-z0-9_]*$/.exec(masked.slice(Math.max(0, ns - 64), ns))?.[0] ?? '';
       const alpha = /[A-Za-z]+$/.exec(word)?.[0];
       glued.add(ns);
-      // A quantity word written directly against its number (`temp24C`) is a measurement syntax we cannot place: not an identifier.
-      return alpha !== undefined && isQuantityLabel(alpha.toLowerCase())
-        ? measure(ns, false, 'NONE', 'UNCLASSIFIED')
-        : other('NON_MEASUREMENT', 'ALPHANUMERIC_IDENTIFIER', ns - word.length, 'NONE');
+      // A quantity word written directly against its number (`temp24C`), or a word-shaped token whose digits are followed by a
+      // unit (`railX24 V`), is a measurement syntax we cannot place: one unsupported expression, neither a quantity nor an
+      // identifier. A unit counts only when it ends its word, so `P12V_STBY` stays a rail name.
+      const unitAdjacent = unitLength > 0 && !/[A-Za-z0-9_]/.test(masked[ne + unitLength] ?? '');
+      if (alpha !== undefined && isQuantityLabel(alpha.toLowerCase()))
+        return other('UNSUPPORTED', 'GLUED_QUANTITY_LABEL', ns - word.length, 'NONE', true);
+      if (unitAdjacent)
+        return other('UNSUPPORTED', 'IDENTIFIER_WITH_UNIT', ns - word.length, 'NONE', true);
+      return other('NON_MEASUREMENT', 'ALPHANUMERIC_IDENTIFIER', ns - word.length, 'NONE');
     };
     if (signIdx === -1) {
       const prev = masked[ns - 1] ?? '';
+      // An unsupported sign character (en dash, em dash ...) directly before the number, across brackets or a line break, or
+      // spaced after a quantity word with a unit: the whole token is unsupported, never an unsigned number.
+      const usIdx = g > 0 && UNSUPPORTED_SIGN.test(masked[g - 1] as string) ? g - 1 : -1;
+      if (usIdx >= 0) {
+        const attached = usIdx === ns - 1;
+        const syntax: SignSyntax = /[([{]/.test(masked.slice(usIdx + 1, ns))
+          ? 'BRACKETED'
+          : attached
+            ? 'ATTACHED'
+            : 'SPACED';
+        const leadBefore = masked.slice(windowOf(usIdx, usIdx + 1)[0], usIdx);
+        const afterNumber = /\d\s*([A-Za-z%°/]{0,8})\s*$/.exec(leadBefore)?.[1];
+        const label = /([A-Za-z]+)(?:\s|[=:(]|\[|\{)*$/.exec(leadBefore)?.[1];
+        if (
+          afterNumber !== undefined &&
+          (afterNumber === '' || unitAfter(afterNumber).length === afterNumber.length)
+        ) {
+          // After a number on the same clause the character is a range or a difference operator.
+          plans.push(measure(ns, false, 'RANGE_OPERATOR'));
+          continue;
+        }
+        // Another sign character directly before it (`-\u2013`) is a doubled sign.
+        const doubled =
+          UNSUPPORTED_SIGN.test(masked[usIdx - 1] ?? '') || /[+-]/.test(masked[usIdx - 1] ?? '');
+        if (
+          syntax !== 'SPACED' ||
+          doubled ||
+          (unit !== '' && isQuantityLabel(label?.toLowerCase()))
+        ) {
+          plans.push(other('UNSUPPORTED', 'UNSUPPORTED_SIGN', usIdx, syntax, true));
+          continue;
+        }
+      }
       if (/[A-Za-z_]/.test(prev)) plans.push(gluedToWord());
-      else if (prev === '.') plans.push(measure(ns, false, 'NONE', 'UNCLASSIFIED'));
+      else if (prev === '.') plans.push(other('UNSUPPORTED', 'NUMBER_AFTER_DOT', ns, 'NONE', true));
       else plans.push(measure(ns, false, 'NONE'));
       continue;
     }
@@ -490,7 +576,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       continue;
     }
     if (attached && /[_.]/.test(before)) {
-      plans.push(measure(ns, false, 'NONE', 'UNCLASSIFIED'));
+      plans.push(other('UNSUPPORTED', 'SIGN_AFTER_SEPARATOR', signIdx, 'ATTACHED', true));
       continue;
     }
     if (attached) {
@@ -511,6 +597,40 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       plans.push(other('AMBIGUOUS', 'SIGN_WITHOUT_QUANTITY_LABEL', signIdx, syntax, true));
     else plans.push(measure(signIdx, true, syntax));
   }
+
+  // 3b. Unique ownership. A word-level owner (an identifier or an unsupported word) owns every digit of its word: the plans of the
+  // shorter numeric tokens inside it are discarded, and overlapping word owners of one word merge into a single owner (an
+  // unsupported part makes the whole word unsupported). Digits are owned exactly once.
+  const wordOwner = (plan: Plan): plan is Extract<Plan, { type: 'OTHER' }> =>
+    plan.type === 'OTHER' &&
+    (plan.kind === 'ALPHANUMERIC_IDENTIFIER' ||
+      plan.kind === 'GLUED_QUANTITY_LABEL' ||
+      plan.kind === 'IDENTIFIER_WITH_UNIT');
+  const owned: Plan[] = [];
+  const owners = plans.filter(wordOwner);
+  for (const plan of plans) {
+    if (!wordOwner(plan)) {
+      // A shorter numeric token of a word that has an owner: not its own candidate.
+      if (!owners.some((o) => o.start <= plan.ns && plan.ne <= o.ne)) owned.push(plan);
+      continue;
+    }
+    const last = owned.at(-1);
+    if (last !== undefined && wordOwner(last) && plan.start < last.ne) {
+      const unsupported = last.disposition === 'UNSUPPORTED' || plan.disposition === 'UNSUPPORTED';
+      owned[owned.length - 1] = {
+        ...last,
+        ne: Math.max(last.ne, plan.ne),
+        disposition: unsupported ? 'UNSUPPORTED' : 'NON_MEASUREMENT',
+        kind: unsupported
+          ? last.disposition === 'UNSUPPORTED'
+            ? last.kind
+            : plan.kind
+          : last.kind,
+      };
+    } else owned.push(plan);
+  }
+  plans.length = 0;
+  plans.push(...owned);
 
   const first = plans[0];
   if (
@@ -538,13 +658,22 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     const { unit, length } = unitAfter(masked.slice(plan.ne));
     const unitEnd = plan.ne + length;
     const [windowStart, windowEnd] = windowOf(plan.start, plan.ne);
-    const previous = plans
-      .slice(0, index)
-      .reverse()
-      .find((p) => p.neighbor && p.ne <= plan.start && p.ne >= windowStart);
-    const next = plans
-      .slice(index + 1)
-      .find((p) => p.neighbor && p.ns >= plan.ne && p.ns <= windowEnd);
+    let previous: Plan | undefined;
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const p = plans[i] as Plan;
+      if (p.neighbor && p.ne <= plan.start && p.ne >= windowStart) {
+        previous = p;
+        break;
+      }
+    }
+    let next: Plan | undefined;
+    for (let i = index + 1; i < plans.length; i += 1) {
+      const p = plans[i] as Plan;
+      if (p.neighbor && p.ns >= plan.ne && p.ns <= windowEnd) {
+        next = p;
+        break;
+      }
+    }
     const previousEnd = previous === undefined ? 0 : previous.ne;
     const nextStart = next === undefined ? windowEnd : measureStart(next);
     // Before and after the same number must not compete for another number's prefix.
@@ -554,15 +683,12 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       next !== undefined && !/^\s+(?:was|is|were|are)\b/i.test(after) ? '' : after,
     );
     const [hardStart, hardEnd] = hardWindow(plan.start, unitEnd);
-    const eligibility: SourceEligibility =
-      plan.disposition === 'UNCLASSIFIED'
-        ? { state: 'UNDETERMINED', reason: 'UNCLASSIFIED_NUMERIC_SYNTAX' }
-        : eligibilityOf(
-            masked.slice(windowStart, plan.start),
-            masked.slice(unitEnd, windowEnd),
-            masked.slice(hardStart, plan.start),
-            masked.slice(unitEnd, hardEnd),
-          );
+    const eligibility = eligibilityOf(
+      masked.slice(windowStart, plan.start),
+      masked.slice(unitEnd, windowEnd),
+      masked.slice(hardStart, plan.start),
+      masked.slice(unitEnd, hardEnd),
+    );
     const span = sourceSpan(plan.start, unitEnd);
     found.push({
       value,
@@ -571,7 +697,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       dimension: dimensionOfUnit(unit) ?? context.hint,
       sourceEligible: eligibility.state === 'ELIGIBLE',
       eligibility,
-      disposition: plan.disposition,
+      disposition: 'QUANTITY',
       signSyntax: plan.syntax,
       unit,
       measurementLike: unit !== '' || /[.:]/.test(value) || value.replace(/\D/g, '').length >= 3,
@@ -579,7 +705,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       span,
     });
     candidates.push({
-      disposition: plan.disposition,
+      disposition: 'QUANTITY',
       kind: 'DECIMAL',
       span: sourceSpan(plan.start, unitEnd),
       signSyntax: plan.syntax,
@@ -595,7 +721,9 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
         plan.start,
         plan.ne,
         plan.syntax,
-        plan.disposition === 'AMBIGUOUS' ? { state: 'UNDETERMINED', reason: plan.kind } : ELIGIBLE,
+        plan.disposition === 'NON_MEASUREMENT'
+          ? ELIGIBLE
+          : { state: 'UNDETERMINED', reason: plan.kind },
       );
   });
 
@@ -640,6 +768,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     measurements,
     nonAsciiDigits,
     ambiguous: candidates.filter((c) => c.disposition === 'AMBIGUOUS').map((c) => c.span),
+    unsupported: candidates.filter((c) => c.disposition === 'UNSUPPORTED').map((c) => c.span),
     candidates,
   };
 }

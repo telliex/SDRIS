@@ -95,7 +95,8 @@ test('N5-B: aligned event data and non-SEL pipe measurements remain usable', asy
   const event = unparsedOnly(
     `L5: ${SEL('2C', '2026-12-13', '', 'PS1 voltage 48 V #0x2C', 'Voltage measured -24 V')}`,
   );
-  assert.equal((await claim(event, 'Measured voltage -24 V.')).status, 'VALID');
+  // AI-01R-F14 (S-1A): the empty-clock row is quarantined (this was VALID).
+  assert.equal((await claim(event, 'Measured voltage -24 V.')).status, 'REJECTED');
   assert.equal((await claim(event, 'The device reported 0x2C.')).status, 'REJECTED');
   const shifted = unparsedOnly(
     'L5: | 2C | | 2026-12-13 | 07:16:00 | PS1 voltage 48 V #0x2C | Voltage measured -24 V | Asserted',

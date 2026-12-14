@@ -335,8 +335,9 @@ test('F13 SEL: strict rows supply their event data and never their metadata; pla
   assert.ok(await rejectedWith(strict, 'Measured voltage +24 V.', 'FABRICATED_MEASUREMENT'));
   for (const text of METADATA_CLAIMS)
     assert.equal((await result(strict, text)).status, 'REJECTED', text);
+  // AI-01R-F14 (S-1A): the empty-clock extension is dropped; the row is quarantined (this was VALID).
   const noClock = `L5: 7A | 2026-12-13 | | ${SENSOR} | Voltage measured -24 V | Asserted`;
-  assert.equal((await result(noClock, 'Measured voltage -24 V.')).status, 'VALID');
+  assert.equal((await result(noClock, 'Measured voltage -24 V.')).status, 'REJECTED');
   assert.equal(
     (await result('L5: | -24 V | Voltage | Device trace', 'Measured voltage -24 V.')).status,
     'VALID',

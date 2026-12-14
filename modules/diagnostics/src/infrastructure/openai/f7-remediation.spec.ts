@@ -292,11 +292,11 @@ test('N5-B: legitimate SEL readings, numeric event data and non-SEL pipe rows ar
     (await claim(unparsedOnly(event), 'Memory training reported 18 retries.')).status,
     'REJECTED',
   );
-  // A SEL row without a clock still carries its event data.
+  // AI-01R-F14 (S-1A): a SEL row without a clock is quarantined and grounds nothing (this was VALID).
   const noClock = `L9: 88 | 05/01/2024 |  | Memory #0x01 | Training failed after 17 retries | Asserted`;
   assert.equal(
     (await claim(unparsedOnly(noClock), 'Memory training reported 17 retries.')).status,
-    'VALID',
+    'REJECTED',
   );
   const lead = withExcerpt('L4: 90 C | Memory temperature | upper limit', { origin: 'DMESG' });
   assert.equal((await claim(lead, 'The memory temperature was 90 C.')).status, 'VALID');
@@ -595,12 +595,12 @@ test('F7 survivors: short even runs pass, hypotheses may name a threshold-only v
   // A truncated SEL row (id, date, clock, sensor only) still has no measurable metadata.
   const four = unparsedOnly('L5: 12 | 2026-01-02 | 10:00:00 | Memory #0x7B');
   assert.equal((await claim(four, 'Measured memory value 2026.')).status, 'REJECTED');
-  // Direction text after the event is kept.
+  // AI-01R-F14 (D2): Direction text is metadata and never grounds a quantity (this was VALID).
   const dir = unparsedOnly(
     'L5: 12 | 2026-01-02 | 10:00:00 | Memory #0x01 | ECC limit | Asserted after 17 retries',
   );
   const dr = await claim(dir, 'Memory reported 17 retries.');
-  assert.equal(dr.status, 'VALID', JSON.stringify(dr));
+  assert.equal(dr.status, 'REJECTED', JSON.stringify(dr));
   // One issue per location.
   const issues = codesOf(() =>
     validateEvidenceSnapshot({ ...dimmEccSnapshot(), logs: new Array(1) }),

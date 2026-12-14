@@ -130,7 +130,11 @@ test('N5-B: aligned SEL event data and genuine non-SEL quantities remain availab
     assert.equal((await claim(unparsedOnly(TEMP), text)).status, 'REJECTED', text);
   const event =
     'L5: 7A | 2026-01-02 |  | Fan 25 #0x1B | Training failed after 17 retries | Asserted';
-  assert.equal((await claim(unparsedOnly(event), 'Training reported 17 retries.')).status, 'VALID');
+  // AI-01R-F14 (S-1A): the empty-clock row is quarantined (this was VALID).
+  assert.equal(
+    (await claim(unparsedOnly(event), 'Training reported 17 retries.')).status,
+    'REJECTED',
+  );
   assert.equal(
     (
       await claim(

@@ -65,6 +65,8 @@ export function splitRows(text: string): SourceRow[] {
 }
 
 const SEL_ID = /^[0-9a-f]{1,8}$/i;
+/** A record id that is not valid hexadecimal but is shaped like one (`?A`, `ZZ`, `*`): never evidence of an ordinary table. */
+const SEL_ID_LIKE = /^[0-9A-Za-z?*_-]{1,8}$/;
 const SEL_DATE =
   /^(?:\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}|Pre-Init|Pre-init Timestamp|\d{4}\/\d{2}\/\d{2})/i;
 const SEL_CLOCK = /^(?:\d{2}:\d{2}:\d{2}|Pre-Init)/i;
@@ -76,49 +78,88 @@ const SEL_CLOCK = /^(?:\d{2}:\d{2}:\d{2}|Pre-Init)/i;
 const CLOCK_FIELD = /^(?:[A-Za-z0-9?*_-]{0,4}\s*:+\s*){1,3}[A-Za-z0-9?*_-]{0,4}$/;
 /** The earlier prefix form is kept as well, so no previously quarantined sensor field becomes usable. */
 const CLOCK_PREFIX = /^(?:[A-Za-z0-9?*_-]{1,4}\s*:\s*[A-Za-z0-9?*_-]|Pre-Init)/i;
+/**
+ * A clock written WITHOUT colons (`XX-16-00`, `7.16.00`, `07h16`): three short components joined by one separator of which at least
+ * two are numeric or placeholder runs (`XX`, `??`, `00`), or an hour-letter form. A word-shaped label such as `Fan-1-A` does not
+ * read this way. Used to refuse a sensor or event field that is really a shifted clock.
+ */
+const HOUR_LETTER_CLOCK = /^\d{1,2}\s*[hH]\s*\d{0,2}(?:\s*[mM]\s*\d{0,2}\s*[sS]?)?$/;
+function nonColonClock(field: string): boolean {
+  if (HOUR_LETTER_CLOCK.test(field)) return true;
+  const m = /^([0-9A-Za-z?*_]{1,4})([-.\s])([0-9A-Za-z?*_]{1,4})\2([0-9A-Za-z?*_]{1,4})$/.exec(
+    field,
+  );
+  if (m === null) return false;
+  const placeholder = (part: string) => /^[0-9?*_]+$/.test(part) || /^(.)\1+$/i.test(part);
+  return [m[1], m[3], m[4]].filter((part) => placeholder(part as string)).length >= 2;
+}
 const SHARED_SEL_UNIT =
   /\breading\s+[+-]?\d+(?:\.\d+)?\s*(?:[<>]=?|=)\s*threshold\s+[+-]?\d+(?:\.\d+)?\s+[A-Za-z%][A-Za-z%/ ]{0,30}$/i;
 /** The Evidence parser rejects a line longer than this. */
 const SEL_MAX_LINE = 1000;
+/** The direction values `ipmitool` prints. Anything else in that slot means the field alignment is not established. */
+const SEL_DIRECTION = /^(?:de)?asserted$/i;
 
 const normal = (cell: string): string => cell.normalize('NFKC').trim();
-const clockLike = (field: string): boolean => CLOCK_FIELD.test(field) || CLOCK_PREFIX.test(field);
+const clockLike = (field: string): boolean =>
+  CLOCK_FIELD.test(field) || CLOCK_PREFIX.test(field) || nonColonClock(field);
 
 export function classifyRow(row: string, start: number): ClassifiedRow {
-  if (!/[|｜]/.test(row)) return { kind: 'PLAIN', regions: [{ text: row, start }] };
+  if (!/[|\uFF5C]/.test(row)) return { kind: 'PLAIN', regions: [{ text: row, start }] };
   let cellStart = start;
-  const cells = row.split(/[|｜]/).map((text) => {
+  const cells = row.split(/[|\uFF5C]/).map((text) => {
     const cell = { text, start: cellStart };
     cellStart += text.length + 1;
     return cell;
   });
-  // A SEL identity: a hex id whose next non-empty field is a SEL date. Without it the row is ordinary pipe-delimited text.
+  // A SEL identity needs several structural indicators together: an id-shaped first field, a SEL date as the next field, and, when
+  // the id is not valid hexadecimal, at least five fields with a clock-shaped (or empty) field after the date. Without them the row
+  // is ordinary pipe-delimited text (`Name | 2026-12-13 | Voltage: 24 V`).
   const idIndex = cells.findIndex((cell) => cell.text.trim() !== '');
   const dateIndex = cells.findIndex((cell, index) => index > idIndex && cell.text.trim() !== '');
+  const idText = normal(cells[idIndex]?.text ?? '');
+  const afterDate = normal(cells[dateIndex + 1]?.text ?? '');
   const selIdentity =
-    SEL_ID.test(normal(cells[idIndex]?.text ?? '')) &&
-    SEL_DATE.test(normal(cells[dateIndex]?.text ?? ''));
+    SEL_DATE.test(normal(cells[dateIndex]?.text ?? '')) &&
+    (SEL_ID.test(idText) ||
+      (SEL_ID_LIKE.test(idText) &&
+        cells.length >= 5 &&
+        dateIndex + 1 < cells.length &&
+        (afterDate === '' || SEL_CLOCK.test(afterDate) || clockLike(afterDate))));
   if (!selIdentity) return { kind: 'PLAIN', regions: [{ text: row, start }] };
   const metadata: QuantityRegion = { text: row, start, role: 'METADATA' };
   const suspect: ClassifiedRow = { kind: 'SEL_SUSPECT', regions: [metadata] };
-  // Strict shape: the id is the FIRST field and the date the second (Evidence reads `fields[0]`, `fields[1]`), at most six fields
-  // (an extra delimiter means the event may have been split), ASCII delimiters only, and a line the Evidence parser would read.
-  if (idIndex !== 0 || dateIndex !== 1 || cells.length < 5 || cells.length > 6) return suspect;
-  if (/｜/.test(row) || row.length > SEL_MAX_LINE) return suspect;
+  // Strict shape (what the Evidence parser reads): the id is the FIRST field and the date the second, at most six fields (an extra
+  // delimiter means the event may have been split), ASCII delimiters only, and a line the Evidence parser would read. The clock
+  // must be PRESENT and valid: the Evidence parser does not parse a row with an empty clock, so no field role can be established
+  // for it (S-1A) and the whole row is withheld.
+  if (
+    !SEL_ID.test(idText) ||
+    idIndex !== 0 ||
+    dateIndex !== 1 ||
+    cells.length < 5 ||
+    cells.length > 6
+  )
+    return suspect;
+  if (/\uFF5C/.test(row) || row.length > SEL_MAX_LINE) return suspect;
   const [, , clock, sensor, event, direction] = cells;
   const clockText = normal(clock?.text ?? '');
-  if (clockText !== '' && !SEL_CLOCK.test(clockText)) return suspect;
+  if (clockText === '' || !SEL_CLOCK.test(clockText)) return suspect;
   const sensorText = normal(sensor?.text ?? '');
   // A clock-like sensor field means the clock column has shifted: the fields after it cannot be told apart.
   if (sensorText === '' || clockLike(sensorText) || normal(event?.text ?? '') === '')
     return suspect;
   if (!event || !sensor) return suspect;
+  // Direction alignment must be positive: empty, or one of the values the tool prints. Any other content (numbers, words,
+  // an extra value) means the field boundary is not established.
+  const directionText = normal(direction?.text ?? '');
+  if (directionText !== '' && !SEL_DIRECTION.test(directionText)) return suspect;
+  // Only the EVENT field may supply a reading or a threshold. Record id, date, clock, sensor and direction are metadata.
   return {
     kind: 'SEL_STRICT',
     regions: [
       { ...metadata, text: row.slice(0, event.start - start) },
       { ...event, sharedSelUnit: SHARED_SEL_UNIT.test(normal(event.text)) },
-      ...(direction ? [direction] : []),
     ],
   };
 }

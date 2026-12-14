@@ -40,9 +40,16 @@
  * recognised identifiers (PCI addresses, MAC addresses, alphanumeric and hyphenated identifiers) never read as quantities, a range
  * end is its own quantity, and a SEL row is strict, suspect (withheld whole) or plain. Leading-empty and shifted SEL rows no longer
  * ground any reading. The record, manifest, prompt and output schema are unchanged.
+ * AI-01R-F14 moved validation to `/16` (observable behaviour changes, no published shape change): every digit has one owner (a word-level
+ * identifier or unsupported word owns all of its digits), an unsupported numeric expression (a sign character other than `+ - \u2212
+ * \u2010 \u2011`, scientific notation, a quantity word or identifier glued to its number and unit) is one UNSUPPORTED candidate that
+ * grounds nothing and is rejected in claim text with the NEW issue code `UNSUPPORTED_NUMERIC_SYNTAX`; an asserted count, and any number
+ * in an observation, needs evidence whatever its size (an ungrounded small number was `UNVERIFIED_NUMBER`, a warning); an identifier
+ * declared after the quantity is recognised by a bounded structural frame, not a verb list; SEL rows with an empty clock are
+ * quarantined, the Direction field never supplies a quantity, and a malformed record id no longer turns a SEL row into plain text.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/15';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/16';

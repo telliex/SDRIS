@@ -112,12 +112,14 @@ test('F13 disposition: documented non-measurement syntax is recognised, and a qu
     'MAC_ADDRESS',
     'PCI_ADDRESS',
   ]);
+  // AI-01R-F14: these were UNCLASSIFIED measurements (UNDETERMINED eligibility); they are now UNSUPPORTED candidates and no measurement.
   for (const text of ['temp24C was seen', 'voltage5 V', 'an offset of .5 V', 'v1_2']) {
     const scan2 = scanMeasurements(text);
-    const unclassified = scan2.measurements.filter((m) => m.disposition === 'UNCLASSIFIED');
     if (text === 'v1_2') continue;
-    assert.ok(unclassified.length >= 1, text);
-    for (const m of unclassified) assert.equal(m.eligibility.state, 'UNDETERMINED', text);
+    const unsupported = scan2.candidates.filter((c) => c.disposition === 'UNSUPPORTED');
+    assert.ok(unsupported.length >= 1, text);
+    assert.equal(scan2.measurements.length, 0, text);
+    for (const c of unsupported) assert.equal(c.eligibility.state, 'UNDETERMINED', text);
   }
   const hex = only('Sensor number 0x2C');
   assert.equal(hex.value, '0x2c');
@@ -279,17 +281,17 @@ test('F13 spans: unicode signs and normalization keep original coordinates', () 
 const SEL = (clock: string, sensor = 'PS1 voltage 48 V #0x2C', event = 'Voltage measured -24 V') =>
   `7A | 2026-12-13 | ${clock} | ${sensor} | ${event} | Asserted`;
 
-test('F13 SEL: strict rows expose only the event and direction fields', () => {
+// AI-01R-F14: the title said "event and direction"; the Direction field is now metadata, and `SEL('')` (empty clock) is quarantined.
+test('F13 SEL: strict rows expose only the event field', () => {
   for (const row of [
     SEL('07:16:00'),
     SEL('Pre-Init'),
-    SEL(''),
     '7A | 2026-12-13 | 07:16:00 | Temp | Upper Critical going high',
   ]) {
     const c = classifyRow(row, 100);
     assert.equal(c.kind, 'SEL_STRICT', row);
     const usable = c.regions.filter((r) => r.role !== 'METADATA');
-    assert.ok(usable.length >= 1 && usable.length <= 2, row);
+    assert.equal(usable.length, 1, row);
     for (const r of usable) {
       assert.equal(row.slice(r.start - 100, r.start - 100 + r.text.length), r.text, row);
       assert.ok(!r.text.includes('0x2C') && !r.text.includes('2026'), row);
@@ -330,7 +332,6 @@ test('F13 SEL: ordinary pipe-delimited text stays PLAIN and fully readable', () 
   for (const row of [
     '| -24 V | Voltage | Device trace',
     'Voltage: 12 V | nominal rail',
-    'zz | 2026-12-13 | 07:16:00 | PS1 | event',
     'Test 12 | PASS | 3 errors',
     'no delimiter here -24 V',
     'GG | something | else',

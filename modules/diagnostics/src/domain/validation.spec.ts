@@ -148,7 +148,7 @@ test('V04: a fabricated timestamp, threshold or hex value is rejected', () => {
   }
 });
 
-test('V04: a measurement that exists only in evidence the claim did not cite is rejected; a small unverified count is a warning', () => {
+test('V04: a measurement that exists only in evidence the claim did not cite is rejected; an asserted count with no evidence is rejected too', () => {
   const uncited = run(
     validOutput({
       observations: [{ text: 'The kernel counts 12 corrected errors.', evidenceKeys: ['E2'] }],
@@ -159,8 +159,9 @@ test('V04: a measurement that exists only in evidence the claim did not cite is 
   const small = run(
     validOutput({ observations: [{ text: 'There were 7 events.', evidenceKeys: ['E2'] }] }),
   );
-  assert.ok(codes(small, 'V04').includes('V04:WARNING:UNVERIFIED_NUMBER'));
-  assert.equal(small.validation.status, 'VALID_WITH_WARNINGS');
+  // AI-01R-F14: this was a warning (`UNVERIFIED_NUMBER`, VALID_WITH_WARNINGS). An asserted count needs a cited count whatever its size.
+  assert.ok(codes(small, 'V04').includes('V04:ERROR:FABRICATED_MEASUREMENT'));
+  assert.equal(small.validation.status, 'REJECTED');
 });
 
 // ---- V05 identities --------------------------------------------------------------------------------------------------
