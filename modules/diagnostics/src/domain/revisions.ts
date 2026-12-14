@@ -25,10 +25,12 @@
  * supported family are screened when fragmented into chunks of any size. Snapshot validation rejects array holes (`SPARSE_ARRAY_HOLE`)
  * and reads only declared members. AI-01R-F8 moved validation to `/10`: quantity roles and source spans are kept separate,
  * and ambiguous SEL alignment withholds the row from measurement grounding. F9 moved validation to `/11` to preserve attached
- * measurement signs and assignment roles, and to exclude SEL metadata when leading identity fields shift. No published shape changes.
+ * measurement signs and assignment roles, and to exclude SEL metadata when leading identity fields shift. F10 moved validation to `/12`: a sign written apart from its number
+ * is a unary sign after a quantity label (otherwise the candidate is withheld), a hyphenated part or inventory identifier is not a
+ * reading, and a clock-shaped sensor field (damaged clock) withholds the SEL row. No published shape changes.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/11';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/12';

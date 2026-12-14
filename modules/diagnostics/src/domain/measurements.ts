@@ -199,16 +199,49 @@ function unitAfter(rest: string): { readonly unit: string; readonly length: numb
   return { unit: '', length: 0 };
 }
 
-const MINUS_SIGN = String.fromCharCode(0x2212);
+// U+2212 MINUS SIGN and the hyphen forms U+2010/U+2011 (NFKC already maps U+FE63 and U+FF0D to a hyphen-minus).
+const MINUS_SIGNS = /[\u2212\u2010\u2011]/g;
+const ID_CONTEXT =
+  /(?:\b(?:inventory|part|parts|model|fru|sku|serial|product|component|assembly|revision|rev|chassis|hardware|pn|p\/n)\b[^.;|]{0,40})$/i;
+const QUANTITY_LABELS = [...HINTS, ...ROLE_BEFORE];
+const isQuantityLabel = (label: string | undefined): boolean =>
+  label !== undefined && QUANTITY_LABELS.some(([pattern]) => pattern.test(label));
+
+/**
+ * A sign written apart from its number ("voltage - 24 V", "Reading = + 24 V") is moved next to the digits, keeping every offset
+ * (the text length does not change). It is a unary sign only after a word, `=`, `:` or `(` or at the start of the clause: after a
+ * number and its unit ("5 V - 24 V") it is a range or a difference and is left alone. The word before the sign is returned so the
+ * caller can decide whether that word names a quantity.
+ */
+function attachSpacedSigns(clause: string): {
+  text: string;
+  spaced: Map<number, string | undefined>;
+} {
+  const spaced = new Map<number, string | undefined>();
+  const text = clause.replace(
+    /([+-])(\s+)(?=\d)/g,
+    (m, sign: string, ws: string, offset: number) => {
+      const before = clause.slice(0, offset);
+      // After a number (with or without its unit) the sign is a range or a difference, not a unary sign.
+      const tail = /\d\s*([A-Za-z%°/]{0,8})\s*$/.exec(before)?.[1];
+      if (tail !== undefined && (tail === '' || unitAfter(tail).length === tail.length)) return m;
+      if (!/(?:^\s*|[A-Za-z]\s*|[=:(]\s*)$/.test(before)) return m;
+      spaced.set(offset + ws.length, /([A-Za-z]+)[\s:=(]*$/.exec(before)?.[1]?.toLowerCase());
+      return `${' '.repeat(ws.length)}${sign}`;
+    },
+  );
+  return { text, spaced };
+}
 
 export function scanMeasurements(input: string): MeasurementScan {
-  const text = input.normalize('NFKC').split(MINUS_SIGN).join('-');
+  const text = input.normalize('NFKC').replace(MINUS_SIGNS, '-');
   const nonAsciiDigits = [...text].some((ch) => ch.charCodeAt(0) > 127 && /\p{Nd}/u.test(ch));
   const found: Measurement[] = [];
   let start = 0;
   const scanClause = (end: number) => {
     // Mask hexadecimal values at the same offsets so decimal scanning cannot pick up their digits.
-    const clause = text.slice(start, end);
+    const attached = attachSpacedSigns(text.slice(start, end));
+    const clause = attached.text;
     const withoutHex = clause.replace(HEX, (hex) => ' '.repeat(hex.length));
     const decimals = [...withoutHex.matchAll(NUMBER)];
     for (const match of clause.matchAll(HEX))
@@ -225,12 +258,31 @@ export function scanMeasurements(input: string): MeasurementScan {
       const at = match.index;
       const value = raw;
       const { unit, length } = unitAfter(clause.slice(at + raw.length));
-      if (at > 0 && /^[+-]/.test(raw) && /[A-Za-z]/.test(clause[at - 1] ?? '')) {
-        const label = /(?:^|[\s:(])([A-Za-z]+)$/.exec(clause.slice(0, at))?.[1]?.toLowerCase();
+      const signed = /^[+-]/.test(raw);
+      const glued = signed && /[A-Za-z]/.test(clause[at - 1] ?? '');
+      if (signed && (glued || attached.spaced.has(at))) {
+        // A sign that is attached to a word or was written apart from its number needs a quantity label and a unit. Anything else
+        // is ambiguous (a hyphenated identifier, a dash) and the candidate is withheld rather than read as an unsigned value.
+        const label = glued
+          ? /(?:^|[\s:(])([A-Za-z]+)$/.exec(clause.slice(0, at))?.[1]
+          : attached.spaced.get(at);
+        const glue = glued ? (label ?? '').length : 0;
+        const beforeLabel = clause.slice(0, at - glue);
+        const affirmative = wordsOf(beforeLabel)
+          .slice(-3)
+          .some((w) => /^(?:actual|measured|reading|observed|read)$/.test(w));
+        // `VOLTAGE-24V`: an upper-case label glued to a number with its unit attached is a part name, not a reading.
+        const partName =
+          glued &&
+          label !== undefined &&
+          label === label.toUpperCase() &&
+          length > 0 &&
+          !/^\s/.test(clause.slice(at + raw.length));
         if (
           unit === '' ||
-          label === undefined ||
-          ![...HINTS, ...ROLE_BEFORE].some(([pattern]) => pattern.test(label))
+          !isQuantityLabel(label?.toLowerCase()) ||
+          ID_CONTEXT.test(beforeLabel) ||
+          (partName && !affirmative)
         )
           continue;
       }

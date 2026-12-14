@@ -153,6 +153,8 @@ const SEL_DATE =
 const ROW_MARKER = /^\s*L\d{1,9}:\s*/;
 
 const SEL_CLOCK = /^(?:\d{2}:\d{2}:\d{2}|Pre-Init)/i;
+/** A clock-shaped value, including a damaged one (`07:XX`, `7:16`, `07:??:00`). */
+const CLOCK_LIKE = /^\d{1,2}:[0-9A-Za-z?*]{1,2}(?::[0-9A-Za-z?*]{1,2})?$|^Pre-Init/i;
 const SHARED_SEL_UNIT =
   /\breading\s+[+-]?\d+(?:\.\d+)?\s*(?:[<>]=?|=)\s*threshold\s+[+-]?\d+(?:\.\d+)?\s+[A-Za-z%][A-Za-z%/ ]{0,30}$/i;
 
@@ -188,7 +190,9 @@ function quantityRegions(row: string, start: number): QuantityRegion[] {
     !clock ||
     (clock.text.trim() !== '' && !SEL_CLOCK.test(clock.text.trim())) ||
     !sensor?.text.trim() ||
-    SEL_CLOCK.test(sensor.text.trim()) ||
+    // A clock-like sensor field (valid or damaged, such as `07:XX`) means the clock column has shifted: the fields after it cannot be
+    // told apart, so no quantity candidate is taken from this row.
+    CLOCK_LIKE.test(sensor.text.trim()) ||
     !event?.text.trim() ||
     cells.length - dateIndex > 5
   )
