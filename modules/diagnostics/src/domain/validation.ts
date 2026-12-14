@@ -16,6 +16,7 @@ import {
   type ValidationIssue,
 } from './output';
 import { assessProse } from './prose-safety';
+import { classifyRow, splitRows } from './source-structure';
 import { jsonStringLeaves, screenModelPayload, screenSensitiveContent } from './screening';
 
 export type ValidationStatus = 'NOT_VALIDATED' | 'VALID' | 'VALID_WITH_WARNINGS' | 'REJECTED';
@@ -144,89 +145,26 @@ function scopeStrings(item: ManifestItem): string[] {
   return parts;
 }
 
-// The ipmitool `sel list` / `sel elist` row grammar, mirrored read-only from the Evidence parser (which owns it and is not changed):
-// `id | date | time | sensor | event | direction`, with a hex id of 1 to 8 digits and the date and time shapes below.
-const SEL_ID = /^[0-9a-f]{1,8}$/i;
-const SEL_DATE =
-  /^(?:\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}|Pre-Init|Pre-init Timestamp|\d{4}\/\d{2}\/\d{2})/i;
-/** The marker the Evidence excerpt builder puts in front of every quoted line (`L<n>: `). */
-const ROW_MARKER = /^\s*L\d{1,9}:\s*/;
-
-const SEL_CLOCK = /^(?:\d{2}:\d{2}:\d{2}|Pre-Init)/i;
-/**
- * A clock-shaped value, structurally: a short hour-like field (digits, `?`, `*`, or alphabetic placeholders such as `XX` or `HH`)
- * directly followed by a colon and another clock component or placeholder. No list of damaged spellings: `07:XXX`, `XX:16:00`,
- * `07:XX:00Z` and `HH:MM` are all one shape. A sensor name does not read this way (`Temperature #0x30`, `PS1 voltage`).
- */
-const CLOCK_LIKE = /^(?:[A-Za-z0-9?*_-]{1,4}\s*:\s*[A-Za-z0-9?*_-]|Pre-Init)/i;
-const SHARED_SEL_UNIT =
-  /\breading\s+[+-]?\d+(?:\.\d+)?\s*(?:[<>]=?|=)\s*threshold\s+[+-]?\d+(?:\.\d+)?\s+[A-Za-z%][A-Za-z%/ ]{0,30}$/i;
-
-interface QuantityRegion {
-  readonly text: string;
-  readonly start: number;
-  readonly role?: 'METADATA';
-  readonly sharedSelUnit?: boolean;
-}
-
-/** Recognize only the SEL field boundaries needed for quantity provenance. */
-function quantityRegions(row: string, start: number): QuantityRegion[] {
-  if (!/[|｜]/.test(row)) return [{ text: row, start }];
-  let cellStart = start;
-  const cells = row.split(/[|｜]/).map((text) => {
-    const cell = { text, start: cellStart };
-    cellStart += text.length + 1;
-    return cell;
-  });
-  const idIndex = cells.findIndex((cell) => cell.text.trim() !== '');
-  const dateIndex = cells.findIndex((cell, index) => index > idIndex && cell.text.trim() !== '');
-  if (
-    !SEL_ID.test(cells[idIndex]?.text.normalize('NFKC').trim() ?? '') ||
-    !SEL_DATE.test(cells[dateIndex]?.text.normalize('NFKC').trim() ?? '')
-  )
-    return [{ text: row, start }];
-  // Empty identity fields before the ID or date do not shift the event relative to the date.
-  const [clock, sensor, event, direction] = cells.slice(dateIndex + 1);
-  // The metadata columns are usable only for identifying the row. Discard all quantity candidates when an
-  // extra delimiter, invalid clock, or empty sensor/event prevents an unambiguous positional interpretation.
-  const metadata: QuantityRegion = { text: row, start, role: 'METADATA' };
-  if (
-    !clock ||
-    (clock.text.trim() !== '' && !SEL_CLOCK.test(clock.text.normalize('NFKC').trim())) ||
-    !sensor?.text.trim() ||
-    // A clock-like sensor field (valid or damaged, such as `07:XX`) means the clock column has shifted: the fields after it cannot be
-    // told apart, so no quantity candidate is taken from this row.
-    CLOCK_LIKE.test(sensor.text.normalize('NFKC').trim()) ||
-    !event?.text.trim() ||
-    cells.length - dateIndex > 5
-  )
-    return [metadata];
-  return [
-    { ...metadata, text: row.slice(0, event.start - start) },
-    { ...event, sharedSelUnit: SHARED_SEL_UNIT.test(event.text.normalize('NFKC').trim()) },
-    ...(direction ? [direction] : []),
-  ];
-}
-
 function sourceQuantities(item: ManifestItem): EntryWithValue[] {
   if (item.evidenceClass !== 'SOURCE_OBSERVATION') return [];
-  const text = item.text;
-  const rows = text.split(/\n+|\s+(?=L\d{1,9}:\s)/);
-  let offset = 0;
   const entries: EntryWithValue[] = [];
-  for (const row of rows) {
-    const rowStart = text.indexOf(row, offset);
-    offset = rowStart + row.length;
-    const body = row.replace(ROW_MARKER, '');
+  let signPending = false;
+  for (const row of splitRows(item.text)) {
+    const body = row.text;
     if (!/[A-Za-z]/.test(body.normalize('NFKC'))) continue;
-    for (const region of quantityRegions(body, rowStart + row.length - body.length)) {
+    // A row that ends in a sign hands it to the next row's first number: the pair is one quantity of unknown sign, never an unsigned one.
+    const continuesSign = signPending;
+    signPending = /[+\-\u2212]\s*$/.test(body);
+    for (const region of classifyRow(body, row.start).regions) {
       if (region.role === 'METADATA') continue;
-      const { measurements } = scanMeasurements(region.text);
+      const { measurements } = scanMeasurements(region.text, { continuesSign });
       const sharedUnit = region.sharedSelUnit
         ? measurements.find((quantity) => quantity.role === 'THRESHOLD')?.unit
         : undefined;
       for (const quantity of measurements) {
-        if (quantity.role === 'METADATA' || !quantity.sourceEligible) continue;
+        // Only an ELIGIBLE candidate enters the grounding index. Nothing below (shared SEL units, labelled-cell inference) can
+        // promote an INELIGIBLE or UNDETERMINED one.
+        if (quantity.role === 'METADATA' || quantity.eligibility.state !== 'ELIGIBLE') continue;
         const unit =
           quantity.role === 'READING' && quantity.unit === '' ? (sharedUnit ?? '') : quantity.unit;
         const dimension =

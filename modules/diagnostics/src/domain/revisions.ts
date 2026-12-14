@@ -33,9 +33,16 @@
  * ambiguous signed number in claim text is rejected (`AMBIGUOUS_SIGNED_QUANTITY`) instead of skipped; an identifier declared after
  * the quantity makes it source-ineligible; generic nouns such as hardware or component are identifier cues only with identifier
  * syntax; a masked clock in the sensor field is recognised structurally. No published shape changes.
+ * AI-01R-F13 moved validation to `/15` (an internal grounding refactor, no published shape change): numbers are read as typed candidates
+ * from the whole text (no clause is cut before a sign, its brackets and its digits are read), every numeric span has an explicit
+ * disposition (quantity, non-measurement, ambiguous or unclassified) and nothing numeric is silently skipped, source eligibility is
+ * tri-state and sticky (an identifier declared before or after the quantity, across a comma or bracket apposition, stays attached),
+ * recognised identifiers (PCI addresses, MAC addresses, alphanumeric and hyphenated identifiers) never read as quantities, a range
+ * end is its own quantity, and a SEL row is strict, suspect (withheld whole) or plain. Leading-empty and shifted SEL rows no longer
+ * ground any reading. The record, manifest, prompt and output schema are unchanged.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/14';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/15';

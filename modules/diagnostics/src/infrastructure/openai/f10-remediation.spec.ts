@@ -183,7 +183,13 @@ test('F10 N5-B: aligned rows (valid clock, empty clock, leading empty fields) ke
   const good = (clock: string) =>
     `7A | 2026-12-13 | ${clock} | PS1 voltage 48 V #0x2C | Voltage measured -24 V | Asserted`;
   for (const row of [good('07:16:00'), good(''), `| ${good('')}`, `| | ${good('07:16:00')}`]) {
-    assert.equal(await status(row, 'Measured voltage -24 V.'), 'VALID', row);
+    // AI-01R-F13 (S-1): a leading-empty row is SEL_SUSPECT, so its event data no longer grounds a reading; everything else is unchanged.
+    const leadingEmpty = row.startsWith('|');
+    assert.equal(
+      await status(row, 'Measured voltage -24 V.'),
+      leadingEmpty ? 'REJECTED' : 'VALID',
+      row,
+    );
     assert.equal(await status(row, 'Measured voltage 48 V.'), 'REJECTED', row);
     assert.equal(await status(row, 'The device reported 2026.'), 'REJECTED', row);
     assert.equal(await status(row, 'The device reported 0x2C.'), 'REJECTED', row);

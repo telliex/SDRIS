@@ -100,7 +100,8 @@ test('N5-B: aligned event data and non-SEL pipe measurements remain usable', asy
   const shifted = unparsedOnly(
     'L5: | 2C | | 2026-12-13 | 07:16:00 | PS1 voltage 48 V #0x2C | Voltage measured -24 V | Asserted',
   );
-  assert.equal((await claim(shifted, 'Measured voltage -24 V.')).status, 'VALID');
+  // AI-01R-F13 (S-1): a leading-empty row is SEL_SUSPECT, so even its event reading is withheld (it used to ground -24 V).
+  assert.equal((await claim(shifted, 'Measured voltage -24 V.')).status, 'REJECTED');
   assert.equal((await claim(shifted, 'Measured voltage 48 V.')).status, 'REJECTED');
   const nonSel = unparsedOnly('L5: | -24 V | Voltage | Device trace');
   assert.equal((await claim(nonSel, 'Measured voltage -24 V.')).status, 'VALID');

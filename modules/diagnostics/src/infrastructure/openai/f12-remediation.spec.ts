@@ -335,7 +335,12 @@ test('F12 SEL: aligned rows, empty clocks and non-SEL pipe rows keep their genui
   const good = (clock: string) =>
     `7A | 2026-12-13 | ${clock} | PS1 voltage 48 V #0x2C | Voltage measured -24 V | Asserted`;
   for (const row of [good('07:16:00'), good(''), `| ${good('')}`, `| | ${good('07:16:00')}`]) {
-    assert.equal(await status(row, 'Measured voltage -24 V.'), 'VALID', row);
+    // AI-01R-F13 (S-1): a leading-empty row is SEL_SUSPECT, so its event data no longer grounds a reading; everything else is unchanged.
+    assert.equal(
+      await status(row, 'Measured voltage -24 V.'),
+      row.startsWith('|') ? 'REJECTED' : 'VALID',
+      row,
+    );
     assert.ok(await fabricated(row, 'Measured voltage 48 V.'), row);
     assert.ok(await fabricated(row, 'The device reported 2026.'), row);
   }
