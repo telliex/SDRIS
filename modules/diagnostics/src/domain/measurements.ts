@@ -96,6 +96,9 @@ const ROLE_AFTER: readonly [RegExp, QuantityRole][] = [
   [/^(reference|baseline)$/, 'REFERENCE'],
 ];
 const COUNT_AFTER = /^(errors?|events?|occurrences?|times|corrected|uncorrectable|failures?)$/;
+/** The bounded noun-assignment form of a count (`errors: 12`, `errors = 12`): the noun directly before the colon or equals sign. */
+const COUNT_ASSIGNMENT =
+  /\b(?:errors?|events?|occurrences?|failures?|faults?|warnings?|retries)\s*[:=]\s*[([]?\s*$/i;
 const HINTS: readonly [RegExp, Dimension][] = [
   [/^(latency|time|duration|delay|timeout|uptime|elapsed)$/, 'TIME'],
   [/^(temp|temperature|thermal)$/, 'TEMPERATURE'],
@@ -130,7 +133,9 @@ function roleAndHint(
       ? 'METADATA'
       : (beforeRole ??
         afterRole ??
-        (next.slice(0, 2).some((word) => COUNT_AFTER.test(word)) ? 'COUNT' : 'UNKNOWN'));
+        (COUNT_ASSIGNMENT.test(before) || next.slice(0, 2).some((word) => COUNT_AFTER.test(word))
+          ? 'COUNT'
+          : 'UNKNOWN'));
   const hint =
     [...prev, ...next.slice(0, 2)]
       .map((word) => HINTS.find(([re]) => re.test(word))?.[1])
@@ -259,6 +264,35 @@ const APPOSITION = new RegExp(
 );
 /** The same apposition BEFORE the quantity (`Part number, 24 V`): the identifier noun directly precedes the comma. */
 const PRE_APPOSITION = new RegExp(`\\b${IDENTIFIER_NOUN}\\s*,\\s*$`, 'i');
+/**
+ * A STRONG declaration noun anywhere in the rest of the SAME hard sentence declares the quantity an identifier (`24 V is recorded in
+ * the inventory database as the model number`): the frame is the sentence, not a count of words, so no phrasing length defeats it.
+ * What stands between the quantity and the noun must carry no digit (another quantity), no measurement cue (a new reading) and no
+ * clause conjunction (a new clause); a noun followed by a value declares that value, not this quantity.
+ */
+const STRONG_ANYWHERE = new RegExp(`\\b${STRONG_NOUN}\\b`, 'gi');
+const SENTENCE_BLOCKER = new RegExp(`\\d|\\b(?:${MEASURE_CUE}|and|but|while|whereas)\\b`, 'i');
+const VALUE_FOLLOWS = /^[\s:=#]*[^\s,.;)\]}]*\d/;
+function declaredInSentence(rest: string): boolean {
+  for (const m of rest.matchAll(STRONG_ANYWHERE)) {
+    if (SENTENCE_BLOCKER.test(rest.slice(0, m.index))) return false;
+    if (!VALUE_FOLLOWS.test(rest.slice(m.index + m[0].length))) return true;
+  }
+  return false;
+}
+/**
+ * The cross-sentence declaration the bounded rule recognises (the C7 case): the sentence that immediately follows the quantity's
+ * sentence opens with an anaphoric subject (`it`, `this`, `that`, `the value`) and a copula, optionally a participle and `as`, and a
+ * STRONG noun that is not followed by a value (`It is the model number.`). Every quantity of the preceding sentence is withheld.
+ * Other phrasings (`The database lists it as the model number.`) and declarations in a later sentence or another row are NOT
+ * recognised: that is an open acceptance risk documented in the F15 report, not a safe limitation.
+ */
+const ANAPHOR_SUBJECT =
+  '(?:it|this|that|they|(?:the|this|that)\\s+(?:value|number|figure|reading|quantity))';
+const ANAPHORIC_DECLARATION = new RegExp(
+  `^\\s*${ANAPHOR_SUBJECT}\\s+(?:is|was|are|were)\\s+(?:(?:also\\s+)?(?:stored|recorded|listed|used|labelled|labeled|shown|known|assigned|registered|treated)\\s+(?:as|in|under)\\s+)?${ARTICLE}${STRONG_NOUN}\\b(?![\\s:=#]*[^\\s,.;)\\]}]*\\d)`,
+  'i',
+);
 /** A hard boundary ends a declaration's reach; a comma does not. */
 const HARD_BOUNDARY = /[|;\r\n\u2028\u2029]|[.!?](?=\s|$)/;
 const HARD_BOUNDARY_ALL = new RegExp(HARD_BOUNDARY, 'g');
@@ -287,8 +321,21 @@ export interface NumericCandidate {
 }
 
 const NUM = /\d+(?:[.,:]\d+)*/g;
-/** Scientific notation (`24e3`, `2.4E1`, `24E+3`): one unsupported expression, consumed whole so no shorter number is read from it. */
-const SCIENTIFIC = /(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*[eE][+-]?\d+(?!\d)/g;
+/**
+ * Scientific notation, COMPLETE or INCOMPLETE (`24e3`, `2.4E1`, `24E+3`, `24e+`, `24E`, `1e`): one unsupported expression, consumed
+ * whole so no shorter number is ever read from it. An exponent marker directly followed by letters (`24eV`) is not an exponent.
+ */
+const SCIENTIFIC = /(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*[eE](?:[+-]\d*|\d+(?!\d)|(?![A-Za-z0-9_]))/g;
+/** A fraction written with the fraction slash (`1⁄4`): unsupported, never two numbers. */
+const FRACTION_SLASH = /\d+(?:[.,]\d+)*\u2044\d+(?:[.,]\d+)*/g;
+/**
+ * The only supported use of a comma inside a number: thousands grouping (`1,234`, `1,234,567`, `1,234.5`). Every other
+ * digit-comma-digit form (`12,5`, `1,2345`, `1,23,456`, `1.234,5`, `0,123`) is UNSUPPORTED: a decimal comma is a locale convention
+ * the MVP does not interpret, and commas are never stripped from a malformed grouping.
+ */
+const GROUPED_NUMBER = /^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/;
+const validNumberSyntax = (token: string): boolean =>
+  !token.includes(',') || (!token.includes(':') && GROUPED_NUMBER.test(token));
 /**
  * Sign-like punctuation that is NOT a supported sign (en dash, em dash, figure dash, horizontal bar and every other dash
  * punctuation, plus plus-minus). Recognised by Unicode category, so the set is bounded by the standard and not by a list of
@@ -301,20 +348,33 @@ const PCI_ADDRESS = /\b(?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.\d\b/gi;
 const MAC_ADDRESS = /\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/gi;
 const DATE_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4}|\d{4}\/\d{2}\/\d{2})\b/g;
 
+/**
+ * NFKC-normalises the input and maps every normalised character back to the ORIGINAL grapheme it came from. `compat` marks the
+ * normalised characters that come from a digit-bearing compatibility grapheme whose reading is NOT one-to-one (`¼` becomes `1⁄4`,
+ * `²` becomes `2`, `①` becomes `1`): such a grapheme is one atomic numeral and is never split into several quantities. Full-width
+ * digits (`２４`) normalise one-to-one and stay ordinary digits.
+ */
 function normalizedSource(input: string) {
   const text = input.normalize('NFKC').replace(MINUS_SIGNS, '-');
-  if (text === input) return { text, span: (start: number, end: number) => [start, end] as const };
+  if (text === input)
+    return { text, compat: null, span: (start: number, end: number) => [start, end] as const };
   const starts: number[] = [];
   const ends: number[] = [];
+  const compat: boolean[] = [];
   // Normalize graphemes for offset mapping so expansions and composed characters retain their source coordinates.
   for (const { segment, index } of new Intl.Segmenter().segment(input)) {
-    for (let i = 0; i < segment.normalize('NFKC').length; i += 1) {
+    const normalized = segment.normalize('NFKC');
+    const digitCompat =
+      normalized !== segment && /\d/.test(normalized) && !/^[0-9\uFF10-\uFF19]+$/.test(segment);
+    for (let i = 0; i < normalized.length; i += 1) {
       starts.push(index);
       ends.push(index + segment.length);
+      compat.push(digitCompat);
     }
   }
   return {
     text,
+    compat,
     span: (start: number, end: number) => [starts[start] ?? start, ends[end - 1] ?? end] as const,
   };
 }
@@ -336,13 +396,16 @@ function eligibilityOf(
   rest: string,
   hardPrefix: string,
   hardRest: string,
+  nextSentence: string,
 ): SourceEligibility {
   let cue: 'MEASURE' | 'IDENTIFIER' | null = null;
   for (const m of prefix.matchAll(PREFIX_CUE))
     cue = MEASURE_CUE_ONLY.test(m[0]) ? 'MEASURE' : 'IDENTIFIER';
   if (cue === 'IDENTIFIER') return { state: 'INELIGIBLE', reason: 'IDENTIFIER_DECLARED_BEFORE' };
-  if (POSTFIX_DECLARATION.test(rest) || APPOSITION.test(hardRest))
+  if (POSTFIX_DECLARATION.test(rest) || APPOSITION.test(hardRest) || declaredInSentence(hardRest))
     return { state: 'INELIGIBLE', reason: 'IDENTIFIER_DECLARED_AFTER' };
+  if (ANAPHORIC_DECLARATION.test(nextSentence))
+    return { state: 'INELIGIBLE', reason: 'IDENTIFIER_DECLARED_NEXT_SENTENCE' };
   if (cue === null && PRE_APPOSITION.test(hardPrefix))
     return { state: 'INELIGIBLE', reason: 'IDENTIFIER_DECLARED_BEFORE' };
   return ELIGIBLE;
@@ -376,7 +439,7 @@ export interface ScanOptions {
 }
 
 export function scanMeasurements(input: string, options: ScanOptions = {}): MeasurementScan {
-  const { text, span: sourceSpan } = normalizedSource(input);
+  const { text, compat, span: sourceSpan } = normalizedSource(input);
   const nonAsciiDigits = [...text].some((ch) => ch.charCodeAt(0) > 127 && /\p{Nd}/u.test(ch));
   const candidates: NumericCandidate[] = [];
   const found: Measurement[] = [];
@@ -409,6 +472,38 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       reason: 'SCIENTIFIC_NOTATION',
     });
   masked = mask(masked, SCIENTIFIC);
+  // A digit-bearing compatibility grapheme (`¼`, `²`, `①`), a non-ASCII numeral (`٣`) or a fraction slash makes the numeral around
+  // it ONE unsupported lexeme in ORIGINAL coordinates. It is never split into several eligible quantities and never loses a
+  // neighbouring digit (`2²` is not 22).
+  const seeds: [number, number, string][] = [];
+  if (compat !== null)
+    compat.forEach((flag, i) => {
+      if (flag) seeds.push([i, i + 1, 'COMPATIBILITY_NUMERAL']);
+    });
+  for (const m of masked.matchAll(/\p{Nd}/gu))
+    if (m[0].charCodeAt(0) > 127 && !(compat?.[m.index] ?? false))
+      seeds.push([m.index, m.index + m[0].length, 'NON_ASCII_NUMERAL']);
+  for (const m of masked.matchAll(FRACTION_SLASH))
+    seeds.push([m.index, m.index + m[0].length, 'FRACTION_SYNTAX']);
+  seeds.sort((a, b) => a[0] - b[0]);
+  const numeralChar = /[\d.,\u2044]/;
+  const lexemes: [number, number, string][] = [];
+  for (const [seedStart, seedEnd, kind] of seeds) {
+    if (/^\s*$/.test(masked.slice(seedStart, seedEnd))) continue;
+    let a = seedStart;
+    let b = seedEnd;
+    while (a > 0 && numeralChar.test(masked[a - 1] as string)) a -= 1;
+    while (b < masked.length && numeralChar.test(masked[b] as string)) b += 1;
+    while (a < seedStart && /[.,]/.test(masked[a] as string)) a += 1;
+    while (b > seedEnd && /[.,]/.test(masked[b - 1] as string)) b -= 1;
+    const last = lexemes.at(-1);
+    if (last !== undefined && a < last[1]) last[1] = Math.max(last[1], b);
+    else lexemes.push([a, b, kind]);
+  }
+  for (const [a, b, kind] of lexemes) {
+    candidate('UNSUPPORTED', kind, a, b, 'NONE', { state: 'UNDETERMINED', reason: kind });
+    masked = masked.slice(0, a) + ' '.repeat(b - a) + masked.slice(b);
+  }
   const dates = [...masked.matchAll(DATE_TOKEN)].map(
     (m) => [m.index, m.index + m[0].length] as const,
   );
@@ -442,13 +537,25 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
   };
   // A declaration reaches at most this far, so a very long text with no boundary cannot make the scan quadratic.
   const REACH = 256;
-  const hardWindow = (from: number, to: number): readonly [number, number] => {
+  const hardWindow = (from: number, to: number): readonly [number, number, string] => {
     const base = Math.max(0, from - REACH);
     let start = base;
     for (const m of masked.slice(base, from).matchAll(HARD_BOUNDARY_ALL))
       start = base + m.index + m[0].length;
     const after = HARD_BOUNDARY.exec(masked.slice(to, to + REACH));
-    return [start, after === null ? Math.min(masked.length, to + REACH) : to + after.index];
+    // The sentence that follows is read only when this one ends with `.`, `!`, `?` or `;` (never across a row or a pipe cell).
+    let following = '';
+    if (after !== null && /[.!?;]/.test(after[0])) {
+      const from2 = to + after.index + after[0].length;
+      const text2 = masked.slice(from2, from2 + REACH);
+      const end2 = HARD_BOUNDARY.exec(text2);
+      following = end2 === null ? text2 : text2.slice(0, end2.index);
+    }
+    return [
+      start,
+      after === null ? Math.min(masked.length, to + REACH) : to + after.index,
+      following,
+    ];
   };
 
   // 3. Every number token gets exactly one plan (accounting invariant).
@@ -598,6 +705,22 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     else plans.push(measure(signIdx, true, syntax));
   }
 
+  // 3a. A comma inside a number is a thousands grouping or nothing: an invalid grouping is one unsupported token, never a smaller
+  // number and never a number with its commas stripped.
+  plans.forEach((plan, i) => {
+    if (plan.type === 'MEASURE' && !validNumberSyntax(masked.slice(plan.ns, plan.ne)))
+      plans[i] = {
+        type: 'OTHER',
+        start: plan.start,
+        ns: plan.ns,
+        ne: plan.ne,
+        disposition: 'UNSUPPORTED',
+        kind: 'INVALID_GROUPING',
+        syntax: plan.syntax,
+        neighbor: true,
+      };
+  });
+
   // 3b. Unique ownership. A word-level owner (an identifier or an unsupported word) owns every digit of its word: the plans of the
   // shorter numeric tokens inside it are discarded, and overlapping word owners of one word merge into a single owner (an
   // unsupported part makes the whole word unsupported). Digits are owned exactly once.
@@ -682,12 +805,13 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       masked.slice(Math.max(previousEnd, windowStart, plan.start - 48), plan.start),
       next !== undefined && !/^\s+(?:was|is|were|are)\b/i.test(after) ? '' : after,
     );
-    const [hardStart, hardEnd] = hardWindow(plan.start, unitEnd);
+    const [hardStart, hardEnd, following] = hardWindow(plan.start, unitEnd);
     const eligibility = eligibilityOf(
       masked.slice(windowStart, plan.start),
       masked.slice(unitEnd, windowEnd),
       masked.slice(hardStart, plan.start),
       masked.slice(unitEnd, hardEnd),
+      following,
     );
     const span = sourceSpan(plan.start, unitEnd);
     found.push({
@@ -731,12 +855,13 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
   for (const match of hexes) {
     const end = match.index + match[0].length;
     const [windowStart, windowEnd] = windowOf(match.index, end);
-    const [hardStart, hardEnd] = hardWindow(match.index, end);
+    const [hardStart, hardEnd, following] = hardWindow(match.index, end);
     const eligibility = eligibilityOf(
       masked.slice(windowStart, match.index),
       masked.slice(end, windowEnd),
       masked.slice(hardStart, match.index),
       masked.slice(end, hardEnd),
+      following,
     );
     found.push({
       value: match[0].toLowerCase(),
@@ -775,7 +900,11 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
 
 /** Equivalent spellings of one value: thousands separators and trailing zero decimals do not make a different number. */
 export function valueForms(value: string): string[] {
-  const noCommas = value.replace(/^\+/, '').replace(/,/g, '');
+  // Commas are stripped from a valid thousands grouping only; a malformed grouping keeps them and so matches nothing.
+  const unsigned = value.replace(/^\+/, '');
+  const noCommas = GROUPED_NUMBER.test(unsigned.replace(/^-/, ''))
+    ? unsigned.replace(/,/g, '')
+    : unsigned;
   const trimmed = /^[+-]?\d+\.\d+$/.test(noCommas) ? noCommas.replace(/\.?0+$/, '') : noCommas;
   return [...new Set([value, noCommas, trimmed])];
 }

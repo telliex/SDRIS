@@ -65,8 +65,27 @@ export function splitRows(text: string): SourceRow[] {
 }
 
 const SEL_ID = /^[0-9a-f]{1,8}$/i;
-/** A record id that is not valid hexadecimal but is shaped like one (`?A`, `ZZ`, `*`): never evidence of an ordinary table. */
-const SEL_ID_LIKE = /^[0-9A-Za-z?*_-]{1,8}$/;
+/**
+ * A record id that is not valid hexadecimal but is shaped like one (`?A`, `ZZ`, `*`) or is over-width (`7AAAAAAAA`): one cue among
+ * several, never evidence of an ordinary table by itself.
+ */
+const SEL_ID_LIKE = /^[0-9A-Za-z?*_-]{1,16}$/;
+/** A `#0x2C` sensor number: the one syntax of a SEL sensor field that an ordinary table does not carry. */
+const SEL_SENSOR_NUMBER = /#0x[0-9a-f]{1,4}\b/i;
+/**
+ * A date written structurally (two or three short components of digits or placeholders joined by one of `-`, `/`, `.`), so a damaged date
+ * (`2026-XX-13`, `XX/XX/2026`, `2026-1-13`, `2026-13`) still reads as the date field. At least two components must be numeric or
+ * placeholder runs, so a word-shaped label (`Fan-1-A`) does not.
+ */
+function dateLike(field: string): boolean {
+  if (SEL_DATE.test(field)) return true;
+  const m = /^([0-9A-Za-z?*_]{1,4})([-/.])([0-9A-Za-z?*_]{1,4})(?:\2([0-9A-Za-z?*_]{1,4}))?$/.exec(
+    field,
+  );
+  if (m === null) return false;
+  const component = (part: string) => /^[0-9?*_]+$/.test(part) || /^(.)\1+$/i.test(part);
+  return [m[1], m[3], m[4]].filter((part) => part !== undefined && component(part)).length >= 2;
+}
 const SEL_DATE =
   /^(?:\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}|Pre-Init|Pre-init Timestamp|\d{4}\/\d{2}\/\d{2})/i;
 const SEL_CLOCK = /^(?:\d{2}:\d{2}:\d{2}|Pre-Init)/i;
@@ -119,13 +138,46 @@ export function classifyRow(row: string, start: number): ClassifiedRow {
   const dateIndex = cells.findIndex((cell, index) => index > idIndex && cell.text.trim() !== '');
   const idText = normal(cells[idIndex]?.text ?? '');
   const afterDate = normal(cells[dateIndex + 1]?.text ?? '');
-  const selIdentity =
-    SEL_DATE.test(normal(cells[dateIndex]?.text ?? '')) &&
+  const dateText = normal(cells[dateIndex]?.text ?? '');
+  const earlierRule =
+    SEL_DATE.test(dateText) &&
     (SEL_ID.test(idText) ||
       (SEL_ID_LIKE.test(idText) &&
         cells.length >= 5 &&
         dateIndex + 1 < cells.length &&
         (afterDate === '' || SEL_CLOCK.test(afterDate) || clockLike(afterDate))));
+  // Multi-cue structural assessment (F15), independent of the single id-and-date conjunction. A damaged record id OR a damaged date
+  // no longer lets a recognisable SEL row fall back to PLAIN. The cues are independent structural properties of the row:
+  //   id-shaped first field, date-shaped second field, a clock-shaped or empty field after the date, five or more fields,
+  //   an Asserted/Deasserted field, a `#0x` sensor number.
+  // Strong cues are the ones an ordinary table rarely has: a hexadecimal id of 1-8 characters, an exact SEL date, the direction word
+  // and the `#0x` sensor number. The row is SEL_SUSPECT with 4 or more cues of which 1 is strong, or 3 cues of which 2 are strong.
+  // A date or a pipe alone is never enough. Misclassifying toward SUSPECT only withholds a reading; toward PLAIN it would ground one.
+  // The field directly after the id must be empty (a lost date) or date-shaped: a row whose second field is ordinary text is not a SEL
+  // row however many other cues it happens to carry (the F6 decision: no date, no SEL identity).
+  const dateField = idIndex >= 0 ? normal(cells[idIndex + 1]?.text ?? '') : '';
+  const afterField = idIndex >= 0 ? normal(cells[idIndex + 2]?.text ?? '') : '';
+  const after = cells.slice(Math.max(idIndex, 0) + 2);
+  const cues = {
+    id: idIndex >= 0 && SEL_ID_LIKE.test(idText),
+    date: idIndex >= 0 && idIndex + 1 < cells.length && (dateField === '' || dateLike(dateField)),
+    clock:
+      idIndex + 2 < cells.length &&
+      (afterField === '' || SEL_CLOCK.test(afterField) || clockLike(afterField)),
+    columns: cells.length >= 5,
+    direction: after.some((cell) => SEL_DIRECTION.test(normal(cell.text))),
+    sensor: after.some((cell) => SEL_SENSOR_NUMBER.test(normal(cell.text))),
+  };
+  const count = Object.values(cues).filter(Boolean).length;
+  const strong = [
+    idIndex >= 0 && SEL_ID.test(idText),
+    SEL_DATE.test(dateField),
+    cues.direction,
+    cues.sensor,
+  ].filter(Boolean).length;
+  const selIdentity =
+    earlierRule ||
+    (cues.id && cues.date && ((count >= 4 && strong >= 1) || (count >= 3 && strong >= 2)));
   if (!selIdentity) return { kind: 'PLAIN', regions: [{ text: row, start }] };
   const metadata: QuantityRegion = { text: row, start, role: 'METADATA' };
   const suspect: ClassifiedRow = { kind: 'SEL_SUSPECT', regions: [metadata] };
@@ -142,6 +194,8 @@ export function classifyRow(row: string, start: number): ClassifiedRow {
   )
     return suspect;
   if (/\uFF5C/.test(row) || row.length > SEL_MAX_LINE) return suspect;
+  // The date must be a real SEL date: a structurally date-like but damaged field (`2026-XX-13`) is not positively established.
+  if (!SEL_DATE.test(dateText)) return suspect;
   const [, , clock, sensor, event, direction] = cells;
   const clockText = normal(clock?.text ?? '');
   if (clockText === '' || !SEL_CLOCK.test(clockText)) return suspect;

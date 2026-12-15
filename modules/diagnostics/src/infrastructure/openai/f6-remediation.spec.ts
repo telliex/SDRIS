@@ -252,9 +252,14 @@ test('N5-B: numeric event data in a SEL row is preserved, including text that co
 
 test('N5-B: a non-SEL pipe-delimited line keeps its legitimate leading numeric reading', async () => {
   const counts = withExcerpt('L8: 45 | Memory read errors | corrected', { origin: 'DMESG' });
-  const r = await claim(counts, 'The memory count was 45.');
+  // AI-01R-F15 migration (Engineering Owner decision D3): this was `The memory count was 45.`, a COUNT claim that the UNKNOWN-role leading
+  // cell used to support. The cell is still retained as evidence (the claim is now role-less); a COUNT claim is rejected by role.
+  const r = await claim(counts, 'Memory item 45 was listed.');
   assert.ok(!r.codes.includes('FABRICATED_MEASUREMENT'), JSON.stringify(r));
   assert.notEqual(r.status, 'REJECTED');
+  const asCount = await claim(counts, 'The memory count was 45.');
+  assert.equal(asCount.status, 'REJECTED');
+  assert.ok(asCount.codes.includes('QUANTITY_ROLE_MISMATCH'), JSON.stringify(asCount));
   const temp = withExcerpt('L3: 12 | Memory temperature | 45 C', { origin: 'DMESG' });
   assert.equal((await claim(temp, 'The memory temperature was 45 C.')).status, 'VALID');
   // A leading cell that IS the reading is grounded as written; a number that appears nowhere is still fabricated.

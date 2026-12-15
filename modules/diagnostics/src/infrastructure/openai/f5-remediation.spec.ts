@@ -198,7 +198,9 @@ test('N5 (superseded by the F6 decision): a leading numeric cell of a non-SEL pi
     for (const id of [777, 5001]) {
       const kept = await claim(
         selSnapshot(`L${id}: ${id} | Memory error total | corrected`, origin),
-        `The memory count was ${id}.`,
+        // AI-01R-F15 migration (Engineering Owner decision D3, no unitless-count leniency): this was `The memory count was ${id}.`, a COUNT claim
+        // that the UNKNOWN-role leading cell used to support. The cell is still retained as evidence; the claim is now role-less.
+        `Memory item ${id} was listed.`,
       );
       assert.notEqual(kept, 'REJECTED', `${origin} ${id}`);
       assert.equal(

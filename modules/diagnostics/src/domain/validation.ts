@@ -57,6 +57,9 @@ interface Scope {
   readonly lines: Set<number>;
 }
 
+/** A factual count: a non-negative integer, written plainly or with a valid thousands grouping. */
+const COUNT_VALUE = /^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)$/;
+
 const normalizeId = (s: string): string =>
   s
     .normalize('NFKC')
@@ -513,6 +516,19 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
           );
         continue;
       }
+      // A factual count is a non-negative integer (a thousands grouping is allowed): a negative or fractional count has no evidence
+      // that could support it.
+      if (token.role === 'COUNT' && !COUNT_VALUE.test(token.value)) {
+        add(
+          'V04',
+          'ERROR',
+          'GROUNDING',
+          'QUANTITY_ROLE_MISMATCH',
+          field.path,
+          'The cited evidence does not support the claimed quantity role.',
+        );
+        continue;
+      }
       const forms = valueForms(token.value);
       const entries = forms.flatMap((f) => scope.values.get(f) ?? []);
       if (entries.length === 0) {
@@ -605,12 +621,16 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
                   ))
               ? 'READING'
               : 'UNKNOWN';
-        const compatible = candidates.some((entry) => entry.role === requestedRole);
-        // Keep legacy unitless count observations grounded in a matching source value when that
-        // source gave no competing role. A reading or threshold always needs affirmative evidence.
-        const unclassifiedCount =
-          requestedRole === 'COUNT' && candidates.every((entry) => entry.role === 'UNKNOWN');
-        if (requestedRole !== 'UNKNOWN' && !compatible && !unclassifiedCount)
+        // A COUNT claim needs an affirmative, unit-less COUNT entry (a typed occurrenceCount or an eligible text count of a cited item):
+        // an entry whose role is UNKNOWN (a record id, a sensor or slot number) never supports it. Conversely a COUNT entry supports
+        // only a COUNT claim, so a role-less number cannot borrow it. A reading or threshold always needs affirmative evidence.
+        const mismatch =
+          requestedRole === 'COUNT'
+            ? !candidates.some((entry) => entry.role === 'COUNT' && entry.unit === '')
+            : requestedRole === 'UNKNOWN'
+              ? candidates.length > 0 && candidates.every((entry) => entry.role === 'COUNT')
+              : !candidates.some((entry) => entry.role === requestedRole);
+        if (mismatch)
           add(
             'V04',
             'ERROR',

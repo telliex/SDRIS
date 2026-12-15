@@ -47,9 +47,17 @@
  * in an observation, needs evidence whatever its size (an ungrounded small number was `UNVERIFIED_NUMBER`, a warning); an identifier
  * declared after the quantity is recognised by a bounded structural frame, not a verb list; SEL rows with an empty clock are
  * quarantined, the Direction field never supplies a quantity, and a malformed record id no longer turns a SEL row into plain text.
+ * AI-01R-F15 moved validation to `/17` (observable behaviour changes, no published shape change, no new issue code): a numeral is one
+ * unsupported candidate in ORIGINAL coordinates when it is a digit-bearing compatibility grapheme (`¼`, `2²`, `①`), a non-ASCII numeral
+ * or a fraction slash form, when its scientific notation is complete or incomplete (`24e+`, `24E`), or when its comma is not a valid
+ * thousands grouping (`12,5`, `1,2345`); a COUNT claim is supported only by a COUNT entry (a typed `occurrenceCount` or an eligible
+ * text count such as `errors: 12`), never by an UNKNOWN-role number, and a COUNT entry supports only a COUNT claim; a count is a
+ * non-negative integer; a STRONG identifier noun anywhere in the same hard sentence, or an anaphoric declaration in the next
+ * sentence, declares the quantity an identifier; a SEL row is suspect when several independent structural cues agree, so a damaged id
+ * or date no longer turns it into plain text.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/16';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/17';
