@@ -34,6 +34,12 @@ export interface QuantityRegion {
 export interface ClassifiedRow {
   readonly kind: RowKind;
   readonly regions: readonly QuantityRegion[];
+  /**
+   * AI-01R-F17: a PLAIN row that still has the front of a SEL row (a hexadecimal id as the first field and a strict clock in the next
+   * two fields) but not enough structure to be SEL_SUSPECT. Its fields cannot be told apart from SEL metadata, so only a value ALONE
+   * in its own pipe cell may supply a reading, a threshold or a reference; a number embedded in a field supplies none of them.
+   */
+  readonly alignedOnly?: boolean;
 }
 
 export interface SourceRow {
@@ -65,6 +71,8 @@ export function splitRows(text: string): SourceRow[] {
 }
 
 const SEL_ID = /^[0-9a-f]{1,8}$/i;
+/** A record id written with hexadecimal digits only, of any width (an over-wide id is damaged, not ordinary text). */
+const HEX_ID_ANY_WIDTH = /^[0-9a-f]{1,32}$/i;
 /**
  * A record id that is not valid hexadecimal but is shaped like one (`?A`, `ZZ`, `*`) or is over-width (`7AAAAAAAA`): one cue among
  * several, never evidence of an ordinary table by itself.
@@ -89,6 +97,14 @@ function dateLike(field: string): boolean {
 const SEL_DATE =
   /^(?:\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}|Pre-Init|Pre-init Timestamp|\d{4}\/\d{2}\/\d{2})/i;
 const SEL_CLOCK = /^(?:\d{2}:\d{2}:\d{2}|Pre-Init)/i;
+/**
+ * A word in the Date slot that says the date is lost (F17). A damaged SEL row is no ordinary table because its Date column holds `unavailable`
+ * or `N/A` instead of a date; free text (`Fan-1-A`, `Memory error count 45`) is not a placeholder and stays an ordinary field.
+ */
+const DATE_PLACEHOLDER =
+  /^(?:unknown|unavailable|n\/a|na|none|null|nil|undefined|missing|invalid|tbd|pre-init|-{1,3}|\?+|\*+)$/i;
+/** The clock the Evidence parser reads (`HH:MM:SS`), with no placeholder or prefix form. */
+const STRICT_CLOCK = /^\d{2}:\d{2}:\d{2}$/;
 /**
  * A clock-shaped FIELD, structurally: up to three colon-separated components, each a short (0 to 4 character) run of digits, `?`,
  * `*`, `_`, `-` or letters (so `XX::00`, `XX:16:00`, `07:XXX`, `HH:MM`, `07:??:00` and `::00` are one shape). A sensor label does
@@ -160,7 +176,10 @@ export function classifyRow(row: string, start: number): ClassifiedRow {
   const after = cells.slice(Math.max(idIndex, 0) + 2);
   const cues = {
     id: idIndex >= 0 && SEL_ID_LIKE.test(idText),
-    date: idIndex >= 0 && idIndex + 1 < cells.length && (dateField === '' || dateLike(dateField)),
+    date:
+      idIndex >= 0 &&
+      idIndex + 1 < cells.length &&
+      (dateField === '' || dateLike(dateField) || DATE_PLACEHOLDER.test(dateField)),
     clock:
       idIndex + 2 < cells.length &&
       (afterField === '' || SEL_CLOCK.test(afterField) || clockLike(afterField)),
@@ -169,11 +188,19 @@ export function classifyRow(row: string, start: number): ClassifiedRow {
     sensor: after.some((cell) => SEL_SENSOR_NUMBER.test(normal(cell.text))),
   };
   const count = Object.values(cues).filter(Boolean).length;
+  // F17: a hexadecimal id of any width counts as the strong id cue (an over-wide id is a damaged SEL id, not an ordinary word), and so does a
+  // lost Date together with a lost clock (`id | unavailable | | ...`): two explicit loss markers, not free text.
+  const lostDateAndClock =
+    idIndex >= 0 &&
+    cells.length >= 5 &&
+    (dateField === '' || DATE_PLACEHOLDER.test(dateField)) &&
+    afterField === '';
   const strong = [
-    idIndex >= 0 && SEL_ID.test(idText),
+    idIndex >= 0 && HEX_ID_ANY_WIDTH.test(idText),
     SEL_DATE.test(dateField),
     cues.direction,
     cues.sensor,
+    lostDateAndClock,
   ].filter(Boolean).length;
   // Date-independent route (F16). The Date column is ONE cue, never a precondition: a row that lost its date, carries `Unknown`, or
   // has an over-wide record id still carries the other SEL cues. The second field may then be empty, date-shaped, `Unknown` or
@@ -185,14 +212,12 @@ export function classifyRow(row: string, start: number): ClassifiedRow {
   const dateSlot =
     dateField === '' ||
     dateLike(dateField) ||
-    /^unknown$/i.test(dateField) ||
+    DATE_PLACEHOLDER.test(dateField) ||
     (dateField !== '' && clockLike(dateField));
   // A placeholder in the date slot (`Unknown`, `Pre-Init`, or an empty field) of a row with four or more fields is the shape of a SEL row
   // that lost its date: it counts as one SEL-specific cue, never as a SEL identity by itself.
   const placeholderDate =
-    idIndex >= 0 &&
-    cells.length >= 4 &&
-    (dateField === '' || /^(?:unknown|pre-init)$/i.test(dateField));
+    idIndex >= 0 && cells.length >= 4 && (dateField === '' || DATE_PLACEHOLDER.test(dateField));
   // The sensor number and the direction are looked for in EVERY field after the id: a row that lost its date and clock has them earlier.
   const fieldsAfterId = cells.slice(idIndex + 1).map((cell) => normal(cell.text));
   const sensorAny = idIndex >= 0 && fieldsAfterId.some((field) => SEL_SENSOR_NUMBER.test(field));
@@ -206,7 +231,20 @@ export function classifyRow(row: string, start: number): ClassifiedRow {
     earlierRule ||
     dateless ||
     (cues.id && cues.date && ((count >= 4 && strong >= 1) || (count >= 3 && strong >= 2)));
-  if (!selIdentity) return { kind: 'PLAIN', regions: [{ text: row, start }] };
+  if (!selIdentity) {
+    // The front of a SEL row without the rest of its structure (a lost Date column, a lost sensor number, no direction): withhold nothing
+    // that is a value alone in its own cell, but let no embedded field impersonate a measurement.
+    const alignedOnly =
+      idIndex >= 0 &&
+      SEL_ID.test(idText) &&
+      cells.length - idIndex >= 4 &&
+      [dateField, afterField].some((field) => STRICT_CLOCK.test(field));
+    return {
+      kind: 'PLAIN',
+      regions: [{ text: row, start }],
+      ...(alignedOnly ? { alignedOnly } : {}),
+    };
+  }
   const metadata: QuantityRegion = { text: row, start, role: 'METADATA' };
   const suspect: ClassifiedRow = { kind: 'SEL_SUSPECT', regions: [metadata] };
   // Strict shape (what the Evidence parser reads): the id is the FIRST field and the date the second, at most six fields (an extra

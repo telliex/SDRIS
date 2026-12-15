@@ -3,7 +3,8 @@
  * only when the way it is written shows a COMPLETE measurement field. A label next to a number is not enough: `Voltage 24 V appears in
  * the inventory database` names the quantity `Voltage` and still says nothing about a measurement.
  *
- * Admitted shapes (everything else stays UNKNOWN and supports no READING claim):
+ * Admitted shapes (everything else stays UNKNOWN and supports no READING claim). In every shape the label's LAST word must name a registered
+ * quantity that the unit measures (`labelFitsUnit`): the shape alone never establishes a measurement:
  *  - R1-b `Label: Value Unit`   a bounded label (1 to 4 words), a colon, the value and its unit, and a complete tail;
  *  - R1-c `Label = Value Unit`  the same, with an equals sign;
  *  - R1-d `Label | Value Unit`  or `Value Unit | Label`: the value alone in its pipe cell, the label in the adjacent cell;
@@ -20,10 +21,69 @@
  * INELIGIBLE or UNDETERMINED one.
  */
 
+import { dimensionOfUnit, negatesText, type Dimension } from './measurements';
+
+/** The quantity words a tail may introduce as the NEXT labelled field of the same line (`temp 71 C volt 12.1 V time 812.3 s`). */
 const DIMENSION_NOUN =
   '(?:temp(?:erature)?|volts?|voltage|latency|time|duration|power|frequency|throughput|bandwidth|size|capacity)';
-const LABEL_NOUN = new RegExp(`\\b${DIMENSION_NOUN}\\s*[:=]?$`, 'i');
-const TERSE_NOUN = new RegExp(`^${DIMENSION_NOUN}$`, 'i');
+
+/**
+ * The closed registry of measurement labels (AI-01R-F17, WP1). A label establishes a measurement role ONLY when its last word names a
+ * quantity AND the unit written with the value measures that quantity. `Foo: 24 V`, `Rack 24 V` and `x = 24 V` name nothing that a
+ * voltage is the value of; `Temperature: 24 V` names a quantity the unit contradicts. An unknown label fails closed.
+ *
+ * The registry is internal (no public type). Ambiguous words (`speed`, `load`, `rail`, `power`, `capacity`) are listed with the
+ * narrowest dimensions they can legitimately carry, so they ground a reading only with a compatible unit.
+ */
+const LABEL_FAMILIES: readonly (readonly [RegExp, readonly Dimension[]])[] = [
+  [
+    /^(?:volts?|voltage|vcore|vcc[a-z]*|vdd[a-z]*|vddq|vbat|vin|vout|vsa|vpp|vtt|vbus|vref|rail)$/i,
+    ['VOLTAGE'],
+  ],
+  [
+    /^(?:temps?|temperature|thermal|dts|tj|tcase|tctl|tdie|inlet|exhaust|ambient)$/i,
+    ['TEMPERATURE'],
+  ],
+  [/^(?:power|pwr|watts?|wattage)$/i, ['POWER']],
+  [/^(?:current|amps?|amperage|iout)$/i, ['CURRENT']],
+  [/^(?:time|duration|latency|uptime|delay|timeout|elapsed)$/i, ['TIME']],
+  [/^(?:throughput|bandwidth|rate)$/i, ['RATE']],
+  [/^speed$/i, ['RATE', 'FREQUENCY']],
+  [/^(?:frequency|freq|clock)$/i, ['FREQUENCY']],
+  [/^(?:size|capacity)$/i, ['DATA']],
+  [/^(?:load|utili[sz]ation|usage)$/i, ['PERCENT']],
+];
+const LAST_WORD = /([A-Za-z][A-Za-z0-9_-]*)\s*[:=]?\s*$/;
+const familyOf = (word: string): readonly Dimension[] | null =>
+  LABEL_FAMILIES.find(([pattern]) => pattern.test(word))?.[1] ?? null;
+
+/**
+ * The dimensions the LAST word of a label names, or null when the label names no registered quantity. A hardware sensor name written as one
+ * token (`P0_DTS_Margin`, `CPU-Temp`) names the quantity of its registered parts, provided they all name the SAME dimensions: a part that
+ * is not registered is part of the name, and two different quantities in one name (`Temp_Volt`) name none.
+ */
+export function labelDimensions(label: string): readonly Dimension[] | null {
+  const word = LAST_WORD.exec(label.trim())?.[1];
+  if (word === undefined) return null;
+  const whole = familyOf(word);
+  if (whole !== null) return whole;
+  const named = word
+    .split(/[_-]/)
+    .map(familyOf)
+    .filter((dimensions): dimensions is readonly Dimension[] => dimensions !== null);
+  const first = named[0];
+  if (first === undefined || named.some((dimensions) => dimensions.join() !== first.join()))
+    return null;
+  return first;
+}
+
+/** Whether the label names a quantity that the unit measures. */
+export function labelFitsUnit(label: string, unit: string): boolean {
+  const dimensions = labelDimensions(label);
+  const measured = dimensionOfUnit(unit);
+  return dimensions !== null && measured !== null && dimensions.includes(measured);
+}
+
 /** A label that names a reference, a limit or a nameplate figure never names a reading. */
 const NON_READING_LABEL =
   /\b(?:reference|baseline|threshold|limit|nominal|target|setting|expected|rated|rating|spec|specified|specification|typical|allowed)\b/i;
@@ -108,7 +168,9 @@ export function admitsReading({ text, span, unit }: ReadingAdmissionInput): bool
   if (ownHead.trim() === '' && ownTail.trim() === '') {
     const labels = [headCells.at(-2) ?? '', tailCells[1] ?? ''];
     if (labels.some((label) => NON_READING_LABEL.test(label))) return false;
-    return labels.some((label) => label.trim().length <= 60 && LABEL_NOUN.test(label.trim()));
+    // F17: a neighbouring cell that negates (`not measured`, `n/a`, `unavailable`) says the value in this cell was not measured.
+    if (labels.some((label) => negatesText(label))) return false;
+    return labels.some((label) => label.trim().length <= 60 && labelFitsUnit(label, unit));
   }
 
   // R1-b, R1-c and R1-e: the value shares its cell with its label. The label is what stands after the last digit and the last
@@ -121,14 +183,26 @@ export function admitsReading({ text, span, unit }: ReadingAdmissionInput): bool
   if (tokens.length === 0 || tokens.length > 4) return false;
   if (NON_READING_LABEL.test(segment)) return false;
   if (tokens.some((token) => CLAUSE_WORD.test(token))) return false;
+  // F17: a label that carries a negator (`No voltage`, `Not measured voltage`) names an absent measurement, not a field.
+  if (negatesText(segment)) return false;
   const last = tokens.at(-1) as string;
   if (marker !== null) {
     // An explicit assignment: a bounded label that names the field, never ends in a digit or a slash (a fraction's numerator).
     if (!tokens.every((token) => LABEL_TOKEN.test(token))) return false;
     if (!/[A-Za-z]/.test(last) || /[\d/]$/.test(last)) return false;
-  } else if (!TERSE_NOUN.test(last)) {
-    // A terse clause is admitted only when its last word names the quantity.
-    return false;
   }
+  // F17: an assignment or a terse clause is a measurement only when its last word names a REGISTERED quantity that the unit measures.
+  // The shape of an assignment alone (`Foo: 24 V`) establishes nothing, and a label whose quantity the unit contradicts
+  // (`Temperature: 24 V`) is withheld.
+  if (!labelFitsUnit(last, unit)) return false;
   return tailIsComplete(ownTail);
+}
+
+/** Whether the quantity is the only thing in its pipe cell (a value-only cell, whose label stands in a neighbouring cell). */
+export function aloneInCell(text: string, span: readonly [start: number, end: number]): boolean {
+  const own = (side: string, edge: 0 | -1): string => side.split('|').at(edge) ?? '';
+  return (
+    own(text.slice(0, span[0]).normalize('NFKC'), -1).trim() === '' &&
+    own(text.slice(span[1]).normalize('NFKC'), 0).trim() === ''
+  );
 }

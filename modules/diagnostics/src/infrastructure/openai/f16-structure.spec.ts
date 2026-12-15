@@ -87,7 +87,11 @@ test('F16 WP3: a fraction is one unsupported lexeme and no part of it is a quant
   }
   // Paired control: the supported neighbour is an ordinary quantity.
   assert.deepEqual(quantities('Measured voltage 4 V'), ['4V']);
-  assert.deepEqual(quantities('Measured voltage 3/4 of 8 GB'), ['8GB']);
+  // F17 migration (authorised by the Owner): the operand a fraction depends on (`of 8 GB`) belongs to the unsupported expression.
+  // Before F17: `['8GB']` (the operand was an ordinary quantity). After F17: nothing is a quantity and the whole expression is one lexeme.
+  assert.deepEqual(quantities('Measured voltage 3/4 of 8 GB'), []);
+  const dependent = scanMeasurements('Measured voltage 3/4 of 8 GB');
+  assert.equal(dependent.unsupported.length, 1);
 });
 
 test('F16 WP3: a fraction in the source grounds neither its numerator nor its denominator', async () => {

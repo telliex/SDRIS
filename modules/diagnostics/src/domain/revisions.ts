@@ -64,9 +64,17 @@
  * fraction (`1/4`, `12/24`) is one unsupported lexeme and a slash date is a non-measurement; a digit-bearing grapheme that NFKC leaves
  * unchanged (a keycap, a digit plus a combining mark) is one unsupported lexeme covering its whole grapheme; and a SEL-shaped row is
  * suspect without depending on its date column (a missing date, `Unknown`, a long record id).
+ *
+ * /19 (AI-01R-F17) adds end-to-end numeric and Reading provenance: an assignment or a terse clause is a measurement only when its label is a
+ * REGISTERED quantity that the unit measures (`Foo: 24 V`, `x = 24 V` and `Temperature: 24 V` are not); a negated cue, a negated label or a
+ * negating neighbour cell grounds nothing; a fraction written with spaces or with U+2215, a ratio in words (`3 out of 4`), the operand a
+ * fraction depends on (`3/4 of 8 GB`) and a slash date written with a unit are one unsupported lexeme; the sanitizer marks an invisible
+ * character or a cut that touches a numeral with U+FFFD and the lexer treats that numeral, and every operand connected to it, as one
+ * unsupported lexeme; RPM and IOPS are rates; and a SEL row with a placeholder date, an over-wide hexadecimal id or a lost date and clock is
+ * suspect, while a row that only has the front of a SEL row supplies a reading only from a value alone in its own cell.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/18';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/19';

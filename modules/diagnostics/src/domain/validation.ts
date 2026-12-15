@@ -16,7 +16,7 @@ import {
   type ValidationIssue,
 } from './output';
 import { assessProse } from './prose-safety';
-import { admitsReading } from './reading-admission';
+import { admitsReading, aloneInCell } from './reading-admission';
 import { classifyRow, splitRows } from './source-structure';
 import { jsonStringLeaves, screenModelPayload, screenSensitiveContent } from './screening';
 
@@ -192,13 +192,22 @@ function sourceQuantities(item: ManifestItem): EntryWithValue[] {
         const admitted =
           quantity.role === 'UNKNOWN' &&
           admitsReading({ text: region.text, span: quantity.span, unit });
+        const role = admitted ? 'READING' : quantity.role;
+        // F17: in a row that only has the front of a SEL row, a value embedded in a field cannot be told apart from SEL metadata: only a
+        // value alone in its own cell may supply a reading, a threshold or a reference.
+        if (
+          classified.alignedOnly === true &&
+          (role === 'READING' || role === 'THRESHOLD' || role === 'REFERENCE') &&
+          !aloneInCell(region.text, quantity.span)
+        )
+          continue;
         entries.push({
           value: quantity.value,
           source: item,
           span: [region.start + quantity.span[0], region.start + quantity.span[1]],
           unit,
           dimension,
-          role: admitted ? 'READING' : quantity.role,
+          role,
         });
       }
     }

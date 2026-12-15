@@ -77,8 +77,24 @@ export function dimensionOfUnit(unit: string): Dimension | null {
   if (/^(s|ms|µs|ns|min|h|d)$/.test(unit)) return 'TIME';
   if (/^[kMG]?Hz$/.test(unit)) return 'FREQUENCY';
   if (unit === '%') return 'PERCENT';
+  // A revolution or an operation per minute or second is a rate (F17).
+  if (unit === 'RPM' || unit === 'IOPS') return 'RATE';
   return 'OTHER';
 }
+
+/**
+ * The dimensions a quantity word may legitimately be written with. `speed` is a rate or a frequency; every other word names one
+ * dimension. A cue-bound reading whose unit measures something else (`Measured voltage 24 C`) is a contradiction, not a reading.
+ */
+const HINT_ALLOWS: Partial<Record<Dimension, readonly Dimension[]>> = {
+  RATE: ['RATE', 'FREQUENCY'],
+};
+const unitContradictsHint = (hint: Dimension | null, unit: string): boolean => {
+  const dimension = dimensionOfUnit(unit);
+  if (hint === null || dimension === null || dimension === 'OTHER' || dimension === 'AMBIGUOUS')
+    return false;
+  return !(HINT_ALLOWS[hint] ?? [hint]).includes(dimension);
+};
 
 const ROLE_BEFORE: readonly [RegExp, QuantityRole][] = [
   [
@@ -115,15 +131,37 @@ const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z]+/g) 
 const CLAUSE_SEPARATOR =
   /[|;]|\r\n|[\r\n\u2028\u2029]|[.,!?](?=\s|$)|[<>]=?|==|=(?=\s*(?:reading|threshold|reference)\b)|\b(?:and|but|whereas|while)\b/gi;
 
+/**
+ * Polarity (AI-01R-F17). A measurement cue assigns READING only when the measurement AFFIRMS the value. Negators and value-negation
+ * words are matched inside the same clause (clause separators already bound `before` and `after`); a contraction is ONE negator word
+ * (`couldn't` reads as `never`, so the cue window is not widened; `n/a` reads as `unavailable`). This is a bounded lexical rule, not a negation engine: when a negator stands in
+ * the cue's reach the candidate is withheld.
+ */
+const NEGATOR =
+  /^(?:not|no|never|without|cannot|unable|fail|fails|failed|neither|nor|none|nothing|nobody)$/;
+const VALUE_NEGATION =
+  /^(?:unavailable|unknown|missing|invalid|unreadable|undetermined|unmeasured|unmeasurable|unobserved)$/;
+const polarityWords = (text: string): string[] =>
+  wordsOf(text.replace(/\b\w+n['\u2019]t\b/gi, ' never ').replace(/\bn\/a\b/gi, ' unavailable'));
+
+/** Whether a piece of text (a pipe cell next to a value, a tail) carries a negator or a value-negation word. */
+export const negatesText = (text: string): boolean =>
+  polarityWords(text).some((word) => NEGATOR.test(word) || VALUE_NEGATION.test(word));
+
 function roleAndHint(
   before: string,
   after: string,
+  afterAll: string = after,
 ): {
   role: QuantityRole;
   hint: Dimension | null;
+  /** The hint taken from the words BEFORE the number only (the quantity the number is labelled with). */
+  hintBefore: Dimension | null;
+  /** A measurement cue assigned READING but a negator governs it: the value was not measured, observed or recorded. */
+  negated: boolean;
 } {
-  const prev = wordsOf(before).slice(-3).reverse();
-  const next = wordsOf(after).slice(0, 4);
+  const prev = polarityWords(before).slice(-3).reverse();
+  const next = polarityWords(after).slice(0, 4);
   const beforeRole = prev
     .map((word) => ROLE_BEFORE.find(([re]) => re.test(word))?.[1])
     .find(Boolean);
@@ -136,11 +174,34 @@ function roleAndHint(
         (COUNT_ASSIGNMENT.test(before) || next.slice(0, 2).some((word) => COUNT_AFTER.test(word))
           ? 'COUNT'
           : 'UNKNOWN'));
+  const hintBefore =
+    prev.map((word) => HINTS.find(([re]) => re.test(word))?.[1]).find(Boolean) ?? null;
   const hint =
     [...prev, ...next.slice(0, 2)]
       .map((word) => HINTS.find(([re]) => re.test(word))?.[1])
       .find(Boolean) ?? null;
-  return { role, hint };
+  // Polarity. A cue BEFORE the number is negated by a negator among the words before it (`No measured voltage 24 V`, `Measured not
+  // 24 V`) or by a negator or value-negation word right after the value (`24 V: not available`, `24 V (not measured)`). A cue AFTER
+  // the number is negated by a negator before the cue (`24 V was not measured`, `could not be measured`, `without a measured value`)
+  // or directly before the number (`No 24 V measured`).
+  let negated = false;
+  if (role === 'READING') {
+    if (beforeRole === 'READING')
+      negated =
+        polarityWords(before)
+          .slice(-5)
+          .some((word) => NEGATOR.test(word)) ||
+        polarityWords(afterAll)
+          .slice(0, 3)
+          .some((word) => NEGATOR.test(word) || VALUE_NEGATION.test(word));
+    else {
+      const cue = next.findIndex((word) => ROLE_AFTER.some(([re]) => re.test(word)));
+      negated =
+        next.slice(0, Math.max(cue, 0)).some((word) => NEGATOR.test(word)) ||
+        prev.slice(0, 2).some((word) => NEGATOR.test(word));
+    }
+  }
+  return { role, hint, hintBefore, negated };
 }
 
 const END = '(?![A-Za-z0-9])';
@@ -356,16 +417,23 @@ const NUM = /\d+(?:[.,:]\d+)*/g;
  * whole so no shorter number is ever read from it. An exponent marker directly followed by letters (`24eV`) is not an exponent.
  */
 const SCIENTIFIC = /(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*[eE](?:[+-]\d*|\d+(?!\d)|(?![A-Za-z0-9_]))/g;
-/** A fraction written with the fraction slash (`1⁄4`): unsupported, never two numbers. */
-const FRACTION_SLASH = /\d+(?:[.,]\d+)*\u2044\d+(?:[.,]\d+)*/g;
+/** A fraction written with the fraction slash (U+2044 or U+2215 between two numbers): unsupported, never two numbers. */
+const FRACTION_SLASH = /\d+(?:[.,]\d+)*\s?[\u2044\u2215]\s?\d+(?:[.,]\d+)*/g;
 /**
- * A fraction or ratio written with an ASCII slash between two numbers (`1/4`, `12/24`, `3/4`, a longer chain `10/100/1000`): ONE
- * unsupported lexeme, never two numbers (`1/4 V` must not leave a grounding-eligible `4 V`). The slash must have digits on both sides,
- * and the lexeme must not continue a word, a path or a version (`Fan1/2`, `/dev/nvme0n1`, `v1.2/3`): a unit (`MB/s`, `GT/s`), a
- * hardware name (`DIMM_A1/DIMM_B1`) and a path have a letter on one side and are untouched. A date is recognised first
- * ({@link SLASH_DATE}).
+ * A fraction or ratio written with an ASCII slash between two numbers (`1/4`, `12/24`, `3/4`, a longer chain `10/100/1000`), with or
+ * without ONE space on each side of the slash (`1 / 4`): ONE unsupported lexeme, never two numbers (`1/4 V` must not leave a
+ * grounding-eligible `4 V`). The slash must have digits on both sides, and the lexeme must not continue a word, a path or a version
+ * (`Fan1/2`, `/dev/nvme0n1`, `v1.2/3`): a unit (`MB/s`, `GT/s`), a hardware name (`DIMM_A1/DIMM_B1`) and a path have a letter on one
+ * side and are untouched. A date is recognised first ({@link SLASH_DATE}).
  */
-const FRACTION_ASCII = /(?<![\w./])\d+(?:[.,]\d+)*(?:\/\d+(?:[.,]\d+)*)+(?![\d/])/g;
+const FRACTION_ASCII = /(?<![\w./])\d+(?:[.,]\d+)*(?:\s?\/\s?\d+(?:[.,]\d+)*)+(?![\d/])/g;
+/** A ratio written in words (`3 out of 4`): ONE unsupported lexeme, like a slash fraction. */
+const RATIO_WORDS = /(?<![\w./])\d+(?:[.,]\d+)*\s+out\s+of\s+\d+(?:[.,]\d+)*(?![\d/])/gi;
+/**
+ * The operand a fraction depends on (`3/4 of 8 GB`, `3 out of 4 of 8 GB`): the number after `of` belongs to the unsupported
+ * expression, so `8 GB` can never ground a claim on its own.
+ */
+const DEPENDENT_OPERAND = /^\s+(?:out\s+)?of\s+(?=\d)/i;
 /** A slash-separated date (`12/13/2026`, `2026/12/13`): a date, not three numbers. Recognised before fractions. */
 const SLASH_DATE = /(?<![\w./])(?:\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}\/\d{1,2}\/\d{1,2})(?![\w/])/g;
 /**
@@ -391,7 +459,7 @@ const DATE_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4}|\d{4}\/\d{2}\/\d{
 /**
  * NFKC-normalises the input and maps every normalised character back to the ORIGINAL grapheme it came from. `compat` marks the
  * normalised characters that come from a digit-bearing grapheme whose reading is NOT a plain one-to-one digit: a compatibility
- * numeral (`¼` becomes `1⁄4`, `²` becomes `2`, `①` becomes `1`) AND a decorated digit that NFKC leaves unchanged (a keycap `2️⃣`, a digit
+ * numeral (`¼` becomes a digit, the fraction slash and a digit, `²` becomes `2`, `①` becomes `1`) AND a decorated digit that NFKC leaves unchanged (a keycap `2️⃣`, a digit
  * plus a combining mark `2́`, a digit plus a variation selector). Such a grapheme is one atomic numeral and is never split into
  * several quantities, and its original span always covers the whole grapheme. Full-width digits (`２４`) normalise one-to-one and
  * stay ordinary digits.
@@ -523,8 +591,16 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     [MAC_ADDRESS, 'MAC_ADDRESS'],
     [SLASH_DATE, 'DATE'],
   ] as const) {
-    for (const m of masked.matchAll(pattern))
-      candidate('NON_MEASUREMENT', kind, m.index, m.index + m[0].length, 'NONE', ELIGIBLE);
+    for (const m of masked.matchAll(pattern)) {
+      const end = m.index + m[0].length;
+      // A slash date with a unit written after it (`12/13/2026 V`) is a number used as a measurement, not date metadata (F17).
+      if (kind === 'DATE' && unitAfter(masked.slice(end)).length > 0)
+        candidate('UNSUPPORTED', 'DATE_WITH_UNIT', m.index, end, 'NONE', {
+          state: 'UNDETERMINED',
+          reason: 'DATE_WITH_UNIT',
+        });
+      else candidate('NON_MEASUREMENT', kind, m.index, end, 'NONE', ELIGIBLE);
+    }
     masked = mask(masked, pattern);
   }
   // Scientific notation is consumed whole (unsupported) so that neither `24` nor an `e3` remainder is ever read on its own.
@@ -546,15 +622,49 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     seeds.push([m.index, m.index + m[0].length, 'FRACTION_SYNTAX']);
   for (const m of masked.matchAll(FRACTION_ASCII))
     seeds.push([m.index, m.index + m[0].length, 'FRACTION_SYNTAX']);
+  for (const m of masked.matchAll(RATIO_WORDS))
+    seeds.push([m.index, m.index + m[0].length, 'RATIO_SYNTAX']);
+  // A numeral that touches the integrity marker is not a number the original text contained (F17).
+  for (const m of masked.matchAll(/(?<=\p{Nd})\uFFFD|\uFFFD(?=\p{Nd})/gu))
+    seeds.push([m.index, m.index + 1, 'TAINTED_NUMERAL']);
   seeds.sort((a, b) => a[0] - b[0]);
-  const numeralChar = /[\d.,\u2044]/;
+  const numeralChar = /[\d.,\u2044\u2215\uFFFD]/;
+  const slashStep = /^\s?[/\u2044\u2215]\s?/;
   const lexemes: [number, number, string][] = [];
   for (const [seedStart, seedEnd, kind] of seeds) {
     if (/^\s*$/.test(masked.slice(seedStart, seedEnd))) continue;
     let a = seedStart;
     let b = seedEnd;
-    while (a > 0 && numeralChar.test(masked[a - 1] as string)) a -= 1;
-    while (b < masked.length && numeralChar.test(masked[b] as string)) b += 1;
+    // Grow over every connected numeral part: digits, separators, the marker, and a slash (one space either side) that joins two
+    // numeral parts, and the operand a fraction depends on (`3/4 of 8`). The lexeme is ONE candidate whatever joins its parts.
+    for (let grown = true; grown;) {
+      grown = false;
+      while (a > 0 && numeralChar.test(masked[a - 1] as string)) {
+        a -= 1;
+        grown = true;
+      }
+      while (b < masked.length && numeralChar.test(masked[b] as string)) {
+        b += 1;
+        grown = true;
+      }
+      const right = slashStep.exec(masked.slice(b, b + 4));
+      if (right !== null && /[\d\uFFFD]/.test(masked[b + right[0].length] ?? '')) {
+        b += right[0].length;
+        grown = true;
+      }
+      const left = /\s?[/\u2044\u2215]\s?$/.exec(masked.slice(Math.max(0, a - 3), a));
+      if (left !== null && /[\d\uFFFD]/.test(masked[a - left[0].length - 1] ?? '')) {
+        a -= left[0].length;
+        grown = true;
+      }
+      if (!grown && /FRACTION|RATIO|COMPATIBILITY/.test(kind)) {
+        const operand = DEPENDENT_OPERAND.exec(masked.slice(b, b + 12));
+        if (operand !== null && /\d/.test(masked[b + operand[0].length] ?? '')) {
+          b += operand[0].length;
+          grown = true;
+        }
+      }
+    }
     while (a < seedStart && /[.,]/.test(masked[a] as string)) a += 1;
     while (b > seedEnd && /[.,]/.test(masked[b - 1] as string)) b -= 1;
     const last = lexemes.at(-1);
@@ -874,18 +984,29 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     const nextStart = next === undefined ? windowEnd : measureStart(next);
     // Before and after the same number must not compete for another number's prefix.
     const after = masked.slice(unitEnd, Math.min(nextStart, unitEnd + 40, windowEnd));
-    const context = roleAndHint(
+    const { negated, hintBefore, ...context } = roleAndHint(
       masked.slice(Math.max(previousEnd, windowStart, plan.start - 48), plan.start),
       next !== undefined && !/^\s+(?:was|is|were|are)\b/i.test(after) ? '' : after,
+      after,
     );
     const [hardStart, hardEnd, following] = hardWindow(plan.start, unitEnd);
-    const eligibility = eligibilityOf(
+    const identity = eligibilityOf(
       masked.slice(windowStart, plan.start),
       masked.slice(unitEnd, windowEnd),
       masked.slice(hardStart, plan.start),
       masked.slice(unitEnd, hardEnd),
       following,
     );
+    // F17: an identifier verdict stays as it is; otherwise a negated cue or a cue-bound reading whose unit contradicts the quantity it
+    // names (`Measured voltage 24 C`) is withheld, and the verdict is sticky (nothing downstream may promote it).
+    const eligibility: SourceEligibility =
+      identity.state !== 'ELIGIBLE'
+        ? identity
+        : negated
+          ? { state: 'UNDETERMINED', reason: 'NEGATED_READING' }
+          : context.role === 'READING' && unitContradictsHint(hintBefore, unit)
+            ? { state: 'UNDETERMINED', reason: 'LABEL_UNIT_CONFLICT' }
+            : identity;
     const span = sourceSpan(plan.start, unitEnd);
     found.push({
       value,

@@ -261,9 +261,11 @@ test('F16 R1: a statement or a command with an equals sign or a colon is not a m
     const r = await claim(source, V24);
     assert.equal(r.status, 'REJECTED', source);
   }
-  // Paired controls: the same value as a complete measurement field.
-  await valid('L5: x = 24 V', V24);
+  // Paired control: the same value as a complete measurement field.
   await valid('L5: voltage = 24 V', V24);
+  // F17 migration (authorised by the Owner): an unregistered label such as `x` is no longer a measurement field, whatever the delimiter.
+  // Before F17: `L5: x = 24 V` was VALID (assignment shape alone). After F17: REJECTED with QUANTITY_ROLE_MISMATCH.
+  await rejected('L5: x = 24 V', V24, 'QUANTITY_ROLE_MISMATCH');
 });
 
 // ---- F-5 (historical positive control, abbreviated key/value logs) ----------------------------------------------------
