@@ -55,9 +55,18 @@
  * non-negative integer; a STRONG identifier noun anywhere in the same hard sentence, or an anaphoric declaration in the next
  * sentence, declares the quantity an identifier; a SEL row is suspect when several independent structural cues agree, so a damaged id
  * or date no longer turns it into plain text.
+ * AI-01R-F16 moved validation to `/18` (observable behaviour changes, no published shape change, no new issue code or status): an
+ * UNKNOWN-role source number becomes a READING only through a positive admission (an explicit measurement cue, a complete `Label:
+ * Value` or `Label = Value` field, an aligned pipe cell, or a complete terse clause), never from a label alone, so `Voltage 24 V
+ * appears in the inventory database` is not a reading; an identifier declaration that refers to, and carries no value of, the
+ * quantity before it (the same sentence's successor or the next row of the same item) withholds that candidate, replacing the F15
+ * pronoun whitelist, and the same value and unit presented as both a reading and an identifier in one item is withheld; an ASCII
+ * fraction (`1/4`, `12/24`) is one unsupported lexeme and a slash date is a non-measurement; a digit-bearing grapheme that NFKC leaves
+ * unchanged (a keycap, a digit plus a combining mark) is one unsupported lexeme covering its whole grapheme; and a SEL-shaped row is
+ * suspect without depending on its date column (a missing date, `Unknown`, a long record id).
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/17';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/18';

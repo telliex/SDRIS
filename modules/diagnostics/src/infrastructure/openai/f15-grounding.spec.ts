@@ -405,13 +405,22 @@ test('F15 C7: an anaphoric declaration in the immediately following sentence wit
     await valid(`L5: Measured voltage 24 V on the rail. ${next}`, 'Measured voltage 24 V.');
 });
 
-test('F15 C7 residual (UNRESOLVED ACCEPTANCE RISK, documented): declarations the bounded rule does not recognise are still accepted', async () => {
-  // These pin today's behaviour so that a change is visible. They are NOT claims of safety: each is a factual false acceptance of an
-  // identifier as a measured voltage. See docs/reviews/AI-01R-F15-remediation-report.md section 9.
+test('F15 C7 residual (closed by F16): declarations the F15 whitelist did not recognise are now withheld', async () => {
+  // F16 MIGRATION. Previous expectation (F15): `valid`, pinned as an UNRESOLVED ACCEPTANCE RISK (a factual false acceptance of an
+  // identifier as a measured voltage). New expectation: REJECTED with FABRICATED_MEASUREMENT, because the open-declaration veto (F16
+  // WP2 Layer 1) withholds the candidate. Authorised by the Engineering Owner in the F16 authorization (section 6, Historical
+  // Migration). Paired controls: the F16 specs (`f16-grounding.spec.ts`) keep a genuine reading usable in each shape.
   for (const source of [
     'Voltage 24 V appears in the inventory database. The inventory database lists it as the model number.',
     'Voltage 24 V appears in the inventory database.\nL6: It is the model number.',
     'Voltage 24 V appears in the inventory database. The value serves as the model number.',
   ])
-    await valid(`L5: ${source}`, 'Measured voltage 24 V.');
+    await rejected(`L5: ${source}`, 'Measured voltage 24 V.', 'FABRICATED_MEASUREMENT');
+  // Paired control: the same statement without the declaration is still not a reading (the predicate is not a complete field).
+  await rejected(
+    'L5: Voltage 24 V appears in the inventory database.',
+    'Measured voltage 24 V.',
+    'QUANTITY_ROLE_MISMATCH',
+  );
+  await valid('L5: Voltage 24 V', 'Measured voltage 24 V.');
 });

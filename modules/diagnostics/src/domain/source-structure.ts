@@ -69,7 +69,7 @@ const SEL_ID = /^[0-9a-f]{1,8}$/i;
  * A record id that is not valid hexadecimal but is shaped like one (`?A`, `ZZ`, `*`) or is over-width (`7AAAAAAAA`): one cue among
  * several, never evidence of an ordinary table by itself.
  */
-const SEL_ID_LIKE = /^[0-9A-Za-z?*_-]{1,16}$/;
+const SEL_ID_LIKE = /^[0-9A-Za-z?*_-]{1,32}$/;
 /** A `#0x2C` sensor number: the one syntax of a SEL sensor field that an ordinary table does not carry. */
 const SEL_SENSOR_NUMBER = /#0x[0-9a-f]{1,4}\b/i;
 /**
@@ -175,8 +175,36 @@ export function classifyRow(row: string, start: number): ClassifiedRow {
     cues.direction,
     cues.sensor,
   ].filter(Boolean).length;
+  // Date-independent route (F16). The Date column is ONE cue, never a precondition: a row that lost its date, carries `Unknown`, or
+  // has an over-wide record id still carries the other SEL cues. The second field may then be empty, date-shaped, `Unknown` or
+  // already the clock (the date column is missing). Two SEL-SPECIFIC cues are required (a clock-shaped field within the next three
+  // fields, an Asserted/Deasserted field, a `#0x` sensor number) together with an id-shaped first field, so an ordinary table
+  // (`1 | 07:16:00 | Voltage | 12 V`) is not a SEL row. Only SEL_SUSPECT can come out of this route: it never grounds a quantity.
+  const nearby = cells.slice(idIndex + 1, idIndex + 4).map((cell) => normal(cell.text));
+  const clockNearby = idIndex >= 0 && nearby.some((field) => field !== '' && clockLike(field));
+  const dateSlot =
+    dateField === '' ||
+    dateLike(dateField) ||
+    /^unknown$/i.test(dateField) ||
+    (dateField !== '' && clockLike(dateField));
+  // A placeholder in the date slot (`Unknown`, `Pre-Init`, or an empty field) of a row with four or more fields is the shape of a SEL row
+  // that lost its date: it counts as one SEL-specific cue, never as a SEL identity by itself.
+  const placeholderDate =
+    idIndex >= 0 &&
+    cells.length >= 4 &&
+    (dateField === '' || /^(?:unknown|pre-init)$/i.test(dateField));
+  // The sensor number and the direction are looked for in EVERY field after the id: a row that lost its date and clock has them earlier.
+  const fieldsAfterId = cells.slice(idIndex + 1).map((cell) => normal(cell.text));
+  const sensorAny = idIndex >= 0 && fieldsAfterId.some((field) => SEL_SENSOR_NUMBER.test(field));
+  const directionAny = idIndex >= 0 && fieldsAfterId.some((field) => SEL_DIRECTION.test(field));
+  const specific = [clockNearby, directionAny, sensorAny, placeholderDate].filter(Boolean).length;
+  // An id-shaped first field together with BOTH SEL-only syntaxes (a `#0x` sensor number and an Asserted/Deasserted field) identifies a
+  // SEL row even when the second field is neither a date nor a clock (a row that lost both).
+  const selOnly = idIndex >= 0 && sensorAny && directionAny;
+  const dateless = cues.id && cells.length >= 4 && specific >= 2 && (dateSlot || selOnly);
   const selIdentity =
     earlierRule ||
+    dateless ||
     (cues.id && cues.date && ((count >= 4 && strong >= 1) || (count >= 3 && strong >= 2)));
   if (!selIdentity) return { kind: 'PLAIN', regions: [{ text: row, start }] };
   const metadata: QuantityRegion = { text: row, start, role: 'METADATA' };

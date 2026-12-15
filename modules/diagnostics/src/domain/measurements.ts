@@ -281,18 +281,48 @@ function declaredInSentence(rest: string): boolean {
   return false;
 }
 /**
- * The cross-sentence declaration the bounded rule recognises (the C7 case): the sentence that immediately follows the quantity's
- * sentence opens with an anaphoric subject (`it`, `this`, `that`, `the value`) and a copula, optionally a participle and `as`, and a
- * STRONG noun that is not followed by a value (`It is the model number.`). Every quantity of the preceding sentence is withheld.
- * Other phrasings (`The database lists it as the model number.`) and declarations in a later sentence or another row are NOT
- * recognised: that is an open acceptance risk documented in the F15 report, not a safe limitation.
+ * The open declaration (F16 Layer 1, the C7 case). A sentence or row that DECLARES an identifier (it holds a STRONG identifier noun)
+ * but carries no identifier value of its own declares something that was said just before it: `It is the model number.`, `The
+ * inventory database lists it as the model number.`, `The value serves as the model number.`, `The model number is the same value.`
+ * No pronoun is resolved and no verb is enumerated: the frame is the noun, the ABSENCE of a value and the PRESENCE of a reference. A declaration is CLOSED, and
+ * so says nothing about an earlier quantity, when it carries its own identifier value:
+ *  - a digit anywhere before the noun (`PSU-X7 is the model number`) or in the token that follows it (`model number 7701`);
+ *  - an assignment of a token (`model number: ABC-12`);
+ *  - a copula followed by an identifier-shaped token (`the model number is PSU-X7`: a digit, an all-capital or hyphenated token).
+ * `The model number is not recorded` and `The model number is the same value` are open. Every quantity of the immediately
+ * preceding sentence or row (the candidate the declaration can refer to) is withheld, within the same source item only. A genuine
+ * reading that is followed by an open declaration is withheld too (a conservative false negative): without a value the two cannot be
+ * told apart.
  */
-const ANAPHOR_SUBJECT =
-  '(?:it|this|that|they|(?:the|this|that)\\s+(?:value|number|figure|reading|quantity))';
-const ANAPHORIC_DECLARATION = new RegExp(
-  `^\\s*${ANAPHOR_SUBJECT}\\s+(?:is|was|are|were)\\s+(?:(?:also\\s+)?(?:stored|recorded|listed|used|labelled|labeled|shown|known|assigned|registered|treated)\\s+(?:as|in|under)\\s+)?${ARTICLE}${STRONG_NOUN}\\b(?![\\s:=#]*[^\\s,.;)\\]}]*\\d)`,
-  'i',
-);
+const NOT_A_VALUE =
+  /^(?:the|a|an|this|that|it|its|same|not|no|none|unknown|unavailable|missing|empty|blank|n\/a|na|tbd|recorded|listed|stored|shown|value|number|figure|reading|quantity|above|below|also|as|in|on|of)$/i;
+function carriesOwnValue(before: string, after: string): boolean {
+  if (/\d/.test(before)) return true;
+  if (VALUE_FOLLOWS.test(after)) return true;
+  const assigned = /^\s*[:=#]\s*([^\s,.;)\]}]+)/.exec(after)?.[1];
+  if (assigned !== undefined) return !NOT_A_VALUE.test(assigned);
+  const copular =
+    /^\s+(?:is|was|are|were|equals?)\s+(?:also\s+)?(?:(?:recorded|listed|stored|shown)\s+as\s+)?([A-Za-z0-9_][A-Za-z0-9_-]*)/.exec(
+      after,
+    )?.[1];
+  if (copular === undefined || NOT_A_VALUE.test(copular)) return false;
+  return /\d/.test(copular) || /^[A-Z][A-Z0-9_-]+$/.test(copular) || /[-_]/.test(copular);
+}
+/**
+ * The declaration must REFER to something said before it: a pronoun (`it`, `this`, `that`), `the same`, a reference noun (`the value`,
+ * `the reading`, `the figure`, `the voltage`, `the number`). A sentence that declares an identifier and refers to nothing
+ * (`The vendor assigned the model number.`) is a statement about the identifier, not about the quantity before it. This is a
+ * presence test on the whole sentence, not pronoun resolution.
+ */
+const REFERENCE =
+  /\b(?:it|this|that|they|them|these|those|same|above|preceding|previous)\b|\b(?:value|figure|reading|quantity|measurement)\b|\b(?:the|this|that)\s+(?:number|voltage|temperature|rail)\b/i;
+export function declaresIdentifierWithoutValue(sentence: string): boolean {
+  if (!REFERENCE.test(sentence)) return false;
+  for (const m of sentence.matchAll(STRONG_ANYWHERE))
+    if (!carriesOwnValue(sentence.slice(0, m.index), sentence.slice(m.index + m[0].length)))
+      return true;
+  return false;
+}
 /** A hard boundary ends a declaration's reach; a comma does not. */
 const HARD_BOUNDARY = /[|;\r\n\u2028\u2029]|[.!?](?=\s|$)/;
 const HARD_BOUNDARY_ALL = new RegExp(HARD_BOUNDARY, 'g');
@@ -329,6 +359,16 @@ const SCIENTIFIC = /(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*[eE](?:[+-]\d*|\d+(?!\d)|(?
 /** A fraction written with the fraction slash (`1⁄4`): unsupported, never two numbers. */
 const FRACTION_SLASH = /\d+(?:[.,]\d+)*\u2044\d+(?:[.,]\d+)*/g;
 /**
+ * A fraction or ratio written with an ASCII slash between two numbers (`1/4`, `12/24`, `3/4`, a longer chain `10/100/1000`): ONE
+ * unsupported lexeme, never two numbers (`1/4 V` must not leave a grounding-eligible `4 V`). The slash must have digits on both sides,
+ * and the lexeme must not continue a word, a path or a version (`Fan1/2`, `/dev/nvme0n1`, `v1.2/3`): a unit (`MB/s`, `GT/s`), a
+ * hardware name (`DIMM_A1/DIMM_B1`) and a path have a letter on one side and are untouched. A date is recognised first
+ * ({@link SLASH_DATE}).
+ */
+const FRACTION_ASCII = /(?<![\w./])\d+(?:[.,]\d+)*(?:\/\d+(?:[.,]\d+)*)+(?![\d/])/g;
+/** A slash-separated date (`12/13/2026`, `2026/12/13`): a date, not three numbers. Recognised before fractions. */
+const SLASH_DATE = /(?<![\w./])(?:\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}\/\d{1,2}\/\d{1,2})(?![\w/])/g;
+/**
  * The only supported use of a comma inside a number: thousands grouping (`1,234`, `1,234,567`, `1,234.5`). Every other
  * digit-comma-digit form (`12,5`, `1,2345`, `1,23,456`, `1.234,5`, `0,123`) is UNSUPPORTED: a decimal comma is a locale convention
  * the MVP does not interpret, and commas are never stripped from a malformed grouping.
@@ -350,22 +390,36 @@ const DATE_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4}|\d{4}\/\d{2}\/\d{
 
 /**
  * NFKC-normalises the input and maps every normalised character back to the ORIGINAL grapheme it came from. `compat` marks the
- * normalised characters that come from a digit-bearing compatibility grapheme whose reading is NOT one-to-one (`¼` becomes `1⁄4`,
- * `²` becomes `2`, `①` becomes `1`): such a grapheme is one atomic numeral and is never split into several quantities. Full-width
- * digits (`２４`) normalise one-to-one and stay ordinary digits.
+ * normalised characters that come from a digit-bearing grapheme whose reading is NOT a plain one-to-one digit: a compatibility
+ * numeral (`¼` becomes `1⁄4`, `²` becomes `2`, `①` becomes `1`) AND a decorated digit that NFKC leaves unchanged (a keycap `2️⃣`, a digit
+ * plus a combining mark `2́`, a digit plus a variation selector). Such a grapheme is one atomic numeral and is never split into
+ * several quantities, and its original span always covers the whole grapheme. Full-width digits (`２４`) normalise one-to-one and
+ * stay ordinary digits.
+ *
+ * The identity fast path is limited to pure ASCII input (a grapheme there is one code unit, except CR LF, which carries no digit):
+ * a text that is NFKC-stable but not ASCII (`2` + U+0301) must still be read grapheme by grapheme, or a numeral would be cut in
+ * the middle of its grapheme (F16 P2).
  */
+const NON_ASCII = /[\u0080-\uFFFF]/;
 function normalizedSource(input: string) {
   const text = input.normalize('NFKC').replace(MINUS_SIGNS, '-');
-  if (text === input)
-    return { text, compat: null, span: (start: number, end: number) => [start, end] as const };
+  if (text === input && !NON_ASCII.test(input))
+    return {
+      text,
+      compat: null,
+      runs: [] as readonly (readonly [number, number])[],
+      span: (start: number, end: number) => [start, end] as const,
+    };
   const starts: number[] = [];
   const ends: number[] = [];
   const compat: boolean[] = [];
+  // One run per digit-bearing grapheme, in NORMALISED coordinates: an atomic numeral seed.
+  const runs: [number, number][] = [];
   // Normalize graphemes for offset mapping so expansions and composed characters retain their source coordinates.
   for (const { segment, index } of new Intl.Segmenter().segment(input)) {
     const normalized = segment.normalize('NFKC');
-    const digitCompat =
-      normalized !== segment && /\d/.test(normalized) && !/^[0-9\uFF10-\uFF19]+$/.test(segment);
+    const digitCompat = /\d/.test(normalized) && !/^[0-9\uFF10-\uFF19]+$/.test(segment);
+    if (digitCompat) runs.push([starts.length, starts.length + normalized.length]);
     for (let i = 0; i < normalized.length; i += 1) {
       starts.push(index);
       ends.push(index + segment.length);
@@ -375,6 +429,7 @@ function normalizedSource(input: string) {
   return {
     text,
     compat,
+    runs,
     span: (start: number, end: number) => [starts[start] ?? start, ends[end - 1] ?? end] as const,
   };
 }
@@ -404,7 +459,7 @@ function eligibilityOf(
   if (cue === 'IDENTIFIER') return { state: 'INELIGIBLE', reason: 'IDENTIFIER_DECLARED_BEFORE' };
   if (POSTFIX_DECLARATION.test(rest) || APPOSITION.test(hardRest) || declaredInSentence(hardRest))
     return { state: 'INELIGIBLE', reason: 'IDENTIFIER_DECLARED_AFTER' };
-  if (ANAPHORIC_DECLARATION.test(nextSentence))
+  if (declaresIdentifierWithoutValue(nextSentence))
     return { state: 'INELIGIBLE', reason: 'IDENTIFIER_DECLARED_NEXT_SENTENCE' };
   if (cue === null && PRE_APPOSITION.test(hardPrefix))
     return { state: 'INELIGIBLE', reason: 'IDENTIFIER_DECLARED_BEFORE' };
@@ -436,10 +491,16 @@ type Plan =
 export interface ScanOptions {
   /** The text continues a previous row that ended in a sign: a number that opens this text has an unknown sign. */
   readonly continuesSign?: boolean;
+  /**
+   * The text of the NEXT row of the same source item. When the scanned text ends the row, a declaration that opens that row refers to
+   * the quantity before it (`L5: Voltage 24 V ...` / `L6: It is the model number.`). It is read only for that, and never from
+   * another source item.
+   */
+  readonly nextText?: string;
 }
 
 export function scanMeasurements(input: string, options: ScanOptions = {}): MeasurementScan {
-  const { text, compat, span: sourceSpan } = normalizedSource(input);
+  const { text, compat, runs, span: sourceSpan } = normalizedSource(input);
   const nonAsciiDigits = [...text].some((ch) => ch.charCodeAt(0) > 127 && /\p{Nd}/u.test(ch));
   const candidates: NumericCandidate[] = [];
   const found: Measurement[] = [];
@@ -460,6 +521,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
   for (const [pattern, kind] of [
     [PCI_ADDRESS, 'PCI_ADDRESS'],
     [MAC_ADDRESS, 'MAC_ADDRESS'],
+    [SLASH_DATE, 'DATE'],
   ] as const) {
     for (const m of masked.matchAll(pattern))
       candidate('NON_MEASUREMENT', kind, m.index, m.index + m[0].length, 'NONE', ELIGIBLE);
@@ -476,14 +538,13 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
   // it ONE unsupported lexeme in ORIGINAL coordinates. It is never split into several eligible quantities and never loses a
   // neighbouring digit (`2²` is not 22).
   const seeds: [number, number, string][] = [];
-  if (compat !== null)
-    compat.forEach((flag, i) => {
-      if (flag) seeds.push([i, i + 1, 'COMPATIBILITY_NUMERAL']);
-    });
+  for (const [a, b] of runs) seeds.push([a, b, 'COMPATIBILITY_NUMERAL']);
   for (const m of masked.matchAll(/\p{Nd}/gu))
     if (m[0].charCodeAt(0) > 127 && !(compat?.[m.index] ?? false))
       seeds.push([m.index, m.index + m[0].length, 'NON_ASCII_NUMERAL']);
   for (const m of masked.matchAll(FRACTION_SLASH))
+    seeds.push([m.index, m.index + m[0].length, 'FRACTION_SYNTAX']);
+  for (const m of masked.matchAll(FRACTION_ASCII))
     seeds.push([m.index, m.index + m[0].length, 'FRACTION_SYNTAX']);
   seeds.sort((a, b) => a[0] - b[0]);
   const numeralChar = /[\d.,\u2044]/;
@@ -543,13 +604,25 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     for (const m of masked.slice(base, from).matchAll(HARD_BOUNDARY_ALL))
       start = base + m.index + m[0].length;
     const after = HARD_BOUNDARY.exec(masked.slice(to, to + REACH));
-    // The sentence that follows is read only when this one ends with `.`, `!`, `?` or `;` (never across a row or a pipe cell).
+    // The sentence that follows is read only when this one ends with `.`, `!`, `?` or `;` (never across a pipe cell). When the
+    // quantity's sentence is the LAST of the row, the first sentence of the next row of the same item follows it.
     let following = '';
     if (after !== null && /[.!?;]/.test(after[0])) {
       const from2 = to + after.index + after[0].length;
       const text2 = masked.slice(from2, from2 + REACH);
       const end2 = HARD_BOUNDARY.exec(text2);
       following = end2 === null ? text2 : text2.slice(0, end2.index);
+    }
+    // The quantity's sentence is the last of the row when no hard boundary follows it, or when the only one is a closing `.`, `!`, `?`
+    // or `;` with nothing after it (a pipe or a line break is not the end of the row).
+    const endsRow =
+      after === null
+        ? masked.length - to <= REACH
+        : /[.!?;]/.test(after[0]) && masked.slice(to + after.index + after[0].length).trim() === '';
+    if (endsRow && following.trim() === '' && options.nextText !== undefined) {
+      const next = options.nextText.slice(0, REACH);
+      const end3 = HARD_BOUNDARY.exec(next);
+      following = end3 === null ? next : next.slice(0, end3.index);
     }
     return [
       start,

@@ -16,6 +16,7 @@ import {
   type ValidationIssue,
 } from './output';
 import { assessProse } from './prose-safety';
+import { admitsReading } from './reading-admission';
 import { classifyRow, splitRows } from './source-structure';
 import { jsonStringLeaves, screenModelPayload, screenSensitiveContent } from './screening';
 
@@ -154,20 +155,31 @@ const SIGN_THEN_OPENER = /[+\-\u2212\p{Pd}\u00B1\u2213][\s([{]*$/u;
 function sourceQuantities(item: ManifestItem): EntryWithValue[] {
   if (item.evidenceClass !== 'SOURCE_OBSERVATION') return [];
   const entries: EntryWithValue[] = [];
+  // Quantities of this item that an identifier declaration claims (Layer 2 of the veto): their value and unit.
+  const declared: { readonly forms: readonly string[]; readonly unit: string }[] = [];
   let signPending = false;
-  for (const row of splitRows(item.text)) {
+  const rows = splitRows(item.text);
+  rows.forEach((row, rowIndex) => {
     const body = row.text;
-    if (!/[A-Za-z]/.test(body.normalize('NFKC'))) continue;
+    if (!/[A-Za-z]/.test(body.normalize('NFKC'))) return;
     // A row that ends in a sign hands it to the next row's first number: the pair is one quantity of unknown sign, never an unsigned one.
     const continuesSign = signPending;
     signPending = SIGN_THEN_OPENER.test(body);
-    for (const region of classifyRow(body, row.start).regions) {
+    // A declaration that opens the NEXT row of this item refers to the quantity that ends this row (never across items).
+    const nextText = rows.slice(rowIndex + 1).find((r) => /[A-Za-z]/.test(r.text))?.text;
+    const classified = classifyRow(body, row.start);
+    for (const region of classified.regions) {
       if (region.role === 'METADATA') continue;
-      const { measurements } = scanMeasurements(region.text, { continuesSign });
+      const { measurements } = scanMeasurements(region.text, {
+        continuesSign,
+        ...(classified.kind === 'PLAIN' && nextText !== undefined ? { nextText } : {}),
+      });
       const sharedUnit = region.sharedSelUnit
         ? measurements.find((quantity) => quantity.role === 'THRESHOLD')?.unit
         : undefined;
       for (const quantity of measurements) {
+        if (quantity.eligibility.state === 'INELIGIBLE')
+          declared.push({ forms: valueForms(quantity.value), unit: quantity.unit });
         // Only an ELIGIBLE candidate enters the grounding index. Nothing below (shared SEL units, labelled-cell inference) can
         // promote an INELIGIBLE or UNDETERMINED one.
         if (quantity.role === 'METADATA' || quantity.eligibility.state !== 'ELIGIBLE') continue;
@@ -175,39 +187,31 @@ function sourceQuantities(item: ManifestItem): EntryWithValue[] {
           quantity.role === 'READING' && quantity.unit === '' ? (sharedUnit ?? '') : quantity.unit;
         const dimension =
           unit === quantity.unit ? quantity.dimension : (dimensionOfUnit(unit) ?? quantity.hint);
-        // Recognize conventional labeled data cells without promoting a bare value or incidental
-        // mention of a physical quantity. A leading value needs a label in the following pipe cell.
-        const preceding = region.text.slice(0, quantity.span[0]).normalize('NFKC').split('|');
-        const following = region.text.slice(quantity.span[1]).normalize('NFKC').split('|');
-        const before = preceding.at(-1)?.trim() ?? '';
-        const labels =
-          before === '' && following[0]?.trim() === ''
-            ? [preceding.at(-2) ?? '', following[1] ?? '']
-            : [before.replace(/^.*\d/, '')];
-        const measuredCell =
-          unit !== '' &&
-          !labels.some((label) =>
-            /\b(?:reference|baseline|threshold|limit|nominal|target|setting|expected)\b/i.test(
-              label,
-            ),
-          ) &&
-          labels.some((label) =>
-            /\b(?:temp(?:erature)?|volts?|voltage|latency|time|duration|power|frequency|throughput|bandwidth|size|capacity)\s*[:=]?$/i.test(
-              label.trim(),
-            ),
-          );
+        // R1: an UNKNOWN-role quantity becomes a READING only when it is written as a complete measurement field (a label, a value,
+        // its unit and a tail that changes nothing). A label next to a number is never enough.
+        const admitted =
+          quantity.role === 'UNKNOWN' &&
+          admitsReading({ text: region.text, span: quantity.span, unit });
         entries.push({
           value: quantity.value,
           source: item,
           span: [region.start + quantity.span[0], region.start + quantity.span[1]],
           unit,
           dimension,
-          role: quantity.role === 'UNKNOWN' && measuredCell ? 'READING' : quantity.role,
+          role: admitted ? 'READING' : quantity.role,
         });
       }
     }
-  }
-  return entries;
+  });
+  // Layer 2 of the identifier veto: a reading whose value and unit the SAME item also presents as an identifier cannot be told apart
+  // from it. Only that candidate is withheld; other values and other items are untouched.
+  return entries.filter(
+    (entry) =>
+      entry.role !== 'READING' ||
+      !declared.some(
+        (d) => d.unit === entry.unit && valueForms(entry.value).some((f) => d.forms.includes(f)),
+      ),
+  );
 }
 
 type EntryWithValue = Entry & { readonly value: string };

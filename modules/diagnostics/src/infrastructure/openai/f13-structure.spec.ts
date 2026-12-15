@@ -75,7 +75,24 @@ test('F13 candidate: ranges, differences and dates stay distinguishable from sig
     scanMeasurements('Measured voltage 10 V -\n 24 V').measurements.map((m) => m.value),
     ['10', '24'],
   );
-  assert.deepEqual(kinds('Seen on 2026-12-13 and 13/12/2026', 'NON_MEASUREMENT'), ['DATE', 'DATE']);
+  // F16 MIGRATION. Previous expectation: two DATE entries (the parts of the ISO date); the slash date `13/12/2026` was read as three
+  // quantities. New expectation: the slash date is one more NON_MEASUREMENT DATE and none of its parts is a quantity. Authorised by
+  // the F16 authorization (WP3: slash-separated dates are NON_MEASUREMENT). The unchanged ISO behaviour is asserted separately.
+  assert.deepEqual(kinds('Seen on 2026-12-13', 'NON_MEASUREMENT'), ['DATE', 'DATE']);
+  assert.deepEqual(kinds('Seen on 2026-12-13 and 13/12/2026', 'NON_MEASUREMENT'), [
+    'DATE',
+    'DATE',
+    'DATE',
+  ]);
+  assert.deepEqual(
+    scanMeasurements('Seen on 13/12/2026').measurements.map((m) => m.value),
+    [],
+  );
+  // Paired control: a number beside a date is still a quantity.
+  assert.deepEqual(
+    scanMeasurements('Measured voltage 24 V on 13/12/2026').measurements.map((m) => m.value),
+    ['24'],
+  );
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
