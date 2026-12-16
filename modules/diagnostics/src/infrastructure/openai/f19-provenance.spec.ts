@@ -501,16 +501,20 @@ test('F19 WP-D: generated tail vocabulary x separator, and every correction pref
   for (const sep of [', ', '; ', ' and '])
     for (const w of ['no errors', 'fan 3000 RPM', 'stable', 'within limits'])
       assert.equal(reasonOf(`Measured voltage 24 V${sep}${w}.`), 'ELIGIBLE', `${sep}${w}`);
+  // F20 migration (Owner approved, WP-4). Before F20: only a cut tail of four letters or more that begins a correction word (never `with`)
+  // withheld the reading, so `, cor…`, `, wi…` and `, with…` stayed ELIGIBLE. After F20 the rule is derived from the retraction vocabulary:
+  // every prefix, from one letter, of a word that could open a retraction clause withholds it (including `with`, which begins `withdrawn`).
   for (const word of ['correction', 'retracted', 'withdrawn', 'invalid'])
-    for (let n = 4; n <= word.length; n += 1)
-      if (word.slice(0, n) !== 'with')
-        assert.equal(
-          reasonOf(`Measured voltage 24 V, ${word.slice(0, n)}${ELLIPSIS}`),
-          'UNAVAILABLE_READING',
-          `${word.slice(0, n)}`,
-        );
-  // `with` is far more often a preposition than the start of `withdrawn`.
-  assert.equal(reasonOf(`Measured voltage 24 V, with${ELLIPSIS}`), 'ELIGIBLE');
+    for (let n = 1; n <= word.length; n += 1)
+      assert.equal(
+        reasonOf(`Measured voltage 24 V, ${word.slice(0, n)}${ELLIPSIS}`),
+        'UNAVAILABLE_READING',
+        `${word.slice(0, n)}`,
+      );
+  assert.equal(reasonOf(`Measured voltage 24 V, with${ELLIPSIS}`), 'UNAVAILABLE_READING');
+  // A tail that already shows a number, or a word no retraction clause can start with, stays independent.
+  assert.equal(reasonOf(`Measured voltage 24 V, fan 30${ELLIPSIS}`), 'ELIGIBLE');
+  assert.equal(reasonOf(`Measured voltage 24 V, which${ELLIPSIS}`), 'ELIGIBLE');
 });
 
 // =====================================================================================================================
@@ -584,13 +588,21 @@ test('F19 WP-E: generated value-cell grid, every role, with and without a naming
         await rejected(`L5: ${front}${label} | ${value} | note`, text, 'FABRICATED_MEASUREMENT');
         await rejected(`L5: ${front}${value} | ${label} | note`, text, 'FABRICATED_MEASUREMENT');
       }
-      // A neighbour that names a value grounds an ordinary (role-less) claim; the hexadecimal literal needs an identifier-value noun.
-      for (const label of named.filter(
-        (l) => value !== '0x2C' || ['Slot', 'Address'].includes(l),
-      )) {
+      // F20 migration (Owner approved, DE1). Before F20 any value-naming cell grounded a role-less claim and the hexadecimal literal needed
+      // an identifier noun (`Slot` and `Address`). After F20 the naming cell must also ACCEPT the value kind: `Slot` takes an integer only,
+      // `Address` a hexadecimal literal or an integer, a count noun an integer, a registered quantity only a decimal with its unit.
+      const accepts: Record<string, readonly string[]> = {
+        Slot: ['INT'],
+        Address: ['HEX', 'INT'],
+        Voltage: [],
+        'Error count': ['INT'],
+      };
+      for (const label of named) {
+        const shape = value === '0x2C' ? 'HEX' : 'INT';
         const r = await claim(`L5: ${front}${label} | ${value} | note`, text);
-        assert.ok(
+        assert.equal(
           !r.codes.includes('FABRICATED_MEASUREMENT'),
+          (accepts[label] ?? []).includes(shape),
           `${front}${label} ${value}: ${r.issues}`,
         );
       }
@@ -771,8 +783,14 @@ test('F19 WP-G: claims without a date, source date metadata and unsupported rela
     scanMeasurements('Voltage may drop to 24 V', { claimDates: true }).unsupported.length,
     0,
   );
+  // F20 migration (Owner approved, WP-6). Before F20 a relative time was not recognised (0 unsupported). After F20 it is one unsupported
+  // lexeme in a sentence that carries a quantity; a numberless sentence is still not certified either way.
   assert.equal(
     scanMeasurements('Measured voltage 24 V yesterday', { claimDates: true }).unsupported.length,
+    1,
+  );
+  assert.equal(
+    scanMeasurements('The unit was tested yesterday', { claimDates: true }).unsupported.length,
     0,
   );
   assert.equal(
@@ -830,8 +848,16 @@ test('F19 WP-A: an unknown word that qualifies a registered chain is a component
 });
 
 test('F19 boundaries: a cut shorter than four letters, and a month name before a quantity, are not recognised', () => {
-  // A cut tail of one to three letters could be anything; only four letters or more name a correction word (documented loss).
+  // F20 migration (Owner approved, WP-4). Before F20 a cut tail of one to three letters was ELIGIBLE (only four letters or more named a
+  // correction word). After F20 any prefix of a word that could open a retraction clause withholds the reading; `c`, `co`, `cor`, `wi`,
+  // `in`, `inv` and `ret` are all such prefixes. A letter no retraction word begins with stays independent.
   for (const prefix of ['c', 'co', 'cor', 'wi', 'in', 'inv', 'ret'])
+    assert.equal(
+      reasonOf(`Measured voltage 24 V, ${prefix}${ELLIPSIS}`),
+      'UNAVAILABLE_READING',
+      prefix,
+    );
+  for (const prefix of ['k', 'y', 'z'])
     assert.equal(reasonOf(`Measured voltage 24 V, ${prefix}${ELLIPSIS}`), 'ELIGIBLE', prefix);
   // A month name directly before a number that carries a unit is a quantity, not a date.
   for (const text of [

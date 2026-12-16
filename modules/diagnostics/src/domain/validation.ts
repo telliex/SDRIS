@@ -16,9 +16,10 @@ import {
   type ValidationIssue,
 } from './output';
 import { assessProse } from './prose-safety';
-import { adjacentNamesAValue, admitsReading, aloneInCell } from './reading-admission';
+import { admitsReading, aloneInCell, neighbourKinds } from './reading-admission';
 import { claimNumericText } from './sanitize';
 import { classifyRow, splitRows } from './source-structure';
+import type { ValueShape } from './labels';
 import { jsonStringLeaves, screenModelPayload, screenSensitiveContent } from './screening';
 
 export type ValidationStatus = 'NOT_VALIDATED' | 'VALID' | 'VALID_WITH_WARNINGS' | 'REJECTED';
@@ -174,19 +175,34 @@ function incompleteTerminalClause(regionText: string): number {
  *    its own pipe cell, whatever its role.
  * SEL_STRICT rows reach this gate with their event field only, and SEL_SUSPECT rows with no region at all (see `classifyRow`).
  */
+/** The shape of a source value for the kind gate: a hexadecimal literal, a non-negative integer, a decimal with a unit, or anything else. */
+const valueShape = (value: string, unit: string): ValueShape =>
+  /^0x/i.test(value) ? 'HEX' : unit !== '' ? 'UNIT_DECIMAL' : /^\d+$/.test(value) ? 'INT' : 'OTHER';
+
 function mayGround(
   classified: ReturnType<typeof classifyRow>,
   regionText: string,
   span: readonly [number, number],
   terminalStart: number,
   hex = false,
+  shape: ValueShape = 'OTHER',
+  unit = '',
 ): boolean {
   if (span[0] >= terminalStart) return false;
   const alone = aloneInCell(regionText, span);
-  // F19 WP-E: in an aligned-only row EVERY role needs a value-naming neighbour; in any other pipe row a bare hexadecimal literal does
-  // (a hexadecimal value is never a reading, and next to a sensor name it is a SEL sensor number).
-  if (classified.alignedOnly === true) return alone && adjacentNamesAValue(regionText, span);
-  if (hex && alone && regionText.includes('|')) return adjacentNamesAValue(regionText, span);
+  // F19/F20 WP-5. In an aligned-only row (its fields cannot be told from SEL metadata) EVERY numeric role needs a value that stands alone in
+  // its cell next to a cell that names its kind and accepts it; a neighbour that names a different kind withholds it. In any other pipe
+  // row the same holds for a bare hexadecimal literal (a hexadecimal value is never a reading, and next to a sensor name it is a SEL
+  // sensor number). Plain decimals in plain rows are unchanged.
+  if (classified.alignedOnly === true) {
+    if (!alone) return false;
+    const kinds = neighbourKinds(regionText, span, shape, unit);
+    return kinds.names && !kinds.rejects;
+  }
+  if (hex && alone && regionText.includes('|')) {
+    const kinds = neighbourKinds(regionText, span, shape, unit);
+    return kinds.names && !kinds.rejects;
+  }
   return true;
 }
 
@@ -242,6 +258,8 @@ function sourceQuantities(item: ManifestItem): EntryWithValue[] {
             quantity.span,
             terminalStart,
             /^0x/i.test(quantity.value),
+            valueShape(quantity.value, quantity.unit),
+            quantity.unit,
           )
         )
           continue;

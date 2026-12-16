@@ -4,7 +4,7 @@
  * units, `mb` is ambiguous (bits or bytes), and a bare `degrees` has no scale. Text is Unicode-NFKC-normalised first, so
  * full-width digits read as ASCII; other non-ASCII decimal digits are reported separately and rejected by the validator.
  */
-import { hintOfWord, isAmbiguousLabelWord, labelDimensions, labelFitsDimension } from './labels';
+import { fieldVerdict, hintOfWord, labelDimensions } from './labels';
 export type QuantityRole = 'READING' | 'THRESHOLD' | 'REFERENCE' | 'METADATA' | 'UNKNOWN' | 'COUNT';
 export type Dimension =
   | 'DATA'
@@ -221,13 +221,11 @@ const LABEL_FILLER =
 const nameTokens = (text: string): string[] => text.toLowerCase().match(/[a-z][a-z0-9_-]*/g) ?? [];
 
 /**
- * WP-A (F19). The LABEL CHAIN of an explicit measurement: the run of registered words that stands directly before the number, ignoring
- * filler words. Every non-ambiguous word of the chain must measure the unit's dimension (`DTS voltage 24 V` holds two adjacent registered
- * words that disagree, so it is a contradiction whichever comes last); an ambiguous word (`load`, `rail`, `usage`) is judged against its OWN
- * dimensions and only when it is alone in the chain, never as a wildcard. An unregistered word ends the chain: it is a component name
- * (`PSU voltage`, `Power supply voltage`) and qualifies the chain, but an explicit label made of unregistered words alone
- * (`Foo: 24 V was measured`, `Foo 24 V measured`) names no quantity and fails closed. A reading with NO label word is unlabeled and the
- * unit decides (`Measured 24 V`). The cue may stand before or after the number; a label before the cue can contradict but is not required.
+ * WP-1 (F20). FIELD-WIDE dimension integrity of an explicit measurement. The label region is the words between the last cue and the number
+ * (or the words before the cue, or the last five words before the number for a cue after it), fillers removed. Every registered alias and
+ * every quantity noun that is not a component modifier votes; an unknown word is a component name and hides nothing (`DTS controller
+ * voltage 24 V` holds a temperature alias and a voltage noun and is a CONFLICT). An explicit label of unknown words alone (`Foo: 24 V was
+ * measured`) names no quantity and fails closed; a reading with NO label word is unlabeled and the unit decides. See `fieldVerdict`.
  */
 function cueLabelReason(before: string, unit: string, cueBefore: boolean): string | null {
   const unitDimension = dimensionOfUnit(unit);
@@ -248,18 +246,9 @@ function cueLabelReason(before: string, unit: string, cueBefore: boolean): strin
       words = tokens.slice(Math.max(0, cue - 3), cue).filter((t) => !LABEL_FILLER.test(t));
       labelBeforeCue = true;
     }
-  } else words = tokens.slice(-3).filter((t) => !LABEL_FILLER.test(t) && !CUE_WORD.test(t));
-  const chain: string[] = [];
-  for (let i = words.length - 1; i >= 0 && labelDimensions(words[i] as string) !== null; i -= 1)
-    chain.unshift(words[i] as string);
-  if (chain.length > 0) {
-    const decisive = chain.filter((t) => !isAmbiguousLabelWord(t));
-    return (decisive.length > 0 ? decisive : chain).every((t) =>
-      labelFitsDimension(t, unitDimension),
-    )
-      ? null
-      : 'LABEL_UNIT_CONFLICT';
-  }
+  } else words = tokens.slice(-5).filter((t) => !LABEL_FILLER.test(t) && !CUE_WORD.test(t));
+  const verdict = fieldVerdict(words, unitDimension);
+  if (verdict !== 'NONE') return verdict === 'FIT' ? null : 'LABEL_UNIT_CONFLICT';
   return !labelBeforeCue && words.length > 0 ? 'LABEL_UNKNOWN' : null;
 }
 
@@ -274,11 +263,12 @@ const RETRACTION_VOCAB = new Set(
   (
     'the this that it its reading readings value values measurement measurements result results was is were be been as not never no ' +
     'invalid invalidated rejected unavailable unknown missing discarded ignored bogus corrupt corrupted erroneous valid real available ' +
-    'measured recorded observed correction corrected retracted retraction withdrawn rescinded void voided'
+    'measured recorded observed correction corrected retracted retraction withdrawn rescinded void voided ' +
+    'inaccurate incorrect wrong unreliable faulty suspect questionable dubious spurious stale bad accurate reliable correct trustworthy'
   ).split(' '),
 );
 const RETRACTION_WORD =
-  /^(?:correction|corrected|retracted|retraction|withdrawn|rescinded|void|voided|invalid|invalidated|rejected|unavailable|unknown|missing|discarded|ignored|bogus|corrupt|corrupted|erroneous|not|never|no)$/;
+  /^(?:correction|corrected|retracted|retraction|withdrawn|rescinded|void|voided|invalid|invalidated|rejected|unavailable|unknown|missing|discarded|ignored|bogus|corrupt|corrupted|erroneous|inaccurate|incorrect|wrong|unreliable|faulty|suspect|questionable|dubious|spurious|stale|bad|not|never|no)$/;
 function isRetractionClause(text: string): boolean {
   if (/\d/.test(text)) return false;
   const words = polarityWords(text);
@@ -288,22 +278,43 @@ function isRetractionClause(text: string): boolean {
     words.some((w) => RETRACTION_WORD.test(w))
   );
 }
-/** The words whose beginning a cut tail may be (`corr…`): at least four letters, and never `with`, which is nearly always a preposition. */
-const CORRECTION_WORDS = [
-  'correction',
-  'corrected',
-  'retracted',
-  'retraction',
-  'withdrawn',
-  'rescinded',
-  'invalid',
-  'invalidated',
-];
+/** The retraction window: after the candidate's sentence, up to two NEUTRAL sentences and then the retraction sentence (three sentences examined). */
+const RETRACTION_WINDOW = 3;
+const RETRACTION_WORDS = [...RETRACTION_VOCAB];
+/**
+ * WP-4 (F20). A CUT tail withholds the reading before it exactly when it could still become a retraction clause: it holds no digit, every
+ * complete word of it is in the retraction vocabulary, and its last (possibly partial) word is the beginning of a vocabulary word. One rule,
+ * derived from the same vocabulary as {@link isRetractionClause}: there is no list of prefixes. A tail that already shows a number, or a word
+ * that no retraction clause can contain (`fan 30`, `current 3A`, `which`, `xxxxxxxx`), is independent. An empty tail (a cut right after the
+ * separator) could become anything and withholds. Authored ellipses cannot be told from cuts and are treated alike.
+ */
 function isCutCorrectionTail(text: string): boolean {
-  const letters = text.toLowerCase().replace(/[^a-z]/g, '');
-  if (letters === '') return true;
+  if (/\d/.test(text)) return false;
+  const all = text.toLowerCase().match(/[a-z][a-z0-9_-]*/g) ?? [];
+  // A conjunction that opens the tail (`, and ...`, `; but ...`) joins it to the clause before and says nothing of its own.
+  let from = 0;
+  while (from < all.length && /^(?:and|but)$/.test(all[from] as string)) from += 1;
+  const words = all.slice(from);
+  const last = words.at(-1);
+  if (last === undefined) return true;
   return (
-    letters.length >= 4 && letters !== 'with' && CORRECTION_WORDS.some((w) => w.startsWith(letters))
+    words.slice(0, -1).every((w) => RETRACTION_VOCAB.has(w)) &&
+    RETRACTION_WORDS.some((w) => w.startsWith(last))
+  );
+}
+/** The sentences after the one that ends at the start of `text`. */
+function laterSentences(text: string): string[] {
+  return text
+    .replace(/^[.!?;]\s*/, '')
+    .split(/(?<=[.!?;])\s+/)
+    .map((sentence) => sentence.replace(/[.!?;]+\s*$/, ''))
+    .filter((sentence) => sentence.trim() !== '');
+}
+/** A NEUTRAL sentence holds no number, no registered quantity word and no measurement cue: it may stand between a reading and its retraction. */
+function isNeutralSentence(text: string): boolean {
+  if (/\d/.test(text)) return false;
+  return !(text.toLowerCase().match(/[a-z][a-z0-9_-]*/g) ?? []).some(
+    (w) => labelDimensions(w) !== null || CUE_WORD.test(w),
   );
 }
 /** NFKC turns the ellipsis (U+2026) into three full stops: the cut marker as the lexer sees it. */
@@ -549,23 +560,85 @@ const NUM = /\d+(?:[.,:]\d+)*/g;
  * whole so no shorter number is ever read from it. An exponent marker directly followed by letters (`24eV`) is not an exponent.
  */
 const SCIENTIFIC = /(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*[eE](?:[+-]\d*|\d+(?!\d)|(?![A-Za-z0-9_]))/g;
-const SLASHES = `/${[0x2044, 0x2215, 0x29f8, 0x2571, 0xff0f, 0xf7, 0x2236, 0x2797].map((c) => String.fromCodePoint(c)).join('')}`;
-/** One number with an optional sign (`+8`, `-2.5`). Brackets and spaces around it belong to the expression, not to the number. */
-const FRACTION_NUMBER = String.raw`[+-]?\d+(?:[.,]\d+)*`;
 /**
- * A fraction, ratio or division between two or more numbers (`1/4`, `1 / 4`, `1 / ((4))`, `((1))/((4))`, `1 / ((((4))))`, `10/100/1000`, and
- * the slash lookalikes listed in SLASHES, including the division sign and the ratio sign): ONE unsupported lexeme, never several numbers
- * (`1/4 V` must not leave a grounding-eligible `4 V`). Opening brackets, closing brackets and whitespace may surround the slash up to
- * 40 characters each side; nothing else may. That bound is a FALLBACK, not a promise of support: whatever it matches is unsupported, and
- * an expression that merely exceeds a nesting depth is still unsupported, never two independent quantities. The lexeme must not continue a
- * word, a path or a version (`Fan1/2`, `/dev/nvme0n1`, `v1.2/3`): a unit (`MB/s`, `GT/s`), a hardware name (`DIMM_A1/DIMM_B1`) and a
- * path have a letter on one side and are untouched. A date is recognised first ({@link SLASH_DATE}). The SAME grammar reads source text
- * and claim text (F18 WP-C, F19 WP-C).
+ * Numeric EXPRESSION ownership (AI-01R-F20, WP-3), in two stages and ONE LINEAR PASS.
+ *
+ *  Stage 1, recognition: a numeral followed, across a run of CONNECTOR characters (whitespace, brackets, signs, the integrity marker) that
+ *  holds an OPERATOR, by another numeral is one expression. The connector set and the operator set are explicit and finite.
+ *  Stage 2, ownership: the whole run, from the first numeral (and its opening brackets) to the last (and its closing brackets), is ONE
+ *  unsupported lexeme. No numerator, denominator or operand of it is ever read as a quantity.
+ *
+ * The run is read once from left to right, so cost is O(n) and no length bound exists that could turn an over-long expression into two
+ * independent quantities. A connector run that holds no operator is not an expression (`24 - 48 V`, `5 V`), and a letter, a unit, a comma, a
+ * full stop, a semicolon or a pipe ends the run, so independent quantities stay independent. A numeral glued to a word, a path or a version
+ * (`Fan1/2`, `/dev/nvme0n1`, `v1.2/3`) never starts an expression.
  */
-const FRACTION = new RegExp(
-  String.raw`(?<![\w./])[([{]*${FRACTION_NUMBER}(?:[\s)\]}]{0,40}[${SLASHES}][\s([{]{0,40}${FRACTION_NUMBER})+[)\]}]*(?![\d/])`,
-  'g',
+const OPERATOR_CHARS = new Set(
+  [
+    0x2f, 0x2044, 0x2215, 0x29f8, 0x2571, 0xff0f, 0xf7, 0x2236, 0x2797, 0xd7, 0x2715, 0x2716, 0x2a,
+    0xb7,
+  ].map((c) => String.fromCodePoint(c)),
 );
+const CONNECTOR_CHAR = new RegExp(String.raw`[\s()[\]{}+\-${String.fromCodePoint(0xfffd)}]`);
+const isDigitChar = (c: string | undefined): boolean => c !== undefined && c >= '0' && c <= '9';
+const NUMERAL = /\d+(?:[.,]\d+)*/y;
+/** `x` or `X` between two digits (`1 x 4`, `1x4`) is a multiplication sign; anywhere else it is a letter. */
+function isTimesSign(m: string, j: number): boolean {
+  const c = m[j];
+  if (c !== 'x' && c !== 'X') return false;
+  let before = j - 1;
+  while (before >= 0 && /[\s)\]}]/.test(m[before] as string)) before -= 1;
+  let after = j + 1;
+  while (after < m.length && /[\s([{+-]/.test(m[after] as string)) after += 1;
+  return isDigitChar(m[before]) && isDigitChar(m[after]);
+}
+/** The index of the numeral that follows the run of connectors and operators that starts at `i` and holds an operator, or -1. */
+function operandAfter(m: string, i: number): number {
+  let j = i;
+  let operator = false;
+  while (j < m.length) {
+    const c = m[j] as string;
+    if (OPERATOR_CHARS.has(c) || isTimesSign(m, j)) operator = true;
+    else if (!CONNECTOR_CHAR.test(c)) break;
+    j += 1;
+  }
+  return operator && isDigitChar(m[j]) ? j : -1;
+}
+/** The index just after the numeral that precedes the run of connectors and operators that ends at `i`, or -1. */
+function operandBefore(m: string, i: number): number {
+  let j = i - 1;
+  let operator = false;
+  while (j >= 0) {
+    const c = m[j] as string;
+    if (OPERATOR_CHARS.has(c) || isTimesSign(m, j)) operator = true;
+    else if (!CONNECTOR_CHAR.test(c)) break;
+    j -= 1;
+  }
+  return operator && isDigitChar(m[j]) ? j + 1 : -1;
+}
+function expressionSeeds(m: string): [number, number][] {
+  const out: [number, number][] = [];
+  let consumed = 0;
+  for (const numeral of m.matchAll(/\d+(?:[.,]\d+)*/g)) {
+    const first = numeral.index;
+    if (first < consumed) continue;
+    let start = first;
+    while (start > 0 && /[([{+-]/.test(m[start - 1] as string)) start -= 1;
+    if (start > 0 && /[\w./]/.test(m[start - 1] as string)) continue;
+    let end = first + numeral[0].length;
+    let operands = 1;
+    for (let next = operandAfter(m, end); next >= 0; next = operandAfter(m, end)) {
+      NUMERAL.lastIndex = next;
+      end = next + (NUMERAL.exec(m)?.[0].length ?? 1);
+      operands += 1;
+    }
+    if (operands < 2) continue;
+    while (end < m.length && /[)\]}]/.test(m[end] as string)) end += 1;
+    out.push([start, end]);
+    consumed = end;
+  }
+  return out;
+}
 /** A ratio written in words (`3 out of 4`): ONE unsupported lexeme, like a slash fraction. */
 const RATIO_WORDS = /(?<![\w./])\d+(?:[.,]\d+)*\s+out\s+of\s+\d+(?:[.,]\d+)*(?![\d/])/gi;
 /**
@@ -726,6 +799,47 @@ const CLAIM_DATE_PATTERNS: readonly RegExp[] = [
   CLAIM_DOTTED_DATE,
   ...CLAIM_MONTH_DATES,
 ];
+/**
+ * RELATIVE and weekday times (F20 WP-6): a closed list, not a temporal parser. `yesterday`, `last week`, `this morning`, `two days ago`,
+ * `earlier today`, `on Monday` and `at noon` assert WHEN a quantity was measured, which nothing in the evidence can verify. They are
+ * unsupported only in a sentence that carries a quantity; a numberless sentence asserts no quantity and is not certified either way.
+ */
+const WEEKDAY = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)`;
+const CLAIM_RELATIVE_TIMES: readonly RegExp[] = [
+  /\b(?:yesterday|today|tonight|tomorrow)\b/gi,
+  /\b(?:last|this|next|previous)\s+(?:week|weekend|month|year|night|morning|afternoon|evening)\b/gi,
+  /\b(?:earlier|later)\s+today\b/gi,
+  /\b(?:\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|several|few)\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago\b/gi,
+  new RegExp(String.raw`\b(?:on\s+)?${WEEKDAY}\b`, 'gi'),
+  /\bat\s+(?:noon|midnight)\b/gi,
+];
+/** A prospective cue directly before a date makes it a SCHEDULING date; a past-fact word in its sentence makes it a factual one. */
+const SCHEDULING_CUE =
+  /\b(?:before|by|until|after|within|no later than|on or before|next)\s+(?:the\s+)?(?:end\s+of\s+)?$/i;
+const PAST_FACT =
+  /\b(?:was|were|measured|recorded|observed|read|reported|logged|detected|captured|taken|ago|yesterday|last)\b/i;
+/** The sentence of `masked` that holds the span, and whether it carries a digit outside the span (a quantity). */
+function sentenceAround(
+  masked: string,
+  from: number,
+  to: number,
+): { text: string; quantity: boolean } {
+  const before = masked.slice(0, from);
+  const start =
+    Math.max(
+      before.lastIndexOf('. '),
+      before.lastIndexOf('; '),
+      before.lastIndexOf('! '),
+      before.lastIndexOf('? '),
+      -1,
+    ) + 1;
+  const afterMatch = /[.!?;]\s/.exec(masked.slice(to));
+  const end = afterMatch === null ? masked.length : to + afterMatch.index;
+  return {
+    text: masked.slice(start, end),
+    quantity: /\d/.test(masked.slice(start, from) + masked.slice(to, end)),
+  };
+}
 
 export interface ScanOptions {
   /**
@@ -772,20 +886,48 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     [MAC_ADDRESS, 'MAC_ADDRESS'],
     [SLASH_DATE, 'DATE'],
     ...(options.claimDates === true || options.scheduleDates === true
-      ? CLAIM_DATE_PATTERNS.map((pattern) => [pattern, 'DATE'] as const)
+      ? [
+          ...CLAIM_DATE_PATTERNS.map((pattern) => [pattern, 'DATE'] as const),
+          ...CLAIM_RELATIVE_TIMES.map((pattern) => [pattern, 'TEMPORAL'] as const),
+        ]
       : []),
   ] as const) {
     for (const m of masked.matchAll(pattern)) {
       const end = m.index + m[0].length;
       // A slash date with a unit written after it (`12/13/2026 V`) is a number used as a measurement, not date metadata (F17).
-      if (kind === 'DATE' && options.claimDates === true)
+      if (kind === 'TEMPORAL') {
+        const { text, quantity } = sentenceAround(masked, m.index, end);
+        const prospective =
+          options.scheduleDates === true &&
+          SCHEDULING_CUE.test(masked.slice(Math.max(0, m.index - 30), m.index)) &&
+          !PAST_FACT.test(text);
+        if (prospective)
+          candidate('NON_MEASUREMENT', 'SCHEDULED_TIME', m.index, end, 'NONE', ELIGIBLE);
+        else if (quantity)
+          candidate('UNSUPPORTED', 'CLAIMED_TIME', m.index, end, 'NONE', {
+            state: 'UNDETERMINED',
+            reason: 'CLAIMED_TIME',
+          });
+        else candidate('NON_MEASUREMENT', 'TEMPORAL_PHRASE', m.index, end, 'NONE', ELIGIBLE);
+      } else if (kind === 'DATE' && options.claimDates === true)
         candidate('UNSUPPORTED', 'CLAIMED_DATE', m.index, end, 'NONE', {
           state: 'UNDETERMINED',
           reason: 'CLAIMED_DATE',
         });
-      else if (kind === 'DATE' && options.scheduleDates === true)
-        candidate('NON_MEASUREMENT', 'SCHEDULED_DATE', m.index, end, 'NONE', ELIGIBLE);
-      else if (kind === 'DATE' && unitAfter(masked.slice(end)).length > 0)
+      else if (kind === 'DATE' && options.scheduleDates === true) {
+        // A date in a recommendation is a scheduling date ONLY when a prospective cue governs it directly and its sentence states no past
+        // fact; otherwise it is a factual date like any other. Only the date span is masked, never the field.
+        const prospective =
+          SCHEDULING_CUE.test(masked.slice(Math.max(0, m.index - 30), m.index)) &&
+          !PAST_FACT.test(sentenceAround(masked, m.index, end).text);
+        if (prospective)
+          candidate('NON_MEASUREMENT', 'SCHEDULED_DATE', m.index, end, 'NONE', ELIGIBLE);
+        else
+          candidate('UNSUPPORTED', 'CLAIMED_DATE', m.index, end, 'NONE', {
+            state: 'UNDETERMINED',
+            reason: 'CLAIMED_DATE',
+          });
+      } else if (kind === 'DATE' && unitAfter(masked.slice(end)).length > 0)
         candidate('UNSUPPORTED', 'DATE_WITH_UNIT', m.index, end, 'NONE', {
           state: 'UNDETERMINED',
           reason: 'DATE_WITH_UNIT',
@@ -809,8 +951,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
   for (const m of masked.matchAll(/\p{Nd}/gu))
     if (m[0].charCodeAt(0) > 127 && !(compat?.[m.index] ?? false))
       seeds.push([m.index, m.index + m[0].length, 'NON_ASCII_NUMERAL']);
-  for (const m of masked.matchAll(FRACTION))
-    seeds.push([m.index, m.index + m[0].length, 'FRACTION_SYNTAX']);
+  for (const [from, to] of expressionSeeds(masked)) seeds.push([from, to, 'FRACTION_SYNTAX']);
   for (const m of masked.matchAll(RATIO_WORDS))
     seeds.push([m.index, m.index + m[0].length, 'RATIO_SYNTAX']);
   // A numeral that touches the integrity marker is not a number the original text contained (F17).
@@ -818,8 +959,6 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     seeds.push([m.index, m.index + 1, 'TAINTED_NUMERAL']);
   seeds.sort((a, b) => a[0] - b[0]);
   const numeralChar = /[\d.,\u2044\u2215\uFFFD]/;
-  const slashStep = new RegExp(String.raw`^[\s)\]}]{0,40}[${SLASHES}][\s([{+-]{0,40}`);
-  const slashBack = new RegExp(String.raw`[\s([{+-]{0,40}[${SLASHES}][\s)\]}]{0,40}$`);
   const lexemes: [number, number, string][] = [];
   for (const [seedStart, seedEnd, kind] of seeds) {
     if (/^\s*$/.test(masked.slice(seedStart, seedEnd))) continue;
@@ -837,14 +976,14 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
         b += 1;
         grown = true;
       }
-      const right = slashStep.exec(masked.slice(b, b + 90));
-      if (right !== null && /[\d\uFFFD]/.test(masked[b + right[0].length] ?? '')) {
-        b += right[0].length;
+      const rightOperand = operandAfter(masked, b);
+      if (rightOperand >= 0) {
+        b = rightOperand;
         grown = true;
       }
-      const left = slashBack.exec(masked.slice(Math.max(0, a - 90), a));
-      if (left !== null && /[\d\uFFFD]/.test(masked[a - left[0].length - 1] ?? '')) {
-        a -= left[0].length;
+      const leftOperand = operandBefore(masked, a);
+      if (leftOperand >= 0) {
+        a = leftOperand;
         grown = true;
       }
       const closing = /^[)\]}]+/.exec(masked.slice(b, b + 40));
@@ -1212,17 +1351,40 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     // that precedes a retraction sentence are all withheld: the referent cannot be told apart.
     let retraction: string | null = null;
     if (unit !== '' || context.role !== 'UNKNOWN') {
+      const cut = SCAN_CUT_MARKER.test(masked);
+      const bodyEnd = masked.replace(SCAN_CUT_MARKER, '').length;
+      // (1) A retraction or correction TAIL after a comma, a semicolon or a conjunction, complete or cut (WP-2, WP-4).
       const sep = separators.find((p) => p[0] >= windowEnd);
       if (sep !== undefined && /^(?:[,;]|and|but)$/i.test(masked.slice(sep[0], sep[1]).trim())) {
-        const bodyEnd = masked.replace(SCAN_CUT_MARKER, '').length;
         const nextSep = separators.find((p) => p[0] >= sep[1] && p[0] < bodyEnd);
         const tail = masked.slice(sep[1], nextSep === undefined ? bodyEnd : nextSep[0]);
         if (isRetractionClause(tail)) retraction = 'UNAVAILABLE_READING';
-        else if (nextSep === undefined && SCAN_CUT_MARKER.test(masked) && isCutCorrectionTail(tail))
+        else if (cut && isCutCorrectionTail(masked.slice(sep[1], bodyEnd)))
           retraction = 'UNAVAILABLE_READING';
       }
-      if (retraction === null && following.trim() !== '' && isRetractionClause(following))
-        retraction = 'UNAVAILABLE_READING';
+      // (2) A retraction SENTENCE within the three-sentence window: the candidate's sentence, up to two NEUTRAL sentences, then the
+      // retraction. A sentence with a number, a quantity word or a cue ends the search (a new measurement is the nearer referent).
+      if (retraction === null && following.trim() !== '') {
+        const later = laterSentences(masked.slice(hardEnd));
+        const sentences = later.length > 0 ? later : [following];
+        for (const sentence of sentences.slice(0, RETRACTION_WINDOW)) {
+          if (isRetractionClause(sentence)) {
+            retraction = 'UNAVAILABLE_READING';
+            break;
+          }
+          if (!isNeutralSentence(sentence)) break;
+        }
+      }
+      // (3) A terminal SENTENCE cut by an ellipsis that could still become a retraction.
+      if (retraction === null && cut) {
+        const body = masked.slice(unitEnd, bodyEnd);
+        const boundary = /[.!?;]\s+/.exec(body);
+        if (boundary !== null) {
+          const fragment = body.slice(boundary.index + boundary[0].length);
+          if (fragment.trim() !== '' && !/[.!?;]\s/.test(fragment) && isCutCorrectionTail(fragment))
+            retraction = 'UNAVAILABLE_READING';
+        }
+      }
     }
     const labelReason =
       context.role === 'READING' ? cueLabelReason(beforeText, unit, cueBefore) : null;

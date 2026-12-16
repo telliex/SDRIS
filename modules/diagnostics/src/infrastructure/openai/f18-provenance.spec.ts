@@ -534,27 +534,38 @@ test('F18 WP-D: the guard composes with the Diagnostics-local cut (textCut), acr
   // The manifest cuts an item at 600 characters and ends it with the same marker. Whatever the position of the cut, the last clause is
   // incomplete (nothing may be grounded from it), and the intact reading earlier in the item stays usable.
   let cutCases = 0;
+  let preserved = 0;
+  let withheld = 0;
   for (let pad = 440; pad < 520; pad += 3) {
     const row = `L5: ${'x'.repeat(pad)} Measured voltage 5 V. Measured voltage 245 V. Measured current 3A.`;
     const cut = sanitizeText(`${FILLER}\n${row}`, 600).cut;
     if (!cut) continue;
     cutCases += 1;
-    const fiveIntact = sanitizeText(`${FILLER}\n${row}`, 600).text.includes(
-      'Measured voltage 5 V.',
-    );
-    if (fiveIntact)
-      assert.notEqual((await claim(row, 'Measured voltage 5 V.')).status, 'REJECTED', `pad ${pad}`);
     const kept = sanitizeText(`${FILLER}\n${row}`, 600).text;
-    // The clause that holds `245 V` is the LAST one unless the cut fell after it; then it is complete and may ground.
-    if (!kept.includes('Measured voltage 245 V.'))
-      await rejected(row, 'Measured voltage 245 V.', 'FABRICATED_MEASUREMENT');
-    else
-      assert.notEqual(
-        (await claim(row, 'Measured voltage 245 V.')).status,
-        'REJECTED',
-        `pad ${pad}`,
-      );
+    // F20 migration (Owner approved, WP-4). Before F20 every complete reading of the item stayed usable whatever the final cut fragment was.
+    // After F20 a complete reading that is followed by a cut fragment that could still become a retraction (`Mea…` of `Measurement`, or
+    // `Measured c…` of `Measured correction`) is withheld, because the fragment may be its retraction. The runner and the scanner must agree
+    // on every cut position, and the capability is preserved at the other positions (counted below).
+    const body = kept.slice(kept.indexOf('L5: ') + 4);
+    for (const [value, claimText] of [
+      ['5', 'Measured voltage 5 V.'],
+      ['245', 'Measured voltage 245 V.'],
+    ] as const) {
+      if (!body.includes(`Measured voltage ${value} V.`)) {
+        if (value === '245') await rejected(row, claimText, 'FABRICATED_MEASUREMENT');
+        continue;
+      }
+      const eligible =
+        scanMeasurements(body).measurements.find((q) => q.value === value)?.eligibility.state ===
+        'ELIGIBLE';
+      const status = (await claim(row, claimText)).status;
+      assert.equal(status !== 'REJECTED', eligible, `pad ${pad} reading ${value}`);
+      if (eligible) preserved += 1;
+      else withheld += 1;
+    }
   }
+  assert.ok(preserved >= 5, `preserved ${preserved}`);
+  assert.ok(withheld >= 1, `withheld ${withheld}`);
   assert.ok(cutCases >= 10, String(cutCases));
 });
 

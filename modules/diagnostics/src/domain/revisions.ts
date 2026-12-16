@@ -95,9 +95,20 @@
  * on the source; a value alone in a pipe cell grounds only next to a cell that names what it is (every role in an aligned-only row, a
  * hexadecimal literal anywhere); and a calendar date written in a factual field (month names included, observation, summary, hypothesis
  * and limitation) is an unsupported expression, while a scheduling date in a recommendation is masked and nothing else in that field is.
+ *
+ * /22 (AI-01R-F20) closes the recognition limits themselves: the label of a measurement is judged FIELD-WIDE (a sensor alias such as DTS or
+ * Vcore always votes on its dimension, a quantity noun followed by a component noun such as `power supply` does not, an unknown qualifier hides
+ * nothing, and `load`, `rail` and `usage` are never wildcards); a retraction (the closed vocabulary now includes inaccurate, incorrect,
+ * unreliable and their kin) reaches back over up to two NEUTRAL sentences, on source and on claims, and a new measurement ends the search;
+ * numeric expressions are recognised by ONE LINEAR SCAN over connector and operator characters (slash, division, ratio and multiplication
+ * signs), so an expression of any length is one unsupported lexeme and never two independent quantities; a cut tail that could still become a
+ * retraction clause (derived from that vocabulary, no list of prefixes) withholds the reading before it; a value in a pipe cell grounds only
+ * when the neighbouring naming cells accept its KIND (a hexadecimal under `Count` or `Slot`, a unit under `Count`, are withheld); and a relative
+ * or weekday time (`yesterday`, `last week`, `two days ago`, `on Monday`) in a sentence that carries a quantity is an unsupported expression,
+ * while a recommendation may only schedule (a prospective cue and no past fact), never restate a past measurement.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/21';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/22';

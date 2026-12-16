@@ -21,7 +21,7 @@
  * INELIGIBLE or UNDETERMINED one.
  */
 
-import { chainFitsDimension, labelDimensions, namesAValue } from './labels';
+import { chainFitsDimension, kindAccepts, labelDimensions, type ValueShape } from './labels';
 import { dimensionOfUnit, isStatusCell } from './measurements';
 
 /** The quantity words a tail may introduce as the NEXT labelled field of the same line (`temp 71 C volt 12.1 V time 812.3 s`). */
@@ -149,16 +149,24 @@ export function admitsReading({ text, span, unit }: ReadingAdmissionInput): bool
 
 /** Whether the quantity is the only thing in its pipe cell (a value-only cell, whose label stands in a neighbouring cell). */
 /**
- * F19 WP-E. A value alone in its pipe cell establishes lexical alignment, not field provenance: a neighbouring cell (the previous or the
- * next, never a cell further away) must name what the value is (a registered quantity, a count noun or an identifier-value noun).
+ * F19 WP-E and F20 WP-5. A value alone in its pipe cell establishes lexical alignment, not field provenance. Only the PREVIOUS and the NEXT
+ * cell are consulted (a label is never borrowed across another cell). A neighbouring cell that names what the value is either ACCEPTS the
+ * value's kind (a registered quantity accepts a decimal with a compatible unit, a count noun a non-negative integer, an identifier noun an
+ * integer or a hexadecimal literal) or REJECTS it (a hexadecimal under `Count`, a unit under `Slot`). `names` is true when at least one
+ * neighbour names the value; `rejects` when one of them rejects its kind, which also covers two neighbours that imply incompatible kinds.
  */
-export function adjacentNamesAValue(
+export function neighbourKinds(
   text: string,
   span: readonly [start: number, end: number],
-): boolean {
+  shape: ValueShape,
+  unit: string,
+): { readonly names: boolean; readonly rejects: boolean } {
   const head = text.slice(0, span[0]).normalize('NFKC').split('|');
   const tail = text.slice(span[1]).normalize('NFKC').split('|');
-  return [head.at(-2) ?? '', tail[1] ?? ''].some((cell) => namesAValue(cell));
+  const verdicts = [head.at(-2) ?? '', tail[1] ?? ''].map((cell) =>
+    kindAccepts(cell, shape, dimensionOfUnit(unit)),
+  );
+  return { names: verdicts.some((v) => v !== null), rejects: verdicts.some((v) => v === false) };
 }
 
 export function aloneInCell(text: string, span: readonly [start: number, end: number]): boolean {

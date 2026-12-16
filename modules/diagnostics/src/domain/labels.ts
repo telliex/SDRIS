@@ -74,30 +74,86 @@ export function hintOfWord(word: string): Dimension | null {
 }
 
 /**
- * The LABEL CHAIN of a label text: the trailing run of registered words (an unregistered word, a component name, ends it). Every
- * non-ambiguous word must measure the dimension; an ambiguous word (`load`, `rail`, `usage`) is judged against its own dimensions and only
- * when it is alone in the chain. An empty chain names no quantity (F19 WP-A).
+ * Sensor ALIASES (AI-01R-F20, WP-1). An alias names the quantity a sensor measures (`DTS` is a temperature, `Vcore` a voltage), so it always
+ * votes on the dimension of the field it stands in, whatever unknown word separates it from the quantity noun. Compound sensor names written
+ * as one token (`P0_DTS_Margin`, `CPU-Temp`) vote for the registered parts they contain.
  */
-export function chainFitsDimension(label: string, unitDimension: Dimension | null): boolean {
-  if (unitDimension === null) return false;
-  const tokens = label.toLowerCase().match(/[a-z][a-z0-9_-]*/g) ?? [];
-  const chain: string[] = [];
-  for (let i = tokens.length - 1; i >= 0 && labelDimensions(tokens[i] as string) !== null; i -= 1)
-    chain.unshift(tokens[i] as string);
-  if (chain.length === 0) return false;
-  const decisive = chain.filter((word) => !isAmbiguousLabelWord(word));
-  return (decisive.length > 0 ? decisive : chain).every((word) =>
-    labelFitsDimension(word, unitDimension),
-  );
+const SENSOR_ALIAS =
+  /^(?:dts|tj|tcase|tctl|tdie|vcore|vcc[a-z]*|vdd[a-z]*|vddq|vbat|vin|vout|vsa|vpp|vtt|vbus|vref|iout|inlet|exhaust|ambient)$/i;
+/**
+ * COMPONENT nouns. A quantity NOUN directly followed by one (`power supply`, `temperature controller`, `clock generator`'s `clock`) names a
+ * component, not the quantity of the field, so it does not vote. An alias is never a component modifier.
+ */
+const COMPONENT_NOUN =
+  /^(?:supply|supplies|sensor|sensors|controller|regulator|module|unit|domain|plane|bus|board|card|converter|circuit|chip|ic|device)$/i;
+const FIELD_TOKEN = /[a-z][a-z0-9_-]*/g;
+
+export type FieldVerdict = 'NONE' | 'FIT' | 'CONFLICT';
+/**
+ * FIELD-WIDE dimension integrity (F20 WP-1). The field is every word of the label region; an unknown word qualifies a component and never
+ * hides a recognised word. Votes: each registered alias, each compound sensor token, each quantity noun that is not a component modifier. An
+ * ambiguous word (`load`, `rail`, `usage`) votes only when no other word does, and then for its own dimensions only (never as a wildcard).
+ *  - NONE: no registered word at all (an unknown label names no quantity);
+ *  - FIT: every vote includes the unit's dimension;
+ *  - CONFLICT: some vote does not.
+ */
+export function fieldVerdict(
+  words: readonly string[],
+  unitDimension: Dimension | null,
+): FieldVerdict {
+  if (unitDimension === null)
+    return words.some((w) => labelDimensions(w) !== null) ? 'CONFLICT' : 'NONE';
+  const votes: (readonly Dimension[])[] = [];
+  const ambiguous: (readonly Dimension[])[] = [];
+  words.forEach((word, i) => {
+    const dimensions = labelDimensions(word);
+    if (dimensions === null) return;
+    if (isAmbiguousLabelWord(word)) ambiguous.push(dimensions);
+    else if (
+      SENSOR_ALIAS.test(word) ||
+      /[_-]/.test(word) ||
+      !COMPONENT_NOUN.test(words[i + 1] ?? '')
+    )
+      votes.push(dimensions);
+  });
+  const judged = votes.length > 0 ? votes : ambiguous;
+  if (judged.length === 0) return 'NONE';
+  return judged.every((dimensions) => dimensions.includes(unitDimension)) ? 'FIT' : 'CONFLICT';
 }
 
+/** The words of a label text, lower-cased. */
+export const fieldWords = (label: string): string[] => label.toLowerCase().match(FIELD_TOKEN) ?? [];
+
 /**
- * Words of a CELL that name what the neighbouring value is, beyond a registered quantity: a count noun, or an identifier-value noun. A
- * sensor name (`PS1`), `Sensor`, `Event` (a SEL column) and `Note` are not value-naming (F19 WP-E).
+ * Whether the label names a quantity that a unit of dimension `unitDimension` measures, judged field-wide (see {@link fieldVerdict}). The name
+ * is kept: the independent review pinned `chainFitsDimension('load', 'VOLTAGE')` as the direct regression of the ambiguity rule.
  */
-const VALUE_NOUN =
-  /^(?:count|counts|total|errors?|occurrences?|failures?|retries|slot|bay|port|channel|rank|id|address|addr|offset|register|reg|code|mask|index)$/i;
-export function namesAValue(cell: string): boolean {
-  const word = /([A-Za-z][A-Za-z0-9_-]*)\s*[:=]?\s*$/.exec(cell.trim())?.[1];
-  return word !== undefined && (labelDimensions(word) !== null || VALUE_NOUN.test(word));
+export const chainFitsDimension = (label: string, unitDimension: Dimension | null): boolean =>
+  fieldVerdict(fieldWords(label), unitDimension) === 'FIT';
+
+export type ValueShape = 'HEX' | 'INT' | 'UNIT_DECIMAL' | 'OTHER';
+/** Value-naming nouns of a pipe CELL (F20 WP-5): what a neighbouring cell says the value is, and the shapes it accepts. */
+const COUNT_NOUN = /^(?:count|counts|total|errors?|occurrences?|failures?|retries)$/i;
+const ID_HEX_NOUN = /^(?:address|addr|offset|register|reg|code|mask|id)$/i;
+const ID_INT_NOUN = /^(?:slot|bay|port|channel|rank|index)$/i;
+/**
+ * Whether a neighbouring cell accepts a value of this shape: `true` (it names the value and the shape suits it), `false` (it names the value
+ * and the shape does not suit it: a hexadecimal under `Count`, a unit under `Slot`), or `null` (it names nothing: a sensor name, `Event`, a
+ * note). A registered quantity accepts a decimal with a compatible unit only; a count noun a non-negative integer; an identifier-hex noun a
+ * hexadecimal literal or an integer; an identifier-int noun an integer. No unit is accepted by any noun except a registered quantity.
+ */
+export function kindAccepts(
+  cell: string,
+  shape: ValueShape,
+  unitDimension: Dimension | null,
+): boolean | null {
+  const words = fieldWords(cell);
+  const last = words.at(-1);
+  if (last === undefined) return null;
+  if (labelDimensions(last) !== null)
+    return shape === 'UNIT_DECIMAL' && fieldVerdict(words, unitDimension) === 'FIT';
+  if (COUNT_NOUN.test(last)) return shape === 'INT';
+  if (ID_HEX_NOUN.test(last)) return shape === 'HEX' || shape === 'INT';
+  if (ID_INT_NOUN.test(last)) return shape === 'INT';
+  return null;
 }
