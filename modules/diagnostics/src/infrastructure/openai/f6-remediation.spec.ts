@@ -277,7 +277,20 @@ test('N5-B: a six-field pipe row that is NOT a SEL row keeps every cell, and a S
   // A valid-looking id and time but no date: not a SEL row, so the reading in the second cell is evidence.
   const noDate = unparsedOnly('L3: 12 | Memory error count 45 | 10:00:00 | Sensor | ok | Asserted');
   const nd = await claim(noDate, 'The memory count was 45.');
-  assert.ok(!nd.codes.includes('FABRICATED_MEASUREMENT'), JSON.stringify(nd));
+  // AI-01R-F18 migration (Engineering Owner approved, WP-E): this row has a hexadecimal id, a clock and an `Asserted` direction but its
+  // Date column holds free text, so its fields cannot be aligned with a SEL row. An embedded count may not be told apart from SEL
+  // metadata and no longer grounds. Before F18: not FABRICATED (the count grounded). After F18: REJECTED, FABRICATED_MEASUREMENT.
+  assert.equal(nd.status, 'REJECTED', JSON.stringify(nd));
+  assert.ok(nd.codes.includes('FABRICATED_MEASUREMENT'), JSON.stringify(nd));
+  // Preserved: a clearly non-SEL source keeps the embedded count, and a value alone in its own cell still grounds (role-less only).
+  const hostRow = withExcerpt('L3: Host | 10:00:00 | Memory error count 45 | ok', {
+    origin: 'DMESG',
+  });
+  assert.equal((await claim(hostRow, 'The memory count was 45.')).status, 'VALID');
+  const alone = unparsedOnly('L3: 12 | 10:00:00 | Memory error count | 45 | ok');
+  assert.ok(
+    !(await claim(alone, 'Memory item 45 was listed.')).codes.includes('FABRICATED_MEASUREMENT'),
+  );
   const notAnId = unparsedOnly('L3: Memory 45 | 05/01/2024 | 10:00:00 | Sensor | ok | Asserted');
   const r = await claim(notAnId, 'Measured memory value 45.');
   assert.ok(!r.codes.includes('FABRICATED_MEASUREMENT'), JSON.stringify(r));

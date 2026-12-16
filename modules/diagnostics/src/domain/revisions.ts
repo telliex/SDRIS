@@ -72,9 +72,22 @@
  * character or a cut that touches a numeral with U+FFFD and the lexer treats that numeral, and every operand connected to it, as one
  * unsupported lexeme; RPM and IOPS are rates; and a SEL row with a placeholder date, an over-wide hexadecimal id or a lost date and clock is
  * suspect, while a row that only has the front of a SEL row supplies a reading only from a value alone in its own cell.
+ *
+ * /20 (AI-01R-F18) adds source and claim provenance: ONE label authority (`labels.ts`) decides every source route, so an explicit cue
+ * (`Measured DTS 24 V`, `Measured Foo 24 V`) is held to the same registered quantity and unit as an assignment; a measurement carries a
+ * candidate-bound factual status (negated, unavailable, rejected, hypothetical, simulated, estimated, predicted) and a status word that
+ * belongs to it withholds it on every route, while a negator inside a prepositional phrase (`with no errors`, `at no load`) and a status
+ * word in another clause or on the next field do not; source and claim text share one numeric grammar (spaces, brackets, signs, the
+ * fraction and division slashes, hidden characters, the operand of `of`) and the claim is marked for hidden characters like the source;
+ * the last clause of a row that ends in a cut marker grounds nothing; one gate admits every numeric role (reading, count, threshold,
+ * reference, role-less, hexadecimal) from a SEL-shaped row, a damaged date is recognised whatever the record id, and a row that only has
+ * the front of a SEL row grounds a value alone in its own cell, for every role (the F6 N5-B embedded count no longer grounds); a CLAIM
+ * that asserts a grounded number with a negated, unavailable, hypothetical or estimated status is rejected as an unsupported quantity
+ * role; and a numeric date in a factual observation or summary is an unsupported expression (AI-01 v1 does not validate factual
+ * event-date assertions).
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/19';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/20';

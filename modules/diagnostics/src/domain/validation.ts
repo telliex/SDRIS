@@ -17,6 +17,7 @@ import {
 } from './output';
 import { assessProse } from './prose-safety';
 import { admitsReading, aloneInCell } from './reading-admission';
+import { claimNumericText } from './sanitize';
 import { classifyRow, splitRows } from './source-structure';
 import { jsonStringLeaves, screenModelPayload, screenSensitiveContent } from './screening';
 
@@ -149,6 +150,40 @@ function scopeStrings(item: ManifestItem): string[] {
   return parts;
 }
 
+/**
+ * WP-D. A region that ends in an ellipsis may have been CUT, by the Evidence excerpt builder (300 characters per line) or by the local
+ * 600-character item cap; an authored `24...` cannot be told apart from a cut. What lies in its LAST clause is incomplete: a numeral may
+ * be a fragment, a unit may be missing, and a negation, a status word or a dependent operand may have been lost after the cut. Every
+ * candidate that starts at or after the returned offset is withheld; earlier clauses, earlier sentences and other rows are intact.
+ * Returns `Infinity` when the region does not end in a cut marker. This is a heuristic, not proof of upstream truncation provenance.
+ */
+const CUT_MARKER = new RegExp(`${String.fromCodePoint(0x2026)}\\s*$`);
+const CLAUSE_END = /[.;,!?|](?=\s|$)|\b(?:and|but|whereas|while)\b/gi;
+function incompleteTerminalClause(regionText: string): number {
+  if (!CUT_MARKER.test(regionText)) return Number.POSITIVE_INFINITY;
+  let start = 0;
+  for (const m of regionText.matchAll(CLAUSE_END)) start = m.index + m[0].length;
+  return start;
+}
+
+/**
+ * The ONE source-index gate for every numeric role (READING, COUNT, THRESHOLD, REFERENCE, role-less and hexadecimal values), AI-01R-F18
+ * WP-D and WP-E. A candidate may enter the index only if
+ *  - it does not start in the incomplete terminal clause of a cut row, and
+ *  - in a row that has only the FRONT of a SEL row (`alignedOnly`: its fields cannot be told apart from SEL metadata) it is a value ALONE in
+ *    its own pipe cell, whatever its role.
+ * SEL_STRICT rows reach this gate with their event field only, and SEL_SUSPECT rows with no region at all (see `classifyRow`).
+ */
+function mayGround(
+  classified: ReturnType<typeof classifyRow>,
+  regionText: string,
+  span: readonly [number, number],
+  terminalStart: number,
+): boolean {
+  if (span[0] >= terminalStart) return false;
+  return classified.alignedOnly !== true || aloneInCell(regionText, span);
+}
+
 /** A row that ends in a sign (supported or not), possibly followed by opening brackets, hands it to the next row's first number. */
 const SIGN_THEN_OPENER = /[+\-\u2212\p{Pd}\u00B1\u2213][\s([{]*$/u;
 
@@ -170,6 +205,7 @@ function sourceQuantities(item: ManifestItem): EntryWithValue[] {
     const classified = classifyRow(body, row.start);
     for (const region of classified.regions) {
       if (region.role === 'METADATA') continue;
+      const terminalStart = incompleteTerminalClause(region.text);
       const { measurements } = scanMeasurements(region.text, {
         continuesSign,
         ...(classified.kind === 'PLAIN' && nextText !== undefined ? { nextText } : {}),
@@ -193,14 +229,7 @@ function sourceQuantities(item: ManifestItem): EntryWithValue[] {
           quantity.role === 'UNKNOWN' &&
           admitsReading({ text: region.text, span: quantity.span, unit });
         const role = admitted ? 'READING' : quantity.role;
-        // F17: in a row that only has the front of a SEL row, a value embedded in a field cannot be told apart from SEL metadata: only a
-        // value alone in its own cell may supply a reading, a threshold or a reference.
-        if (
-          classified.alignedOnly === true &&
-          (role === 'READING' || role === 'THRESHOLD' || role === 'REFERENCE') &&
-          !aloneInCell(region.text, quantity.span)
-        )
-          continue;
+        if (!mayGround(classified, region.text, quantity.span, terminalStart)) continue;
         entries.push({
           value: quantity.value,
           source: item,
@@ -487,7 +516,11 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
   for (const field of fields) {
     const scope = scopeFor(field.keys);
     const cited = scope !== global;
-    const scan = scanMeasurements(field.text);
+    // F18 WP-C/WP-G: the claim passes the same numeral-integrity step as the source, and a numeric date in a factual claim is an
+    // unsupported expression (AI-01 v1 does not validate factual event-date assertions in generated observations).
+    const scan = scanMeasurements(claimNumericText(field.text), {
+      claimDates: field.role === 'observation' || field.path === '$.summary',
+    });
     if (scan.ambiguous.length > 0)
       add(
         'V04',
@@ -586,6 +619,29 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
           'UNIT_NOT_SUPPORTED_BY_EVIDENCE',
           field.path,
           'A value occurs in the evidence, but not with this unit; units are never inferred, normalised across dimensions or converted.',
+        );
+        continue;
+      }
+      // F18 WP-F: the number is grounded, but the claim ASSERTS it with a status that the evidence cannot support (`was not measured`,
+      // `was estimated at`, `unavailable`). Grounding comes first, so a missing value keeps its fabricated-measurement code. An
+      // observation is checked against every status word; a hypothesis keeps its uncertain language (negation and unavailability only);
+      // a recommendation does not assert an observation.
+      if (
+        field.role !== 'recommendation' &&
+        token.eligibility.state === 'UNDETERMINED' &&
+        (field.role === 'hypothesis'
+          ? /^(?:NEGATED|UNAVAILABLE)_READING$/.test(token.eligibility.reason)
+          : /^(?:NEGATED|UNAVAILABLE|HYPOTHETICAL|ESTIMATED)_READING$/.test(
+              token.eligibility.reason,
+            ))
+      ) {
+        add(
+          'V04',
+          'ERROR',
+          'GROUNDING',
+          'QUANTITY_ROLE_MISMATCH',
+          field.path,
+          'The cited evidence does not support the claimed quantity role.',
         );
         continue;
       }

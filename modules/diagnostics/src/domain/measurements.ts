@@ -4,6 +4,7 @@
  * units, `mb` is ambiguous (bits or bytes), and a bare `degrees` has no scale. Text is Unicode-NFKC-normalised first, so
  * full-width digits read as ASCII; other non-ASCII decimal digits are reported separately and rejected by the validator.
  */
+import { hintOfWord, isAmbiguousLabelWord, labelDimensions, labelFitsDimension } from './labels';
 export type QuantityRole = 'READING' | 'THRESHOLD' | 'REFERENCE' | 'METADATA' | 'UNKNOWN' | 'COUNT';
 export type Dimension =
   | 'DATA'
@@ -82,20 +83,6 @@ export function dimensionOfUnit(unit: string): Dimension | null {
   return 'OTHER';
 }
 
-/**
- * The dimensions a quantity word may legitimately be written with. `speed` is a rate or a frequency; every other word names one
- * dimension. A cue-bound reading whose unit measures something else (`Measured voltage 24 C`) is a contradiction, not a reading.
- */
-const HINT_ALLOWS: Partial<Record<Dimension, readonly Dimension[]>> = {
-  RATE: ['RATE', 'FREQUENCY'],
-};
-const unitContradictsHint = (hint: Dimension | null, unit: string): boolean => {
-  const dimension = dimensionOfUnit(unit);
-  if (hint === null || dimension === null || dimension === 'OTHER' || dimension === 'AMBIGUOUS')
-    return false;
-  return !(HINT_ALLOWS[hint] ?? [hint]).includes(dimension);
-};
-
 const ROLE_BEFORE: readonly [RegExp, QuantityRole][] = [
   [
     /^(threshold|limit|maximum|max|minimum|min|expected|target|setpoint|critical|warning|nominal)$/,
@@ -115,15 +102,6 @@ const COUNT_AFTER = /^(errors?|events?|occurrences?|times|corrected|uncorrectabl
 /** The bounded noun-assignment form of a count (`errors: 12`, `errors = 12`): the noun directly before the colon or equals sign. */
 const COUNT_ASSIGNMENT =
   /\b(?:errors?|events?|occurrences?|failures?|faults?|warnings?|retries)\s*[:=]\s*[([]?\s*$/i;
-const HINTS: readonly [RegExp, Dimension][] = [
-  [/^(latency|time|duration|delay|timeout|uptime|elapsed)$/, 'TIME'],
-  [/^(temp|temperature|thermal)$/, 'TEMPERATURE'],
-  [/^(volt|volts|voltage)$/, 'VOLTAGE'],
-  [/^(power|watt|watts)$/, 'POWER'],
-  [/^(throughput|bandwidth|rate|speed)$/, 'RATE'],
-  [/^(frequency|clock)$/, 'FREQUENCY'],
-  [/^(size|capacity)$/, 'DATA'],
-];
 
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z]+/g) ?? [];
 
@@ -132,33 +110,161 @@ const CLAUSE_SEPARATOR =
   /[|;]|\r\n|[\r\n\u2028\u2029]|[.,!?](?=\s|$)|[<>]=?|==|=(?=\s*(?:reading|threshold|reference)\b)|\b(?:and|but|whereas|while)\b/gi;
 
 /**
- * Polarity (AI-01R-F17). A measurement cue assigns READING only when the measurement AFFIRMS the value. Negators and value-negation
- * words are matched inside the same clause (clause separators already bound `before` and `after`); a contraction is ONE negator word
- * (`couldn't` reads as `never`, so the cue window is not widened; `n/a` reads as `unavailable`). This is a bounded lexical rule, not a negation engine: when a negator stands in
- * the cue's reach the candidate is withheld.
+ * Polarity words. A contraction is ONE negator word (`couldn't` reads as `never`, so a cue window is not widened), `n/a` reads as
+ * `not available` and `fail(ed) to` as `never`; the phrase `test value` is a hypothetical marker. This is a bounded lexical normalisation,
+ * not a negation engine.
  */
 const NEGATOR =
   /^(?:not|no|never|without|cannot|unable|fail|fails|failed|neither|nor|none|nothing|nobody)$/;
 const VALUE_NEGATION =
   /^(?:unavailable|unknown|missing|invalid|unreadable|undetermined|unmeasured|unmeasurable|unobserved)$/;
 const polarityWords = (text: string): string[] =>
-  wordsOf(text.replace(/\b\w+n['\u2019]t\b/gi, ' never ').replace(/\bn\/a\b/gi, ' unavailable'));
+  wordsOf(
+    text
+      .replace(/\b\w+n['’]t\b/gi, ' never ')
+      .replace(/\bn\/a\b/gi, ' not available ')
+      .replace(/\bfail(?:s|ed)?\s+to\b/gi, ' never ')
+      .replace(/\btest\s+(?:value|data|reading|input)s?\b/gi, ' hypothetical '),
+  );
 
-/** Whether a piece of text (a pipe cell next to a value, a tail) carries a negator or a value-negation word. */
+/** Whether a piece of text (a pipe cell next to a value, a label) carries a negator or a value-negation word. */
 export const negatesText = (text: string): boolean =>
-  polarityWords(text).some((word) => NEGATOR.test(word) || VALUE_NEGATION.test(word));
+  polarityWords(text).some(
+    (word) => NEGATOR.test(word) || VALUE_NEGATION.test(word) || familyReason(word) !== null,
+  );
+
+/**
+ * Whether a pipe CELL next to a value carries a status that is linked to it: a status cell (`not measured`, `n/a`, `estimated`) or a label
+ * that is itself negated (`No voltage`). A label that merely holds a negator inside a prepositional phrase (`Voltage at no load`) is not.
+ */
+export const isStatusCell = (text: string): boolean => statusBefore(text) !== null;
+
+/**
+ * Candidate-bound factual status (AI-01R-F18, WP-B). A measurement is a fact only when it is AFFIRMED: a status word that belongs to it
+ * (the value was not measured, is unavailable, rejected, hypothetical, simulated, estimated or predicted) makes it UNDETERMINED, sticky,
+ * whatever route would otherwise admit it. A status word belongs to a candidate only through a bounded structure, never because it
+ * merely stands in the same clause:
+ *  - BEFORE the value (inside its clause and after the previous candidate): any negator not inside a prepositional phrase (`at no load`
+ *    does not negate `measured voltage 24 V`, `No device ... measured voltage 24 V` does), and any status word;
+ *  - AFTER the value, up to the first preposition that does not introduce a support word (`with no errors` and `at no load` end the
+ *    zone; `without a measured value` does not), a parenthesis that holds another number, or the next quantity word: a predicate negator
+ *    (`was not measured`, `: not available`, `(not measured)`), a quantifier negator followed by a support word, and any status word that
+ *    does not pre-modify the next field (`estimated current 3A` belongs to the 3A, not to the value before it);
+ *  - `Measured voltage 24 V, estimated current 3A` and every other clause boundary keep their own candidates independent.
+ * Words are matched exactly; `calculated` and `computed` are NOT status words (firmware-computed readings are readings), and the modal
+ * verbs `may`, `might`, `could` and `should` are not either (hypotheses and logs use them freely): only `would` and `if` are.
+ */
+const NEGATION_WORD = /^(?:not|no|never|without|cannot|unable|neither|nor|none|nothing|nobody)$/;
+const QUANTIFIER_NEGATOR = /^(?:no|none|nothing|nobody|neither|nor|without)$/;
+const STATUS_FAMILIES: readonly (readonly [RegExp, string])[] = [
+  [
+    /^(?:unavailable|unknown|missing|invalid|unreadable|undetermined|unmeasured|unmeasurable|unobserved|rejected|discarded|ignored|bogus|corrupt|corrupted|erroneous)$/,
+    'UNAVAILABLE_READING',
+  ],
+  [
+    /^(?:hypothetical|hypothetically|assumed|presumed|simulated|simulation|emulated|mock|mocked|fake|dummy|placeholder|example|illustrative|would|if|suppose)$/,
+    'HYPOTHETICAL_READING',
+  ],
+  [
+    /^(?:estimated|estimate|predicted|forecast|projected|extrapolated|inferred|guessed|approximated)$/,
+    'ESTIMATED_READING',
+  ],
+];
+const PREPOSITION =
+  /^(?:at|with|without|under|for|in|on|during|from|after|before|near|via|across|than|of|by|per|within|around)$/;
+const SUPPORT_WORD =
+  /^(?:measured|observed|read|reading|recorded|reported|available|valid|real|actual|confirmed|verified|detected|taken|obtained|captured|logged)$/;
+const familyReason = (word: string): string | null =>
+  STATUS_FAMILIES.find(([re]) => re.test(word))?.[1] ?? null;
+const isQuantityWord = (word: string): boolean => hintOfWord(word) !== null;
+
+function statusBefore(text: string): string | null {
+  const words = polarityWords(text);
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i] as string;
+    if (NEGATION_WORD.test(word)) {
+      // `at no load`, `with no errors`: the negator belongs to the phrase, not to the measurement.
+      const previous = words[i - 1] ?? '';
+      if (PREPOSITION.test(previous) && word !== 'without') continue;
+      return 'NEGATED_READING';
+    }
+    const reason = familyReason(word);
+    if (reason !== null) return reason;
+  }
+  return null;
+}
+
+function statusAfter(text: string, endsAtCandidate: boolean): string | null {
+  // A parenthesis still open where the zone ends because the NEXT candidate begins (`(simulated 5 W)`) describes that candidate. (Digits of
+  // a candidate never remain in the masked text, so a closed parenthesis cannot hold a number here.)
+  const words = polarityWords(endsAtCandidate ? text.replace(/[([{][^)\]}]*$/, ' ') : text);
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i] as string;
+    const support = words.slice(i + 1, i + 4).some((w) => SUPPORT_WORD.test(w));
+    if (PREPOSITION.test(word) && !support) return null;
+    if (isQuantityWord(word)) return null;
+    if (NEGATION_WORD.test(word)) {
+      if (!QUANTIFIER_NEGATOR.test(word) || support) return 'NEGATED_READING';
+      continue;
+    }
+    const reason = familyReason(word);
+    // A status word that pre-modifies the next field (`estimated current 3A`) is not about the value before it.
+    if (reason !== null && !isQuantityWord(words[i + 1] ?? '')) return reason;
+  }
+  return null;
+}
+
+/** Cue words, filler words and the label the words between an explicit cue and its number must name. */
+const CUE_WORD = /^(?:actual|measured|reading|observed|read|transferred)$/;
+const LABEL_FILLER =
+  /^(?:a|an|the|of|at|on|in|for|by|from|as|to|is|was|are|were|it|that|this|about|approximately|value|values|reading|readings|level|levels)$/;
+const nameTokens = (text: string): string[] => text.toLowerCase().match(/[a-z][a-z0-9_-]*/g) ?? [];
+
+/**
+ * WP-A. The label of an explicit cue-bound reading: the words between the last cue and the number must name a REGISTERED quantity that
+ * the unit measures. No label word (`Measured 24 V`) leaves the unit to decide. An unregistered word alone (`Measured Foo 24 V`) names
+ * nothing and fails closed; a registered word the unit contradicts (`Measured DTS 24 V`) is a contradiction. A cue AFTER the number
+ * (`DTS 24 V measured`) withholds only a registered contradiction.
+ */
+function cueLabelReason(before: string, unit: string, cueBefore: boolean): string | null {
+  const unitDimension = dimensionOfUnit(unit);
+  if (
+    unit === '' ||
+    unitDimension === null ||
+    unitDimension === 'OTHER' ||
+    unitDimension === 'AMBIGUOUS'
+  )
+    return null;
+  const tokens = nameTokens(before);
+  let words: string[];
+  if (cueBefore) {
+    const cue = tokens.map((t) => CUE_WORD.test(t)).lastIndexOf(true);
+    words = tokens.slice(cue + 1).filter((t) => !LABEL_FILLER.test(t));
+  } else words = tokens.slice(-3).filter((t) => !LABEL_FILLER.test(t) && !CUE_WORD.test(t));
+  // `Temperature measured 48 V`: the label may stand BEFORE the cue. It can contradict the unit but is never required.
+  let labelBeforeCue = false;
+  if (cueBefore && words.length === 0) {
+    const cue = tokens.map((t) => CUE_WORD.test(t)).lastIndexOf(true);
+    words = tokens.slice(Math.max(0, cue - 3), cue).filter((t) => !LABEL_FILLER.test(t));
+    labelBeforeCue = true;
+  }
+  // An ambiguous word (`load`, `rail`, `usage`) decides only when no other registered word names the quantity (`voltage at no load`).
+  const registered = words.filter((t) => labelDimensions(t) !== null);
+  const decisive = registered.filter((t) => !isAmbiguousLabelWord(t));
+  const last = (decisive.length > 0 ? decisive : registered).at(-1);
+  if (last !== undefined)
+    return labelFitsDimension(last, unitDimension) ? null : 'LABEL_UNIT_CONFLICT';
+  return cueBefore && !labelBeforeCue && words.length > 0 ? 'LABEL_UNKNOWN' : null;
+}
 
 function roleAndHint(
   before: string,
   after: string,
-  afterAll: string = after,
 ): {
   role: QuantityRole;
   hint: Dimension | null;
-  /** The hint taken from the words BEFORE the number only (the quantity the number is labelled with). */
-  hintBefore: Dimension | null;
-  /** A measurement cue assigned READING but a negator governs it: the value was not measured, observed or recorded. */
-  negated: boolean;
+  /** The explicit measurement cue stands BEFORE the number. */
+  cueBefore: boolean;
 } {
   const prev = polarityWords(before).slice(-3).reverse();
   const next = polarityWords(after).slice(0, 4);
@@ -174,34 +280,8 @@ function roleAndHint(
         (COUNT_ASSIGNMENT.test(before) || next.slice(0, 2).some((word) => COUNT_AFTER.test(word))
           ? 'COUNT'
           : 'UNKNOWN'));
-  const hintBefore =
-    prev.map((word) => HINTS.find(([re]) => re.test(word))?.[1]).find(Boolean) ?? null;
-  const hint =
-    [...prev, ...next.slice(0, 2)]
-      .map((word) => HINTS.find(([re]) => re.test(word))?.[1])
-      .find(Boolean) ?? null;
-  // Polarity. A cue BEFORE the number is negated by a negator among the words before it (`No measured voltage 24 V`, `Measured not
-  // 24 V`) or by a negator or value-negation word right after the value (`24 V: not available`, `24 V (not measured)`). A cue AFTER
-  // the number is negated by a negator before the cue (`24 V was not measured`, `could not be measured`, `without a measured value`)
-  // or directly before the number (`No 24 V measured`).
-  let negated = false;
-  if (role === 'READING') {
-    if (beforeRole === 'READING')
-      negated =
-        polarityWords(before)
-          .slice(-5)
-          .some((word) => NEGATOR.test(word)) ||
-        polarityWords(afterAll)
-          .slice(0, 3)
-          .some((word) => NEGATOR.test(word) || VALUE_NEGATION.test(word));
-    else {
-      const cue = next.findIndex((word) => ROLE_AFTER.some(([re]) => re.test(word)));
-      negated =
-        next.slice(0, Math.max(cue, 0)).some((word) => NEGATOR.test(word)) ||
-        prev.slice(0, 2).some((word) => NEGATOR.test(word));
-    }
-  }
-  return { role, hint, hintBefore, negated };
+  const hint = [...prev, ...next.slice(0, 2)].map((word) => hintOfWord(word)).find(Boolean) ?? null;
+  return { role, hint, cueBefore: beforeRole === 'READING' };
 }
 
 const END = '(?![A-Za-z0-9])';
@@ -417,23 +497,32 @@ const NUM = /\d+(?:[.,:]\d+)*/g;
  * whole so no shorter number is ever read from it. An exponent marker directly followed by letters (`24eV`) is not an exponent.
  */
 const SCIENTIFIC = /(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*[eE](?:[+-]\d*|\d+(?!\d)|(?![A-Za-z0-9_]))/g;
-/** A fraction written with the fraction slash (U+2044 or U+2215 between two numbers): unsupported, never two numbers. */
-const FRACTION_SLASH = /\d+(?:[.,]\d+)*\s?[\u2044\u2215]\s?\d+(?:[.,]\d+)*/g;
 /**
- * A fraction or ratio written with an ASCII slash between two numbers (`1/4`, `12/24`, `3/4`, a longer chain `10/100/1000`), with or
- * without ONE space on each side of the slash (`1 / 4`): ONE unsupported lexeme, never two numbers (`1/4 V` must not leave a
- * grounding-eligible `4 V`). The slash must have digits on both sides, and the lexeme must not continue a word, a path or a version
- * (`Fan1/2`, `/dev/nvme0n1`, `v1.2/3`): a unit (`MB/s`, `GT/s`), a hardware name (`DIMM_A1/DIMM_B1`) and a path have a letter on one
- * side and are untouched. A date is recognised first ({@link SLASH_DATE}).
+ * The slash class of a fraction: the ASCII solidus, the fraction slash (U+2044) and the division slash (U+2215); the full-width solidus
+ * (U+FF0F) is NFKC-normalised to the ASCII one before the scan.
  */
-const FRACTION_ASCII = /(?<![\w./])\d+(?:[.,]\d+)*(?:\s?\/\s?\d+(?:[.,]\d+)*)+(?![\d/])/g;
+const SLASHES = `/${String.fromCodePoint(0x2044)}${String.fromCodePoint(0x2215)}`;
+/** One operand of a numeric expression: a number with an optional sign and one optional bracket on each side (`+8`, `(4)`, `[-2.5]`). */
+const OPERAND = String.raw`[([{]?[+-]?\d+(?:[.,]\d+)*[)\]}]?`;
+/**
+ * A fraction or ratio between two or more operands (`1/4`, `1 / 4`, `1  /  4`, `1 / (4)`, `(1)/4`, the fraction slash, the division slash,
+ * `10/100/1000`): ONE unsupported lexeme, never several numbers (`1/4 V` must not leave a grounding-eligible `4 V`). Up to three spaces
+ * may stand on either side of the slash. The lexeme must not continue a word, a path or a version (`Fan1/2`, `/dev/nvme0n1`, `v1.2/3`):
+ * a unit (`MB/s`, `GT/s`), a hardware name (`DIMM_A1/DIMM_B1`) and a path have a letter on one side and are untouched. A date is
+ * recognised first ({@link SLASH_DATE}). The SAME grammar reads source text and claim text (F18 WP-C).
+ */
+const FRACTION = new RegExp(
+  String.raw`(?<![\w./])${OPERAND}(?:\s{0,3}[${SLASHES}]\s{0,3}${OPERAND})+(?![\d/])`,
+  'g',
+);
 /** A ratio written in words (`3 out of 4`): ONE unsupported lexeme, like a slash fraction. */
 const RATIO_WORDS = /(?<![\w./])\d+(?:[.,]\d+)*\s+out\s+of\s+\d+(?:[.,]\d+)*(?![\d/])/gi;
 /**
  * The operand a fraction depends on (`3/4 of 8 GB`, `3 out of 4 of 8 GB`): the number after `of` belongs to the unsupported
  * expression, so `8 GB` can never ground a claim on its own.
  */
-const DEPENDENT_OPERAND = /^\s+(?:out\s+)?of\s+(?=\d)/i;
+const DEPENDENT_OPERAND =
+  /^\s+(?:out\s+)?of\s+(?:(?:the|about|around|approximately|roughly|a|an)\s+)?[([{]?\s?[+-]?\s?(?=\d)/i;
 /** A slash-separated date (`12/13/2026`, `2026/12/13`): a date, not three numbers. Recognised before fractions. */
 const SLASH_DATE = /(?<![\w./])(?:\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}\/\d{1,2}\/\d{1,2})(?![\w/])/g;
 /**
@@ -502,9 +591,9 @@ function normalizedSource(input: string) {
   };
 }
 
-const QUANTITY_LABELS = [...HINTS, ...ROLE_BEFORE];
 const isQuantityLabel = (label: string | undefined): boolean =>
-  label !== undefined && QUANTITY_LABELS.some(([pattern]) => pattern.test(label));
+  label !== undefined &&
+  (hintOfWord(label) !== null || ROLE_BEFORE.some(([pattern]) => pattern.test(label)));
 const mask = (text: string, pattern: RegExp): string =>
   text.replace(pattern, (m) => ' '.repeat(m.length));
 
@@ -556,7 +645,16 @@ type Plan =
       readonly neighbor: boolean;
     };
 
+/** Dates written as numbers in a CLAIM (`2026-12-13`, `13-12-2026`): never grounded, never validated (F18 WP-G). */
+const CLAIM_ISO_DATE = /(?<![\w./-])\d{4}-\d{1,2}-\d{1,2}(?!\d)/g;
+const CLAIM_DMY_DATE = /(?<![\w./-])\d{1,2}-\d{1,2}-\d{4}(?!\d)/g;
+
 export interface ScanOptions {
+  /**
+   * The text is a FACTUAL CLAIM whose dates cannot be verified (AI-01 v1 does not validate factual event-date assertions): a numeric date
+   * in it (slash, ISO or day-month-year with dashes) is ONE unsupported lexeme, never date metadata and never its component numbers.
+   */
+  readonly claimDates?: boolean;
   /** The text continues a previous row that ended in a sign: a number that opens this text has an unknown sign. */
   readonly continuesSign?: boolean;
   /**
@@ -590,11 +688,22 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     [PCI_ADDRESS, 'PCI_ADDRESS'],
     [MAC_ADDRESS, 'MAC_ADDRESS'],
     [SLASH_DATE, 'DATE'],
+    ...(options.claimDates === true
+      ? ([
+          [CLAIM_ISO_DATE, 'DATE'],
+          [CLAIM_DMY_DATE, 'DATE'],
+        ] as const)
+      : []),
   ] as const) {
     for (const m of masked.matchAll(pattern)) {
       const end = m.index + m[0].length;
       // A slash date with a unit written after it (`12/13/2026 V`) is a number used as a measurement, not date metadata (F17).
-      if (kind === 'DATE' && unitAfter(masked.slice(end)).length > 0)
+      if (kind === 'DATE' && options.claimDates === true)
+        candidate('UNSUPPORTED', 'CLAIMED_DATE', m.index, end, 'NONE', {
+          state: 'UNDETERMINED',
+          reason: 'CLAIMED_DATE',
+        });
+      else if (kind === 'DATE' && unitAfter(masked.slice(end)).length > 0)
         candidate('UNSUPPORTED', 'DATE_WITH_UNIT', m.index, end, 'NONE', {
           state: 'UNDETERMINED',
           reason: 'DATE_WITH_UNIT',
@@ -618,9 +727,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
   for (const m of masked.matchAll(/\p{Nd}/gu))
     if (m[0].charCodeAt(0) > 127 && !(compat?.[m.index] ?? false))
       seeds.push([m.index, m.index + m[0].length, 'NON_ASCII_NUMERAL']);
-  for (const m of masked.matchAll(FRACTION_SLASH))
-    seeds.push([m.index, m.index + m[0].length, 'FRACTION_SYNTAX']);
-  for (const m of masked.matchAll(FRACTION_ASCII))
+  for (const m of masked.matchAll(FRACTION))
     seeds.push([m.index, m.index + m[0].length, 'FRACTION_SYNTAX']);
   for (const m of masked.matchAll(RATIO_WORDS))
     seeds.push([m.index, m.index + m[0].length, 'RATIO_SYNTAX']);
@@ -629,7 +736,8 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     seeds.push([m.index, m.index + 1, 'TAINTED_NUMERAL']);
   seeds.sort((a, b) => a[0] - b[0]);
   const numeralChar = /[\d.,\u2044\u2215\uFFFD]/;
-  const slashStep = /^\s?[/\u2044\u2215]\s?/;
+  const slashStep = new RegExp(String.raw`^\s{0,3}[${SLASHES}]\s{0,3}[([{+-]?`);
+  const slashBack = new RegExp(String.raw`[([{+-]?\s{0,3}[${SLASHES}]\s{0,3}$`);
   const lexemes: [number, number, string][] = [];
   for (const [seedStart, seedEnd, kind] of seeds) {
     if (/^\s*$/.test(masked.slice(seedStart, seedEnd))) continue;
@@ -647,18 +755,22 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
         b += 1;
         grown = true;
       }
-      const right = slashStep.exec(masked.slice(b, b + 4));
+      const right = slashStep.exec(masked.slice(b, b + 9));
       if (right !== null && /[\d\uFFFD]/.test(masked[b + right[0].length] ?? '')) {
         b += right[0].length;
         grown = true;
       }
-      const left = /\s?[/\u2044\u2215]\s?$/.exec(masked.slice(Math.max(0, a - 3), a));
+      const left = slashBack.exec(masked.slice(Math.max(0, a - 8), a));
       if (left !== null && /[\d\uFFFD]/.test(masked[a - left[0].length - 1] ?? '')) {
         a -= left[0].length;
         grown = true;
       }
+      if (!grown && /^[)\]}]/.test(masked[b] ?? '') && /[([{]/.test(masked.slice(a, b))) {
+        b += 1;
+        grown = true;
+      }
       if (!grown && /FRACTION|RATIO|COMPATIBILITY/.test(kind)) {
-        const operand = DEPENDENT_OPERAND.exec(masked.slice(b, b + 12));
+        const operand = DEPENDENT_OPERAND.exec(masked.slice(b, b + 40));
         if (operand !== null && /\d/.test(masked[b + operand[0].length] ?? '')) {
           b += operand[0].length;
           grown = true;
@@ -984,10 +1096,13 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     const nextStart = next === undefined ? windowEnd : measureStart(next);
     // Before and after the same number must not compete for another number's prefix.
     const after = masked.slice(unitEnd, Math.min(nextStart, unitEnd + 40, windowEnd));
-    const { negated, hintBefore, ...context } = roleAndHint(
+    const beforeText = masked.slice(
+      Math.max(previousEnd, windowStart, plan.start - 200),
+      plan.start,
+    );
+    const { cueBefore, ...context } = roleAndHint(
       masked.slice(Math.max(previousEnd, windowStart, plan.start - 48), plan.start),
       next !== undefined && !/^\s+(?:was|is|were|are)\b/i.test(after) ? '' : after,
-      after,
     );
     const [hardStart, hardEnd, following] = hardWindow(plan.start, unitEnd);
     const identity = eligibilityOf(
@@ -997,15 +1112,27 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       masked.slice(unitEnd, hardEnd),
       following,
     );
-    // F17: an identifier verdict stays as it is; otherwise a negated cue or a cue-bound reading whose unit contradicts the quantity it
-    // names (`Measured voltage 24 C`) is withheld, and the verdict is sticky (nothing downstream may promote it).
+    // F17/F18: an identifier verdict stays as it is. Otherwise a status word that BELONGS to the measurement (negated, unavailable,
+    // hypothetical, estimated) or an explicit cue whose label is unregistered or contradicted by the unit withholds it, and the verdict
+    // is sticky: nothing downstream may promote it. Status applies to a candidate that carries a unit or a role (a bare record number
+    // such as `Slot 2 failed` is not a status-bearing assertion).
+    const statusReason =
+      unit !== '' || context.role !== 'UNKNOWN'
+        ? (statusBefore(beforeText) ??
+          statusAfter(
+            masked.slice(unitEnd, Math.min(nextStart, windowEnd, unitEnd + 200)),
+            next !== undefined,
+          ))
+        : null;
+    const labelReason =
+      context.role === 'READING' ? cueLabelReason(beforeText, unit, cueBefore) : null;
     const eligibility: SourceEligibility =
       identity.state !== 'ELIGIBLE'
         ? identity
-        : negated
-          ? { state: 'UNDETERMINED', reason: 'NEGATED_READING' }
-          : context.role === 'READING' && unitContradictsHint(hintBefore, unit)
-            ? { state: 'UNDETERMINED', reason: 'LABEL_UNIT_CONFLICT' }
+        : statusReason !== null
+          ? { state: 'UNDETERMINED', reason: statusReason }
+          : labelReason !== null
+            ? { state: 'UNDETERMINED', reason: labelReason }
             : identity;
     const span = sourceSpan(plan.start, unitEnd);
     found.push({

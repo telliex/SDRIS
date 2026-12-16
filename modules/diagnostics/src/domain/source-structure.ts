@@ -195,12 +195,20 @@ export function classifyRow(row: string, start: number): ClassifiedRow {
     cells.length >= 5 &&
     (dateField === '' || DATE_PLACEHOLDER.test(dateField)) &&
     afterField === '';
+  // F18 WP-E: a date-shaped field that holds placeholder characters (`2026-XX-13`, `??/??/2026`) is a damaged SEL date whatever the record
+  // id looks like. An ordinary date written without padding (`2026-1-13`) holds no placeholder and is not damaged.
+  const damagedDate =
+    idIndex >= 0 &&
+    dateLike(dateField) &&
+    !SEL_DATE.test(dateField) &&
+    /[X?*_]{2}/i.test(dateField);
   const strong = [
     idIndex >= 0 && HEX_ID_ANY_WIDTH.test(idText),
     SEL_DATE.test(dateField),
     cues.direction,
     cues.sensor,
     lostDateAndClock,
+    damagedDate,
   ].filter(Boolean).length;
   // Date-independent route (F16). The Date column is ONE cue, never a precondition: a row that lost its date, carries `Unknown`, or
   // has an over-wide record id still carries the other SEL cues. The second field may then be empty, date-shaped, `Unknown` or

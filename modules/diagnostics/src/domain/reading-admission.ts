@@ -21,68 +21,19 @@
  * INELIGIBLE or UNDETERMINED one.
  */
 
-import { dimensionOfUnit, negatesText, type Dimension } from './measurements';
+import { labelDimensions, labelFitsDimension } from './labels';
+import { dimensionOfUnit, isStatusCell } from './measurements';
 
 /** The quantity words a tail may introduce as the NEXT labelled field of the same line (`temp 71 C volt 12.1 V time 812.3 s`). */
 const DIMENSION_NOUN =
   '(?:temp(?:erature)?|volts?|voltage|latency|time|duration|power|frequency|throughput|bandwidth|size|capacity)';
 
-/**
- * The closed registry of measurement labels (AI-01R-F17, WP1). A label establishes a measurement role ONLY when its last word names a
- * quantity AND the unit written with the value measures that quantity. `Foo: 24 V`, `Rack 24 V` and `x = 24 V` name nothing that a
- * voltage is the value of; `Temperature: 24 V` names a quantity the unit contradicts. An unknown label fails closed.
- *
- * The registry is internal (no public type). Ambiguous words (`speed`, `load`, `rail`, `power`, `capacity`) are listed with the
- * narrowest dimensions they can legitimately carry, so they ground a reading only with a compatible unit.
- */
-const LABEL_FAMILIES: readonly (readonly [RegExp, readonly Dimension[]])[] = [
-  [
-    /^(?:volts?|voltage|vcore|vcc[a-z]*|vdd[a-z]*|vddq|vbat|vin|vout|vsa|vpp|vtt|vbus|vref|rail)$/i,
-    ['VOLTAGE'],
-  ],
-  [
-    /^(?:temps?|temperature|thermal|dts|tj|tcase|tctl|tdie|inlet|exhaust|ambient)$/i,
-    ['TEMPERATURE'],
-  ],
-  [/^(?:power|pwr|watts?|wattage)$/i, ['POWER']],
-  [/^(?:current|amps?|amperage|iout)$/i, ['CURRENT']],
-  [/^(?:time|duration|latency|uptime|delay|timeout|elapsed)$/i, ['TIME']],
-  [/^(?:throughput|bandwidth|rate)$/i, ['RATE']],
-  [/^speed$/i, ['RATE', 'FREQUENCY']],
-  [/^(?:frequency|freq|clock)$/i, ['FREQUENCY']],
-  [/^(?:size|capacity)$/i, ['DATA']],
-  [/^(?:load|utili[sz]ation|usage)$/i, ['PERCENT']],
-];
-const LAST_WORD = /([A-Za-z][A-Za-z0-9_-]*)\s*[:=]?\s*$/;
-const familyOf = (word: string): readonly Dimension[] | null =>
-  LABEL_FAMILIES.find(([pattern]) => pattern.test(word))?.[1] ?? null;
-
-/**
- * The dimensions the LAST word of a label names, or null when the label names no registered quantity. A hardware sensor name written as one
- * token (`P0_DTS_Margin`, `CPU-Temp`) names the quantity of its registered parts, provided they all name the SAME dimensions: a part that
- * is not registered is part of the name, and two different quantities in one name (`Temp_Volt`) name none.
- */
-export function labelDimensions(label: string): readonly Dimension[] | null {
-  const word = LAST_WORD.exec(label.trim())?.[1];
-  if (word === undefined) return null;
-  const whole = familyOf(word);
-  if (whole !== null) return whole;
-  const named = word
-    .split(/[_-]/)
-    .map(familyOf)
-    .filter((dimensions): dimensions is readonly Dimension[] => dimensions !== null);
-  const first = named[0];
-  if (first === undefined || named.some((dimensions) => dimensions.join() !== first.join()))
-    return null;
-  return first;
-}
-
-/** Whether the label names a quantity that the unit measures. */
-export function labelFitsUnit(label: string, unit: string): boolean {
-  const dimensions = labelDimensions(label);
-  const measured = dimensionOfUnit(unit);
-  return dimensions !== null && measured !== null && dimensions.includes(measured);
-}
+// The closed label registry lives in `labels.ts` (AI-01R-F18): one authority for every source route and for the claim-side hint.
+// In every admitted shape the label's LAST word must name a registered quantity that the unit measures (`labelFitsUnit`): the shape
+// alone never establishes a measurement, an unknown label fails closed, and a label whose quantity the unit contradicts is withheld.
+export { labelDimensions };
+const labelFitsUnit = (label: string, unit: string): boolean =>
+  labelFitsDimension(label, dimensionOfUnit(unit));
 
 /** A label that names a reference, a limit or a nameplate figure never names a reading. */
 const NON_READING_LABEL =
@@ -169,7 +120,7 @@ export function admitsReading({ text, span, unit }: ReadingAdmissionInput): bool
     const labels = [headCells.at(-2) ?? '', tailCells[1] ?? ''];
     if (labels.some((label) => NON_READING_LABEL.test(label))) return false;
     // F17: a neighbouring cell that negates (`not measured`, `n/a`, `unavailable`) says the value in this cell was not measured.
-    if (labels.some((label) => negatesText(label))) return false;
+    if (labels.some((label) => isStatusCell(label))) return false;
     return labels.some((label) => label.trim().length <= 60 && labelFitsUnit(label, unit));
   }
 
@@ -183,8 +134,6 @@ export function admitsReading({ text, span, unit }: ReadingAdmissionInput): bool
   if (tokens.length === 0 || tokens.length > 4) return false;
   if (NON_READING_LABEL.test(segment)) return false;
   if (tokens.some((token) => CLAUSE_WORD.test(token))) return false;
-  // F17: a label that carries a negator (`No voltage`, `Not measured voltage`) names an absent measurement, not a field.
-  if (negatesText(segment)) return false;
   const last = tokens.at(-1) as string;
   if (marker !== null) {
     // An explicit assignment: a bounded label that names the field, never ends in a digit or a slash (a fraction's numerator).

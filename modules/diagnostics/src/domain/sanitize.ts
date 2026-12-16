@@ -37,6 +37,14 @@ const NUMERAL_CHAR = /[\p{Nd}.,]/u;
  * and a numeral that the cut splits is followed by the same mark. The provider-facing text still has the invisible characters
  * removed; the mark only tells the grounding lexer that the numeral beside it is not a number the original text contained.
  */
+/**
+ * The numeral-integrity step shared by SOURCE and CLAIM text (F18 WP-C): an invisible or control run that touches a digit becomes the
+ * marker, and horizontal whitespace runs collapse to one space. Line breaks and every other character are kept, so a sign on its own
+ * line stays a separate row and no span is invented. Claim text is not otherwise sanitized.
+ */
+export const claimNumericText = (input: string): string =>
+  input.replace(NUMERAL_BREAK, NUMERAL_INTEGRITY_MARK).replace(/[ \t\u00a0]+/g, ' ');
+
 export function sanitizeText(input: string, maxChars: number): Sanitized {
   const cleaned = input
     .replace(NUMERAL_BREAK, NUMERAL_INTEGRITY_MARK)

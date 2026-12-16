@@ -658,14 +658,16 @@ test('F17 WP5: the F6 N5-B and F15 threshold rows keep their documented classifi
   const f15 = classifyRow('7A | Fan-1-A | 07:16:00 | PS1 | note', 0);
   assert.equal(f15.kind, 'PLAIN');
   assert.equal(f15.alignedOnly, true);
-  // F6 N5-B: the count in the second field is a COUNT (not a measurement) and is still evidence for a count claim.
+  // F6 N5-B: the row is still classified PLAIN, but it only has the front of a SEL row.
   const f6 = classifyRow('12 | Memory error count 45 | 10:00:00 | Sensor | ok | Asserted', 0);
   assert.equal(f6.kind, 'PLAIN');
+  assert.equal(f6.alignedOnly, true);
+  // F18 migration (Owner approved): before F18 the embedded count was not FABRICATED (it grounded the count claim); after F18 it is.
   const counted = await claim(
     'L5: 12 | Memory error count 45 | 10:00:00 | Sensor | ok | Asserted',
     'The memory count was 45.',
   );
-  assert.ok(!counted.codes.includes('FABRICATED_MEASUREMENT'), counted.issues.join());
+  assert.ok(counted.codes.includes('FABRICATED_MEASUREMENT'), counted.issues.join());
   // The same front with an embedded READING is withheld (the concrete false acceptance the classifier prevents); a value alone in its
   // own cell with a compatible label is kept (the legitimate behaviour that is NOT lost).
   await rejected(
@@ -717,9 +719,6 @@ test('F17 generated: no damaged SEL layout exposes a value that only the sensor 
       for (const clock of clocks)
         for (const sensor of sensors)
           for (const tail of tails) {
-            // Residual, documented in the F17 report: a NON-hexadecimal id together with a non-exact date (`ZZ | 2026-XX-13 | ...`) and no
-            // SEL-only syntax is the shape of the F15 plain-table pin (`Run | 2026-1-13 | 10:00:00 | Voltage | 12 V`) and stays PLAIN.
-            if (!/^[0-9a-f]+$/i.test(id) && date === '2026-XX-13') continue;
             const row = [id, date, clock, sensor, ...tail].join(' | ');
             const text = `L5: ${row}`;
             rows += 1;
@@ -776,9 +775,10 @@ test('F17 WP2: a label that carries a negator is not a measurement field (terse,
     'L5: Not voltage: 24 V',
     'L5: Never voltage = 24 V',
     "L5: Couldn't voltage 24 V",
-    'L5: No voltage | 24 V',
   ])
-    await rejected(source, V24, 'QUANTITY_ROLE_MISMATCH');
+    // F18: a negator linked to the value is now withheld by the candidate status (before F18: `QUANTITY_ROLE_MISMATCH` from the label).
+    await rejected(source, V24, 'FABRICATED_MEASUREMENT');
+  await rejected('L5: No voltage | 24 V', V24, 'QUANTITY_ROLE_MISMATCH');
   // Paired control: the same label without the negator.
   await valid('L5: Voltage 24 V', V24);
 });
