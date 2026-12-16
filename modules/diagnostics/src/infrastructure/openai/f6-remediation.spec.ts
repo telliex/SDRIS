@@ -287,9 +287,18 @@ test('N5-B: a six-field pipe row that is NOT a SEL row keeps every cell, and a S
     origin: 'DMESG',
   });
   assert.equal((await claim(hostRow, 'The memory count was 45.')).status, 'VALID');
+  // F21-C1 migration (Engineering Owner conditionally approved: strict quarantine of SEL-fronted rows whose field roles are unresolved).
+  // Fixture `12 | 10:00:00 | Memory error count | 45 | ok`: a SEL-shaped front without a date. Before: the value alone in its cell grounded
+  // (not FABRICATED). After: FABRICATED_MEASUREMENT. A plain table with the same cells keeps the capability.
   const alone = unparsedOnly('L3: 12 | 10:00:00 | Memory error count | 45 | ok');
   assert.ok(
-    !(await claim(alone, 'Memory item 45 was listed.')).codes.includes('FABRICATED_MEASUREMENT'),
+    (await claim(alone, 'Memory item 45 was listed.')).codes.includes('FABRICATED_MEASUREMENT'),
+  );
+  const plainAlone = unparsedOnly('L3: Host | 10:00:00 | Memory error count | 45 | ok');
+  assert.ok(
+    !(await claim(plainAlone, 'Memory item 45 was listed.')).codes.includes(
+      'FABRICATED_MEASUREMENT',
+    ),
   );
   const notAnId = unparsedOnly('L3: Memory 45 | 05/01/2024 | 10:00:00 | Sensor | ok | Asserted');
   const r = await claim(notAnId, 'Measured memory value 45.');

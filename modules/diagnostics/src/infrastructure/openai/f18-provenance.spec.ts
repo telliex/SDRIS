@@ -635,9 +635,18 @@ test('F18 WP-E: positive controls keep their capability, for every role where th
     'The device read 4890 MB on DIMM_A1.',
   );
   await valid('L5: Host | 10:00:00 | Memory error count 45 | ok', 'The memory count was 45.');
-  // A value alone in its own cell of an aligned-only row still grounds (a role-less number, or a reading with a compatible label).
+  // A unit-bearing reading alone in its own cell of an aligned-only row beside a compatible quantity label still grounds.
   await valid('L5: 7A | 07:16:00 | Voltage | 48 V | Discrete', 'Measured voltage 48 V.');
-  await valid('L5: 0A | 10:00:00 | Memory error count | 45 | ok', 'Memory item 45 was listed.');
+  // F21-C1 migration (Engineering Owner conditionally approved: strict quarantine of SEL-fronted rows whose field roles are unresolved).
+  // Fixture: a hexadecimal id and a clock open the row but there is no date, so `Memory error count` may be a sensor field and `45` an
+  // event field or a record number: no field role is proven. Before: VALID (role-less number). After: REJECTED, FABRICATED_MEASUREMENT.
+  await rejected(
+    'L5: 0A | 10:00:00 | Memory error count | 45 | ok',
+    'Memory item 45 was listed.',
+    'FABRICATED_MEASUREMENT',
+  );
+  // Positively structured control (the first cell is not a SEL id): the same cells keep the role-less number.
+  await valid('L5: Host | 10:00:00 | Memory error count | 45 | ok', 'Memory item 45 was listed.');
 });
 
 test('F18 WP-E: F6 N5-B contract migration (Owner approved): the embedded count no longer grounds a COUNT claim', async () => {
@@ -651,10 +660,23 @@ test('F18 WP-E: F6 N5-B contract migration (Owner approved): the embedded count 
     'L3: 12 | 05/01/2024 | 10:00:00 | Sensor | Memory error count 45 | Asserted',
     'The memory count was 45.',
   );
-  // A value alone in its own cell still grounds, as a role-less number only.
-  await valid('L3: 12 | 10:00:00 | Memory error count | 45 | ok', 'Memory item 45 was listed.');
+  // F21-C1 migration (Engineering Owner conditionally approved: strict quarantine of SEL-fronted rows whose field roles are unresolved).
+  // Fixture `12 | 10:00:00 | Memory error count | 45 | ok`: a SEL-shaped front (hexadecimal id, clock) without a date. Before: the value
+  // grounded as a role-less number and a COUNT claim was QUANTITY_ROLE_MISMATCH. After: neither grounds, both are FABRICATED_MEASUREMENT.
   await rejected(
     'L3: 12 | 10:00:00 | Memory error count | 45 | ok',
+    'Memory item 45 was listed.',
+    'FABRICATED_MEASUREMENT',
+  );
+  await rejected(
+    'L3: 12 | 10:00:00 | Memory error count | 45 | ok',
+    'The memory count was 45.',
+    'FABRICATED_MEASUREMENT',
+  );
+  // Positively structured control: a value alone in its own cell of a plain table still grounds, as a role-less number only.
+  await valid('L3: Host | 10:00:00 | Memory error count | 45 | ok', 'Memory item 45 was listed.');
+  await rejected(
+    'L3: Host | 10:00:00 | Memory error count | 45 | ok',
     'The memory count was 45.',
     'QUANTITY_ROLE_MISMATCH',
   );

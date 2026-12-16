@@ -606,12 +606,21 @@ test('F20 WP-5: compatible kinds keep their capability (paired positives)', asyn
   await valid('L5: Host | 10:00:00 | Address | 0x2C', hex);
   await valid('L5: Register | 0x2C', hex);
   await valid('L5: Code | 0x2C', hex);
-  await valid('L5: 7A | 07:16:00 | Address | 0x2C | note', hex);
+  // F21-C1 migration (Engineering Owner conditionally approved: strict quarantine of SEL-fronted rows whose field roles are unresolved).
+  // Fixture `7A | 07:16:00 | Address | 0x2C | note`: a hexadecimal id and a clock but no date, so `Address` may be the sensor field and
+  // `0x2C` the event field or a sensor number. Before: VALID. After: REJECTED, FABRICATED_MEASUREMENT. The plain control below is VALID.
+  await rejected('L5: 7A | 07:16:00 | Address | 0x2C | note', hex, 'FABRICATED_MEASUREMENT');
   await valid('L5: Rail | 07:16:00 | Voltage | 12 V', 'Measured voltage 12 V.');
   await valid('L5: Run | 2026-1-13 | 10:00:00 | Voltage | 12 V', 'Measured voltage 12 V.');
   await valid('L5: 7A | 07:16:00 | Voltage | 48 V | note', 'Measured voltage 48 V.');
   await valid('L5: 7A | 07:16:00 | 48 V | Voltage | note', 'Measured voltage 48 V.');
-  await valid('L5: 7A | 07:16:00 | Slot | 48 | note', 'The slot was 48.');
+  // Same migration: `7A | 07:16:00 | Slot | 48 | note`. Before: VALID. After: REJECTED, FABRICATED_MEASUREMENT.
+  await rejected(
+    'L5: 7A | 07:16:00 | Slot | 48 | note',
+    'The slot was 48.',
+    'FABRICATED_MEASUREMENT',
+  );
+  await valid('L5: Host | 10:00:00 | Slot | 48 | note', 'The slot was 48.');
   await valid(
     'L5: 7A | 2026-12-13 | 07:16:00 | PS1 | Voltage reading 48 V > threshold 50 V | Asserted',
     'The threshold was 50 V.',
@@ -621,13 +630,25 @@ test('F20 WP-5: compatible kinds keep their capability (paired positives)', asyn
     'The error count was 48.',
   );
   await valid('L5: Host | 10:00:00 | Memory error count 45 | ok', 'The memory count was 45.');
-  // DE2: a value next to a count noun is NOT promoted to a COUNT claim in F20.
+  // DE2: a value next to a count noun is NOT promoted to a COUNT claim in F20. F21-C1 migration (Owner approved): for the SEL-fronted fixture
+  // the value no longer grounds at all, so the code is FABRICATED_MEASUREMENT (was QUANTITY_ROLE_MISMATCH); the plain table keeps DE2.
   await rejected(
     'L3: 0A | 10:00:00 | Memory error count | 45 | ok',
     'The memory count was 45.',
+    'FABRICATED_MEASUREMENT',
+  );
+  await rejected(
+    'L3: Host | 10:00:00 | Memory error count | 45 | ok',
+    'The memory count was 45.',
     'QUANTITY_ROLE_MISMATCH',
   );
-  await valid('L3: 0A | 10:00:00 | Memory error count | 45 | ok', 'Memory item 45 was listed.');
+  // Same migration: `0A | 10:00:00 | Memory error count | 45 | ok`. Before: VALID (role-less). After: REJECTED, FABRICATED_MEASUREMENT.
+  await rejected(
+    'L3: 0A | 10:00:00 | Memory error count | 45 | ok',
+    'Memory item 45 was listed.',
+    'FABRICATED_MEASUREMENT',
+  );
+  await valid('L3: Host | 10:00:00 | Memory error count | 45 | ok', 'Memory item 45 was listed.');
 });
 
 test('F20 WP-5: generated kind x shape matrix', async () => {
@@ -644,14 +665,22 @@ test('F20 WP-5: generated kind x shape matrix', async () => {
     ['HEX', '0x2C', 'The device reported 0x2C.'],
     ['INT', '48', 'The slot was 48.'],
   ];
+  // F21-C1 migration (Engineering Owner conditionally approved: strict quarantine of SEL-fronted rows whose field roles are unresolved). The SEL-fronted row grounds none of these kinds
+  // (original fixtures preserved); the plain front keeps the F20 kind x shape expectations.
   for (const [label, accepts] of labels)
     for (const [shape, value, text] of shapes) {
-      const r = await inField(
+      const sel = await inField(
         `L5: 7A | 07:16:00 | ${label} | ${value} | note`,
         'observation',
         text,
       );
-      const grounded = !r.codes.includes('FABRICATED_MEASUREMENT');
+      assert.ok(sel.codes.includes('FABRICATED_MEASUREMENT'), `SEL front ${label} ${value}`);
+      const plain = await inField(
+        `L5: Host | 10:00:00 | ${label} | ${value} | note`,
+        'observation',
+        text,
+      );
+      const grounded = !plain.codes.includes('FABRICATED_MEASUREMENT');
       assert.equal(grounded, accepts.includes(shape), `${label} ${value}`);
     }
 });

@@ -114,10 +114,147 @@ const CLAUSE_SEPARATOR =
  * `not available` and `fail(ed) to` as `never`; the phrase `test value` is a hypothetical marker. This is a bounded lexical normalisation,
  * not a negation engine.
  */
-const NEGATOR =
-  /^(?:not|no|never|without|cannot|unable|fail|fails|failed|neither|nor|none|nothing|nobody)$/;
-const VALUE_NEGATION =
-  /^(?:unavailable|unknown|missing|invalid|unreadable|undetermined|unmeasured|unmeasurable|unobserved)$/;
+/**
+ * The factual-status vocabularies as data (AI-01R-F21-C1): the regular expressions below are built from these lists, and the status
+ * regression tests iterate every word of every list, so deleting one word is observable at the candidate, fact and runner boundaries.
+ */
+export const STATUS_VOCABULARY = {
+  negator: [
+    'not',
+    'no',
+    'never',
+    'without',
+    'cannot',
+    'unable',
+    'fail',
+    'fails',
+    'failed',
+    'neither',
+    'nor',
+    'none',
+    'nothing',
+    'nobody',
+  ],
+  valueNegation: [
+    'unavailable',
+    'unknown',
+    'missing',
+    'invalid',
+    'unreadable',
+    'undetermined',
+    'unmeasured',
+    'unmeasurable',
+    'unobserved',
+  ],
+  negationWord: [
+    'not',
+    'no',
+    'never',
+    'without',
+    'cannot',
+    'unable',
+    'neither',
+    'nor',
+    'none',
+    'nothing',
+    'nobody',
+  ],
+  quantifierNegator: ['no', 'none', 'nothing', 'nobody', 'neither', 'nor', 'without'],
+  unavailable: [
+    'unavailable',
+    'unknown',
+    'missing',
+    'invalid',
+    'unreadable',
+    'undetermined',
+    'unmeasured',
+    'unmeasurable',
+    'unobserved',
+    'rejected',
+    'discarded',
+    'ignored',
+    'bogus',
+    'corrupt',
+    'corrupted',
+    'erroneous',
+  ],
+  hypothetical: [
+    'hypothetical',
+    'hypothetically',
+    'assumed',
+    'presumed',
+    'simulated',
+    'simulation',
+    'emulated',
+    'mock',
+    'mocked',
+    'fake',
+    'dummy',
+    'placeholder',
+    'example',
+    'illustrative',
+    'would',
+    'if',
+    'suppose',
+  ],
+  estimated: [
+    'estimated',
+    'estimate',
+    'predicted',
+    'forecast',
+    'projected',
+    'extrapolated',
+    'inferred',
+    'guessed',
+    'approximated',
+  ],
+  preposition: [
+    'at',
+    'with',
+    'without',
+    'under',
+    'for',
+    'in',
+    'on',
+    'during',
+    'from',
+    'after',
+    'before',
+    'near',
+    'via',
+    'across',
+    'than',
+    'of',
+    'by',
+    'per',
+    'within',
+    'around',
+  ],
+  supportWord: [
+    'measured',
+    'observed',
+    'read',
+    'reading',
+    'recorded',
+    'reported',
+    'available',
+    'valid',
+    'real',
+    'actual',
+    'confirmed',
+    'verified',
+    'detected',
+    'taken',
+    'obtained',
+    'captured',
+    'logged',
+  ],
+} as const;
+const wordSet = (words: readonly string[]): RegExp => new RegExp(`^(?:${words.join('|')})$`);
+// `NEGATOR` and `VALUE_NEGATION` feed only `negatesText`, which has no caller (F21-C1 preflight): they cannot change any candidate, fact or
+// runner outcome. They are kept as they were; the status tests document their unreachability instead of asserting an end-to-end effect.
+const NEGATOR = wordSet(STATUS_VOCABULARY.negator);
+const VALUE_NEGATION = wordSet(STATUS_VOCABULARY.valueNegation);
 const polarityWords = (text: string): string[] =>
   wordsOf(
     text
@@ -154,26 +291,15 @@ export const isStatusCell = (text: string): boolean => statusBefore(text) !== nu
  * Words are matched exactly; `calculated` and `computed` are NOT status words (firmware-computed readings are readings), and the modal
  * verbs `may`, `might`, `could` and `should` are not either (hypotheses and logs use them freely): only `would` and `if` are.
  */
-const NEGATION_WORD = /^(?:not|no|never|without|cannot|unable|neither|nor|none|nothing|nobody)$/;
-const QUANTIFIER_NEGATOR = /^(?:no|none|nothing|nobody|neither|nor|without)$/;
+const NEGATION_WORD = wordSet(STATUS_VOCABULARY.negationWord);
+const QUANTIFIER_NEGATOR = wordSet(STATUS_VOCABULARY.quantifierNegator);
 const STATUS_FAMILIES: readonly (readonly [RegExp, string])[] = [
-  [
-    /^(?:unavailable|unknown|missing|invalid|unreadable|undetermined|unmeasured|unmeasurable|unobserved|rejected|discarded|ignored|bogus|corrupt|corrupted|erroneous)$/,
-    'UNAVAILABLE_READING',
-  ],
-  [
-    /^(?:hypothetical|hypothetically|assumed|presumed|simulated|simulation|emulated|mock|mocked|fake|dummy|placeholder|example|illustrative|would|if|suppose)$/,
-    'HYPOTHETICAL_READING',
-  ],
-  [
-    /^(?:estimated|estimate|predicted|forecast|projected|extrapolated|inferred|guessed|approximated)$/,
-    'ESTIMATED_READING',
-  ],
+  [wordSet(STATUS_VOCABULARY.unavailable), 'UNAVAILABLE_READING'],
+  [wordSet(STATUS_VOCABULARY.hypothetical), 'HYPOTHETICAL_READING'],
+  [wordSet(STATUS_VOCABULARY.estimated), 'ESTIMATED_READING'],
 ];
-const PREPOSITION =
-  /^(?:at|with|without|under|for|in|on|during|from|after|before|near|via|across|than|of|by|per|within|around)$/;
-const SUPPORT_WORD =
-  /^(?:measured|observed|read|reading|recorded|reported|available|valid|real|actual|confirmed|verified|detected|taken|obtained|captured|logged)$/;
+const PREPOSITION = wordSet(STATUS_VOCABULARY.preposition);
+const SUPPORT_WORD = wordSet(STATUS_VOCABULARY.supportWord);
 const familyReason = (word: string): string | null =>
   STATUS_FAMILIES.find(([re]) => re.test(word))?.[1] ?? null;
 const isQuantityWord = (word: string): boolean => hintOfWord(word) !== null;
@@ -576,7 +702,7 @@ const SCIENTIFIC = /(?<![A-Za-z0-9_.])\d+(?:[.,]\d+)*[eE](?:[+-]\d*|\d+(?!\d)|(?
 const OPERATOR_CHARS = new Set(
   [
     0x2f, 0x2044, 0x2215, 0x29f8, 0x2571, 0xff0f, 0xf7, 0x2236, 0x2797, 0xd7, 0x2715, 0x2716, 0x2a,
-    0xb7,
+    0xb7, 0x5e,
   ].map((c) => String.fromCodePoint(c)),
 );
 const CONNECTOR_CHAR = new RegExp(String.raw`[\s()[\]{}+\-${String.fromCodePoint(0xfffd)}]`);
@@ -592,13 +718,17 @@ function isTimesSign(m: string, j: number): boolean {
   while (after < m.length && /[\s([{+-]/.test(m[after] as string)) after += 1;
   return isDigitChar(m[before]) && isDigitChar(m[after]);
 }
+/** A `+` written between spaces is an addition operator; a sign attached to its number (`+5`) is not (AI-01R-F21-C1). */
+function isPlusOperator(m: string, j: number): boolean {
+  return m[j] === '+' && /\s/.test(m[j - 1] ?? '') && /\s/.test(m[j + 1] ?? '');
+}
 /** The index of the numeral that follows the run of connectors and operators that starts at `i` and holds an operator, or -1. */
 function operandAfter(m: string, i: number): number {
   let j = i;
   let operator = false;
   while (j < m.length) {
     const c = m[j] as string;
-    if (OPERATOR_CHARS.has(c) || isTimesSign(m, j)) operator = true;
+    if (OPERATOR_CHARS.has(c) || isTimesSign(m, j) || isPlusOperator(m, j)) operator = true;
     else if (!CONNECTOR_CHAR.test(c)) break;
     j += 1;
   }
@@ -610,7 +740,7 @@ function operandBefore(m: string, i: number): number {
   let operator = false;
   while (j >= 0) {
     const c = m[j] as string;
-    if (OPERATOR_CHARS.has(c) || isTimesSign(m, j)) operator = true;
+    if (OPERATOR_CHARS.has(c) || isTimesSign(m, j) || isPlusOperator(m, j)) operator = true;
     else if (!CONNECTOR_CHAR.test(c)) break;
     j -= 1;
   }
@@ -636,6 +766,27 @@ function expressionSeeds(m: string): [number, number][] {
     while (end < m.length && /[)\]}]/.test(m[end] as string)) end += 1;
     out.push([start, end]);
     consumed = end;
+  }
+  return out;
+}
+/**
+ * AI-01R-F21-C1. An operator written after a numeral with NO operand after it (`1 / V`, `1 ^`) is an incomplete expression: the numeral
+ * and its operator are one unsupported lexeme and the numeral is never read on its own. A bracket, a sign or a digit after the operator
+ * means an operand follows and the complete-expression scan above owns it.
+ */
+function danglingSeeds(m: string): [number, number][] {
+  const out: [number, number][] = [];
+  for (const numeral of m.matchAll(/\d+(?:[.,]\d+)*/g)) {
+    const first = numeral.index;
+    if (first > 0 && /[\w./]/.test(m[first - 1] as string)) continue;
+    let j = first + numeral[0].length;
+    while (j < m.length && /\s/.test(m[j] as string)) j += 1;
+    if (j >= m.length || !(OPERATOR_CHARS.has(m[j] as string) || isPlusOperator(m, j))) continue;
+    const operatorAt = j;
+    j += 1;
+    while (j < m.length && /\s/.test(m[j] as string)) j += 1;
+    if (j < m.length && /[\d([{+-]/.test(m[j] as string)) continue;
+    out.push([first, operatorAt + 1]);
   }
   return out;
 }
@@ -936,13 +1087,24 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     }
     masked = mask(masked, pattern);
   }
-  // Scientific notation is consumed whole (unsupported) so that neither `24` nor an `e3` remainder is ever read on its own.
-  for (const m of masked.matchAll(SCIENTIFIC))
-    candidate('UNSUPPORTED', 'SCIENTIFIC_NOTATION', m.index, m.index + m[0].length, 'NONE', {
+  // Ownership BEFORE masking (AI-01R-F21-C1). A scientific literal is a numeral for expression recognition, so `1e3 / 4 V` is ONE
+  // expression and `4` is never released as an independent quantity when the literal is masked. Expressions are recognised on a view
+  // in which each scientific literal is a run of digits; a literal inside an expression is owned by it (not masked, not a separate
+  // candidate), and a standalone literal is consumed whole (unsupported) so neither `24` nor an `e3` remainder is read on its own.
+  const expressionView = masked.replace(SCIENTIFIC, (m) => '9'.repeat(m.length));
+  const expressions: [number, number][] = [
+    ...expressionSeeds(expressionView),
+    ...danglingSeeds(expressionView),
+  ];
+  for (const m of masked.matchAll(SCIENTIFIC)) {
+    const end = m.index + m[0].length;
+    if (expressions.some(([from, to]) => from < end && m.index < to)) continue;
+    candidate('UNSUPPORTED', 'SCIENTIFIC_NOTATION', m.index, end, 'NONE', {
       state: 'UNDETERMINED',
       reason: 'SCIENTIFIC_NOTATION',
     });
-  masked = mask(masked, SCIENTIFIC);
+    masked = masked.slice(0, m.index) + ' '.repeat(m[0].length) + masked.slice(end);
+  }
   // A digit-bearing compatibility grapheme (`¼`, `²`, `①`), a non-ASCII numeral (`٣`) or a fraction slash makes the numeral around
   // it ONE unsupported lexeme in ORIGINAL coordinates. It is never split into several eligible quantities and never loses a
   // neighbouring digit (`2²` is not 22).
@@ -951,7 +1113,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
   for (const m of masked.matchAll(/\p{Nd}/gu))
     if (m[0].charCodeAt(0) > 127 && !(compat?.[m.index] ?? false))
       seeds.push([m.index, m.index + m[0].length, 'NON_ASCII_NUMERAL']);
-  for (const [from, to] of expressionSeeds(masked)) seeds.push([from, to, 'FRACTION_SYNTAX']);
+  for (const [from, to] of expressions) seeds.push([from, to, 'FRACTION_SYNTAX']);
   for (const m of masked.matchAll(RATIO_WORDS))
     seeds.push([m.index, m.index + m[0].length, 'RATIO_SYNTAX']);
   // A numeral that touches the integrity marker is not a number the original text contained (F17).

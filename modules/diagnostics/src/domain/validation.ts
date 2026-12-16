@@ -16,10 +16,8 @@ import {
   type ValidationIssue,
 } from './output';
 import { assessProse } from './prose-safety';
-import { admitsReading, aloneInCell, neighbourKinds } from './reading-admission';
 import { claimNumericText } from './sanitize';
-import { classifyRow, splitRows } from './source-structure';
-import type { ValueShape } from './labels';
+import { admittedQuantities } from './facts';
 import { jsonStringLeaves, screenModelPayload, screenSensitiveContent } from './screening';
 
 export type ValidationStatus = 'NOT_VALIDATED' | 'VALID' | 'VALID_WITH_WARNINGS' | 'REJECTED';
@@ -152,137 +150,11 @@ function scopeStrings(item: ManifestItem): string[] {
 }
 
 /**
- * WP-D. A region that ends in an ellipsis may have been CUT, by the Evidence excerpt builder (300 characters per line) or by the local
- * 600-character item cap; an authored `24...` cannot be told apart from a cut. What lies in its LAST clause is incomplete: a numeral may
- * be a fragment, a unit may be missing, and a negation, a status word or a dependent operand may have been lost after the cut. Every
- * candidate that starts at or after the returned offset is withheld; earlier clauses, earlier sentences and other rows are intact.
- * Returns `Infinity` when the region does not end in a cut marker. This is a heuristic, not proof of upstream truncation provenance.
+ * The source quantities of an item that may ground a claim (AI-01R-F21-C1): the ADMITTED typed facts of `facts.ts`, the ONE admission gate
+ * for every numeric role. Candidates that are not admitted are recorded there with their reason and never enter this index.
  */
-const CUT_MARKER = new RegExp(`${String.fromCodePoint(0x2026)}\\s*$`);
-const CLAUSE_END = /[.;,!?|](?=\s|$)|\b(?:and|but|whereas|while)\b/gi;
-function incompleteTerminalClause(regionText: string): number {
-  if (!CUT_MARKER.test(regionText)) return Number.POSITIVE_INFINITY;
-  let start = 0;
-  for (const m of regionText.matchAll(CLAUSE_END)) start = m.index + m[0].length;
-  return start;
-}
-
-/**
- * The ONE source-index gate for every numeric role (READING, COUNT, THRESHOLD, REFERENCE, role-less and hexadecimal values), AI-01R-F18
- * WP-D and WP-E. A candidate may enter the index only if
- *  - it does not start in the incomplete terminal clause of a cut row, and
- *  - in a row that has only the FRONT of a SEL row (`alignedOnly`: its fields cannot be told apart from SEL metadata) it is a value ALONE in
- *    its own pipe cell, whatever its role.
- * SEL_STRICT rows reach this gate with their event field only, and SEL_SUSPECT rows with no region at all (see `classifyRow`).
- */
-/** The shape of a source value for the kind gate: a hexadecimal literal, a non-negative integer, a decimal with a unit, or anything else. */
-const valueShape = (value: string, unit: string): ValueShape =>
-  /^0x/i.test(value) ? 'HEX' : unit !== '' ? 'UNIT_DECIMAL' : /^\d+$/.test(value) ? 'INT' : 'OTHER';
-
-function mayGround(
-  classified: ReturnType<typeof classifyRow>,
-  regionText: string,
-  span: readonly [number, number],
-  terminalStart: number,
-  hex = false,
-  shape: ValueShape = 'OTHER',
-  unit = '',
-): boolean {
-  if (span[0] >= terminalStart) return false;
-  const alone = aloneInCell(regionText, span);
-  // F19/F20 WP-5. In an aligned-only row (its fields cannot be told from SEL metadata) EVERY numeric role needs a value that stands alone in
-  // its cell next to a cell that names its kind and accepts it; a neighbour that names a different kind withholds it. In any other pipe
-  // row the same holds for a bare hexadecimal literal (a hexadecimal value is never a reading, and next to a sensor name it is a SEL
-  // sensor number). Plain decimals in plain rows are unchanged.
-  if (classified.alignedOnly === true) {
-    if (!alone) return false;
-    const kinds = neighbourKinds(regionText, span, shape, unit);
-    return kinds.names && !kinds.rejects;
-  }
-  if (hex && alone && regionText.includes('|')) {
-    const kinds = neighbourKinds(regionText, span, shape, unit);
-    return kinds.names && !kinds.rejects;
-  }
-  return true;
-}
-
-/** A row that ends in a sign (supported or not), possibly followed by opening brackets, hands it to the next row's first number. */
-const SIGN_THEN_OPENER = /[+\-\u2212\p{Pd}\u00B1\u2213][\s([{]*$/u;
-
 function sourceQuantities(item: ManifestItem): EntryWithValue[] {
-  if (item.evidenceClass !== 'SOURCE_OBSERVATION') return [];
-  const entries: EntryWithValue[] = [];
-  // Quantities of this item that an identifier declaration claims (Layer 2 of the veto): their value and unit.
-  const declared: { readonly forms: readonly string[]; readonly unit: string }[] = [];
-  let signPending = false;
-  const rows = splitRows(item.text);
-  rows.forEach((row, rowIndex) => {
-    const body = row.text;
-    if (!/[A-Za-z]/.test(body.normalize('NFKC'))) return;
-    // A row that ends in a sign hands it to the next row's first number: the pair is one quantity of unknown sign, never an unsigned one.
-    const continuesSign = signPending;
-    signPending = SIGN_THEN_OPENER.test(body);
-    // A declaration that opens the NEXT row of this item refers to the quantity that ends this row (never across items).
-    const nextText = rows.slice(rowIndex + 1).find((r) => /[A-Za-z]/.test(r.text))?.text;
-    const classified = classifyRow(body, row.start);
-    for (const region of classified.regions) {
-      if (region.role === 'METADATA') continue;
-      const terminalStart = incompleteTerminalClause(region.text);
-      const { measurements } = scanMeasurements(region.text, {
-        continuesSign,
-        ...(classified.kind === 'PLAIN' && nextText !== undefined ? { nextText } : {}),
-      });
-      const sharedUnit = region.sharedSelUnit
-        ? measurements.find((quantity) => quantity.role === 'THRESHOLD')?.unit
-        : undefined;
-      for (const quantity of measurements) {
-        if (quantity.eligibility.state === 'INELIGIBLE')
-          declared.push({ forms: valueForms(quantity.value), unit: quantity.unit });
-        // Only an ELIGIBLE candidate enters the grounding index. Nothing below (shared SEL units, labelled-cell inference) can
-        // promote an INELIGIBLE or UNDETERMINED one.
-        if (quantity.role === 'METADATA' || quantity.eligibility.state !== 'ELIGIBLE') continue;
-        const unit =
-          quantity.role === 'READING' && quantity.unit === '' ? (sharedUnit ?? '') : quantity.unit;
-        const dimension =
-          unit === quantity.unit ? quantity.dimension : (dimensionOfUnit(unit) ?? quantity.hint);
-        // R1: an UNKNOWN-role quantity becomes a READING only when it is written as a complete measurement field (a label, a value,
-        // its unit and a tail that changes nothing). A label next to a number is never enough.
-        const admitted =
-          quantity.role === 'UNKNOWN' &&
-          admitsReading({ text: region.text, span: quantity.span, unit });
-        const role = admitted ? 'READING' : quantity.role;
-        if (
-          !mayGround(
-            classified,
-            region.text,
-            quantity.span,
-            terminalStart,
-            /^0x/i.test(quantity.value),
-            valueShape(quantity.value, quantity.unit),
-            quantity.unit,
-          )
-        )
-          continue;
-        entries.push({
-          value: quantity.value,
-          source: item,
-          span: [region.start + quantity.span[0], region.start + quantity.span[1]],
-          unit,
-          dimension,
-          role,
-        });
-      }
-    }
-  });
-  // Layer 2 of the identifier veto: a reading whose value and unit the SAME item also presents as an identifier cannot be told apart
-  // from it. Only that candidate is withheld; other values and other items are untouched.
-  return entries.filter(
-    (entry) =>
-      entry.role !== 'READING' ||
-      !declared.some(
-        (d) => d.unit === entry.unit && valueForms(entry.value).some((f) => d.forms.includes(f)),
-      ),
-  );
+  return admittedQuantities(item).map((quantity) => ({ ...quantity, source: item }));
 }
 
 type EntryWithValue = Entry & { readonly value: string };

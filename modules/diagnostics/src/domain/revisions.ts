@@ -106,9 +106,19 @@
  * when the neighbouring naming cells accept its KIND (a hexadecimal under `Count` or `Slot`, a unit under `Count`, are withheld); and a relative
  * or weekday time (`yesterday`, `last week`, `two days ago`, `on Monday`) in a sentence that carries a quantity is an unsupported expression,
  * while a recommendation may only schedule (a prospective cue and no past fact), never restate a past measurement.
+ *
+ * /23 (AI-01R-F21-C1) adds typed source-fact admission, with no published shape change and no new issue code or status: every numeric
+ * source candidate becomes an internal typed fact (item, line, row, span, quantity, field provenance, lexer status, integrity, admission
+ * decision) and ONE gate admits it to the grounding index, so no other route can re-promote a candidate the lexer withheld; a numeric
+ * expression is owned BEFORE any token is masked (`1e3 / 4 V`, `2e3 x 4 V`, `1 + 4 V`, `1 ^ 4 V` and `1 / V` keep every operand out of the
+ * index, on source AND claim text); the retraction window of a reading reaches over up to three following rows of the SAME item (a row with
+ * a numeral or a pipe cell ends it), so a cut next row that could become a retraction withholds the reading before it; a value alone in a
+ * pipe cell needs ONE role family among the cells that name it (`Address | 48 | Count` names two), and a SEL-fronted row without a date
+ * (`7A | 07:16:00 | ...`) grounds only a unit-bearing decimal beside a compatible quantity label, never an id, a count or a hexadecimal value.
+ * Rows omitted from the quoted excerpt are recorded (`tailOmitted`) as internal evidence only. Historical stored analyses are not revalidated.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/22';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/23';

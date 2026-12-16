@@ -545,7 +545,15 @@ test('F19 WP-E: value-naming neighbours and plain tables keep their capability (
   await valid('L5: Host | 10:00:00 | Address | 0x2C', 'The device reported 0x2C.');
   await valid('L5: 7A | 07:16:00 | Voltage | 48 V | note', 'Measured voltage 48 V.');
   await valid('L5: 7A | 07:16:00 | 48 V | Voltage | note', 'Measured voltage 48 V.');
-  await valid('L5: 7A | 07:16:00 | Slot | 48 | note', 'The slot was 48.');
+  // F21-C1 migration (Engineering Owner conditionally approved: strict quarantine of SEL-fronted rows whose field roles are unresolved).
+  // Fixture `7A | 07:16:00 | Slot | 48 | note`: no date, so `Slot` may be a sensor field and `48` an event field. Before: VALID. After:
+  // REJECTED, FABRICATED_MEASUREMENT. The plain-table control below keeps the capability.
+  await rejected(
+    'L5: 7A | 07:16:00 | Slot | 48 | note',
+    'The slot was 48.',
+    'FABRICATED_MEASUREMENT',
+  );
+  await valid('L5: Host | 10:00:00 | Slot | 48 | note', 'The slot was 48.');
   await valid(
     'L5: 7A | 2026-12-13 | 07:16:00 | PS1 | Voltage measured 48 V | Asserted',
     'Measured voltage 48 V.',
@@ -581,10 +589,13 @@ test('F19 WP-E: generated value-cell grid, every role, with and without a naming
   ];
   const named = ['Slot', 'Address', 'Voltage', 'Error count'];
   const unnamed = ['PS1', 'Sensor', 'Event', 'Note', 'CPU0'];
-  const fronts = ['7A | 07:16:00 | ', '0A | 10:00:00 | '];
+  // F21-C1: the SEL-fronted rows are unresolved (strict quarantine, Owner approved), so a naming neighbour no longer grounds a hexadecimal or
+  // integer value there; the plain front keeps the F20 expectations. Original fronts preserved.
+  const fronts = ['7A | 07:16:00 | ', '0A | 10:00:00 | ', 'Host | 10:00:00 | '];
   for (const [value, text] of values)
     for (const front of fronts) {
-      for (const label of unnamed) {
+      const plain = front.startsWith('Host');
+      for (const label of plain ? [] : unnamed) {
         await rejected(`L5: ${front}${label} | ${value} | note`, text, 'FABRICATED_MEASUREMENT');
         await rejected(`L5: ${front}${value} | ${label} | note`, text, 'FABRICATED_MEASUREMENT');
       }
@@ -599,10 +610,13 @@ test('F19 WP-E: generated value-cell grid, every role, with and without a naming
       };
       for (const label of named) {
         const shape = value === '0x2C' ? 'HEX' : 'INT';
+        // A plain table grounds a role-less integer beside any label (only hexadecimal literals and SEL-fronted rows need a kind); F20 never
+        // pinned that case, so the plain control checks the hexadecimal and the integer-under-naming-noun expectations only.
+        if (plain && shape === 'INT' && label === 'Voltage') continue;
         const r = await claim(`L5: ${front}${label} | ${value} | note`, text);
         assert.equal(
           !r.codes.includes('FABRICATED_MEASUREMENT'),
-          (accepts[label] ?? []).includes(shape),
+          plain && (accepts[label] ?? []).includes(shape),
           `${front}${label} ${value}: ${r.issues}`,
         );
       }
