@@ -124,3 +124,40 @@ export function itemOf(
     attributes: {},
   } as ManifestItem;
 }
+
+/**
+ * The final FakeProvider runner outcome of one claim against ONE FINDING item (E2) whose typed metadata can be overridden
+ * (`occurrenceCount`, ...). The finding keeps its fixture identity; only the excerpt and the overridden fields change.
+ */
+export async function findingOutcome(
+  excerpt: string,
+  over: Record<string, unknown>,
+  claim: string,
+  key = 'E2',
+): Promise<Outcome> {
+  const snapshot = dimmEccSnapshot();
+  const log = snapshot.logs[0];
+  const first = log?.findings[0];
+  if (log === undefined || first === undefined) throw new Error('fixture has no finding');
+  const staged = {
+    ...snapshot,
+    logs: [
+      {
+        ...log,
+        findings: [{ ...first, excerpt, ...over }, ...log.findings.slice(1)],
+        testResults: [],
+        unparsed: [],
+      },
+    ],
+  };
+  const output = validOutput({ observations: [{ text: claim, evidenceKeys: [key] }] });
+  const record = await createAnalysisRunner({
+    provider: new FakeProvider([completed(output)]),
+    model: 'm',
+    pricing: PRICING,
+  }).run(staged as never, { syntheticDataDeclared: true } as never);
+  return {
+    status: record.validationStatus as string,
+    codes: (record.validation?.issues ?? []).map((issue) => issue.code),
+  };
+}
