@@ -5,7 +5,7 @@ Written for: the Engineering Owner and the Codex reviewer. Local implementation 
 ## 1. HEADs
 
 - Initial HEAD: `1179044f724e25ca972490a6a1bc4e8970da7b1b` (verified; branch `feat/mvp-v1-1-ai-analysis`; frozen main and merge base `48d53e2454fff2e35798d2f16f57f4f757af5b65` verified).
-- Final HEAD: see section 20 (filled from the actual `git log` after the commits).
+- Final HEAD: the commit that records this report (see section 20): `c5b2c75` fix, `47e7280` test, `f497cec` docs, plus the follow-up formatting commit that fills in this section.
 
 ## 2. Inventory
 
@@ -20,18 +20,18 @@ Written for: the Engineering Owner and the Codex reviewer. Local implementation 
 
 RED output: `scratchpad/red2-before.out` and `red2b`. Boundaries: lexer candidates, typed fact, index, FakeProvider runner.
 
-| Case | R1 HEAD (RED) | R2 |
-|---|---|---|
-| A1 `Note 2; the previous reading was retracted.` | 24 V ADMITTED, VALID | 24 V withheld `UNAVAILABLE_READING`, REJECTED / FABRICATED_MEASUREMENT |
-| A2 `Id 2: display reviewed.` + `The reading was invalid.` | `2` ADMITTED role UNKNOWN, 24 V indexed, VALID | header INELIGIBLE `NUMBERED_METADATA`, index empty, REJECTED |
-| A3 `#2: ...` | same as A2 | same as A2 fixed |
-| A4 `Note 2 (rev 3): ...` | `3` INELIGIBLE, 24 V ADMITTED, VALID | 24 V withheld, REJECTED |
-| B1 `1 V x 4 V` | `1 V` and `4 V` both ADMITTED | one FRACTION_SYNTAX lexeme, no fact, no index, both claims REJECTED |
-| B2 `1 V x +4 V` | both ADMITTED | same |
-| B3 `1 V / -` | `1 V` ADMITTED, VALID | one lexeme, REJECTED |
-| B4 `1 V * - V.` | `1 V` ADMITTED, VALID | same |
-| B5 `1 [V] / 4 V` (decision below) | `1` and `4 V` ADMITTED | withheld whole, REJECTED |
-| C `7A \| Fan-1-A \| 07:16:00 \| Voltage \| 48 V` and the PS1 / note / Discrete / `07:16:30` variants | 48 V ADMITTED, VALID | QUARANTINED `EVENT_FIELD_UNRESOLVED`, REJECTED |
+| Case                                                                                                 | R1 HEAD (RED)                                  | R2                                                                     |
+| ---------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------- |
+| A1 `Note 2; the previous reading was retracted.`                                                     | 24 V ADMITTED, VALID                           | 24 V withheld `UNAVAILABLE_READING`, REJECTED / FABRICATED_MEASUREMENT |
+| A2 `Id 2: display reviewed.` + `The reading was invalid.`                                            | `2` ADMITTED role UNKNOWN, 24 V indexed, VALID | header INELIGIBLE `NUMBERED_METADATA`, index empty, REJECTED           |
+| A3 `#2: ...`                                                                                         | same as A2                                     | same as A2 fixed                                                       |
+| A4 `Note 2 (rev 3): ...`                                                                             | `3` INELIGIBLE, 24 V ADMITTED, VALID           | 24 V withheld, REJECTED                                                |
+| B1 `1 V x 4 V`                                                                                       | `1 V` and `4 V` both ADMITTED                  | one FRACTION_SYNTAX lexeme, no fact, no index, both claims REJECTED    |
+| B2 `1 V x +4 V`                                                                                      | both ADMITTED                                  | same                                                                   |
+| B3 `1 V / -`                                                                                         | `1 V` ADMITTED, VALID                          | one lexeme, REJECTED                                                   |
+| B4 `1 V * - V.`                                                                                      | `1 V` ADMITTED, VALID                          | same                                                                   |
+| B5 `1 [V] / 4 V` (decision below)                                                                    | `1` and `4 V` ADMITTED                         | withheld whole, REJECTED                                               |
+| C `7A \| Fan-1-A \| 07:16:00 \| Voltage \| 48 V` and the PS1 / note / Discrete / `07:16:30` variants | 48 V ADMITTED, VALID                           | QUARANTINED `EVENT_FIELD_UNRESOLVED`, REJECTED                         |
 
 Note on A1 and A4: the failing ingredient was the terminator `;` and the revision parenthetical, not the `L6:` prefix (checked with and without the prefix).
 
@@ -67,21 +67,21 @@ The R1 architecture is untouched. Tests: the count grounds only a COUNT claim, a
 
 Applied to the working tree one at a time and restored from backup; the full Diagnostics suite ran for each (`mut2.json`).
 
-| Mutant | Result | Observability |
-|---|---|---|
-| M1 no `#` header | KILLED (4 R2) | runner and scanner |
-| M2 no `;` terminator | KILLED (2) | runner and scanner |
-| M3 no revision parenthetical | KILLED (2) | runner and scanner |
-| M4 no `Id` header labels | KILLED (4) | runner and scanner |
-| M5 no unit before `x` | KILLED (3) | runner, span, adversarial |
-| M6 no bracketed unit | KILLED (3) | runner, span |
-| M7 no unit skip in dangling scan | KILLED (1) | runner |
-| M8 trailing `+` not an operator | KILLED (1) | runner |
-| M9 aligned exception restored | KILLED (19 total, 1 R2) | runner, F15/F17/F18 |
-| M10 header anchor off | KILLED (3; two F15 count tests) | runner and scanner |
-| M11 header unit guard off | KILLED (3) | runner and scanner |
-| M12 `operandBefore` unit lookback off | SURVIVED first; KILLED after adding a span assertion | scanner span only (the runner outcome is identical: REJECTED either way) |
-| M13 `followingRows` break uses raw digits | KILLED (4) | runner |
+| Mutant                                    | Result                                               | Observability                                                            |
+| ----------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------ |
+| M1 no `#` header                          | KILLED (4 R2)                                        | runner and scanner                                                       |
+| M2 no `;` terminator                      | KILLED (2)                                           | runner and scanner                                                       |
+| M3 no revision parenthetical              | KILLED (2)                                           | runner and scanner                                                       |
+| M4 no `Id` header labels                  | KILLED (4)                                           | runner and scanner                                                       |
+| M5 no unit before `x`                     | KILLED (3)                                           | runner, span, adversarial                                                |
+| M6 no bracketed unit                      | KILLED (3)                                           | runner, span                                                             |
+| M7 no unit skip in dangling scan          | KILLED (1)                                           | runner                                                                   |
+| M8 trailing `+` not an operator           | KILLED (1)                                           | runner                                                                   |
+| M9 aligned exception restored             | KILLED (19 total, 1 R2)                              | runner, F15/F17/F18                                                      |
+| M10 header anchor off                     | KILLED (3; two F15 count tests)                      | runner and scanner                                                       |
+| M11 header unit guard off                 | KILLED (3)                                           | runner and scanner                                                       |
+| M12 `operandBefore` unit lookback off     | SURVIVED first; KILLED after adding a span assertion | scanner span only (the runner outcome is identical: REJECTED either way) |
+| M13 `followingRows` break uses raw digits | KILLED (4)                                           | runner                                                                   |
 
 Honest note: M12 is not a runner-level semantic kill. The C1 status-vocabulary survivors (`negator`, `valueNegation`) were not re-swept.
 
@@ -123,4 +123,4 @@ NOT_VERIFIED (synthetic data only).
 
 ## 20. Final Git status
 
-See the chat report (the commit hashes are recorded from the actual repository after committing). Only untracked `.pnpm-store/` remains, never staged.
+Branch `feat/mvp-v1-1-ai-analysis`; commits on top of `1179044`: `c5b2c75`, `47e7280`, `f497cec` and one report-formatting commit. Working tree: only untracked `.pnpm-store/`, never staged. No push, PR, merge, amend, rebase or deployment.
