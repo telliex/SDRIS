@@ -20,7 +20,7 @@ The invariant this round enforces: an input outside the supported grammar must n
 
 ## 2. RED reproductions on `d137eba` (FakeProvider, synthetic)
 
-All seven independent findings were reproduced before any source change (one probe batch of 91 observation and output-field cases, scratch workspace). Claim `Measured voltage 24 V.` unless noted.
+All seven independent findings were reproduced before any source change (one probe batch of 94 observation and output-field cases (72 and 22), scratch workspace). Claim `Measured voltage 24 V.` unless noted.
 
 | Finding | Source or claim                                                                                                  | Before                                                               | After (exact code)                    |
 | ------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------- |
