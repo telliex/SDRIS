@@ -284,7 +284,7 @@ test('R1-C: a unit proves numeric shape, not field provenance: a SEL-fronted row
     assert.equal(facts(`L5: ${row}`).filter((f) => f.admission === 'ADMITTED').length, 0, row);
 });
 
-test('R1-C: positively structured rows keep their capability (the exception rests on an explicit structural rule)', async () => {
+test('R1-C: positively structured rows keep their capability (no exception is needed)', async () => {
   await expectGrounded('L5: Rail | 07:16:00 | Voltage | 12 V', '12', 'Measured voltage 12 V.');
   await expectGrounded(
     'L5: Run | 2026-1-13 | 10:00:00 | Voltage | 12 V',
@@ -302,12 +302,7 @@ test('R1-C: positively structured rows keep their capability (the exception rest
     '48',
     'Measured voltage 48 V.',
   );
-  // F15: a free-text NAME in the second field puts the clock behind a name column; the row is an ordinary table
-  await expectGrounded(
-    'L5: 7A | Fan-1-A | 07:16:00 | Voltage | 48 V',
-    '48',
-    'Measured voltage 48 V.',
-  );
+  // F21-C1-R2: the R1 exception for a free-text second field (`7A | Fan-1-A | ...`) is withdrawn; see the R2 spec.
 });
 
 // ---- WP-R1-D ---------------------------------------------------------------------------------------------------------------------

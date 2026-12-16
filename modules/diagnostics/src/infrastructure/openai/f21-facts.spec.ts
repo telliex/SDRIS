@@ -440,13 +440,19 @@ test('F21 WP-E: positively structured rows keep their capability (plain tables, 
   );
   await valid(rows(`L5: ${SEL('Correctable errors count 48')}`), 'The error count was 48.');
   // F21-C1-R1 (Owner decision): the unit-decimal exception is gone. A compatible unit proves numeric shape, not field provenance, so a
-  // SEL-fronted row with no date grounds nothing; the named-table shape (`7A | Fan-1-A | 07:16:00 | ...`) is the structural exception.
+  // SEL-fronted row with no date grounds nothing. F21-C1-R2 (Owner decision): the named-table exception is withdrawn too; the F15 positive
+  // `7A | Fan-1-A | 07:16:00 | Voltage | 48 V` was VALID and is now REJECTED / FABRICATED_MEASUREMENT (see f17-provenance.spec.ts).
   await rejected(
     rows('L5: 7A | 07:16:00 | Voltage | 48 V | note'),
     'Measured voltage 48 V.',
     'FABRICATED_MEASUREMENT',
   );
-  await valid(rows('L5: 7A | Fan-1-A | 07:16:00 | Voltage | 48 V'), 'Measured voltage 48 V.');
+  await rejected(
+    rows('L5: 7A | Fan-1-A | 07:16:00 | Voltage | 48 V'),
+    'Measured voltage 48 V.',
+    'FABRICATED_MEASUREMENT',
+  );
+  await valid(rows('L5: Rail | 07:16:00 | Voltage | 12 V'), 'Measured voltage 12 V.');
   assert.equal(classifyRow('7A | Fan-1-A | 07:16:00 | PS1 | note', 0).kind, 'PLAIN');
   assert.equal(factFor(`L5: ${SEL('Voltage measured 48 V')}`, '48').fieldKind, 'EVENT');
 });

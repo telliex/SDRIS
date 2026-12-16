@@ -686,7 +686,21 @@ test('F17 WP5: the F6 N5-B and F15 threshold rows keep their documented classifi
     'Measured voltage 48 V.',
     'FABRICATED_MEASUREMENT',
   );
-  await valid('L5: 7A | Fan-1-A | 07:16:00 | Voltage | 48 V', 'Measured voltage 48 V.');
+  // F21-C1-R2 migration (Owner decision QUARANTINE_BOTH_REQUIRES_OWNER_MIGRATION). The original F15 positive
+  // `7A | Fan-1-A | 07:16:00 | Voltage | 48 V` was VALID: a free-text second field was read as "a name column, so an ordinary table". That is
+  // not positive structural provenance: the row has the id and the clock of a SEL row, the Event field cannot be established, and a
+  // component-looking second field is indistinguishable from a shifted SEL column (`7A | PS1 | 07:16:00 | ...`). It now grounds nothing:
+  // VALID -> REJECTED / FABRICATED_MEASUREMENT. The structurally established counterparts below keep their capability.
+  await rejected(
+    'L5: 7A | Fan-1-A | 07:16:00 | Voltage | 48 V',
+    'Measured voltage 48 V.',
+    'FABRICATED_MEASUREMENT',
+  );
+  await valid('L5: Rail | 07:16:00 | Voltage | 12 V', 'Measured voltage 12 V.');
+  await valid(
+    'L5: 7A | 2026-12-13 | 07:16:00 | PS1 | Voltage reading 48 V | Asserted',
+    'Measured voltage 48 V.',
+  );
 });
 
 test('F17 WP5: classifier table (kind, aligned-only) for the damaged and the ordinary shapes', () => {
