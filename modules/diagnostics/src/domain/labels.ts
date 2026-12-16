@@ -72,3 +72,32 @@ export function hintOfWord(word: string): Dimension | null {
   if (NOT_A_HINT.test(word)) return null;
   return familyOf(word)?.[0] ?? null;
 }
+
+/**
+ * The LABEL CHAIN of a label text: the trailing run of registered words (an unregistered word, a component name, ends it). Every
+ * non-ambiguous word must measure the dimension; an ambiguous word (`load`, `rail`, `usage`) is judged against its own dimensions and only
+ * when it is alone in the chain. An empty chain names no quantity (F19 WP-A).
+ */
+export function chainFitsDimension(label: string, unitDimension: Dimension | null): boolean {
+  if (unitDimension === null) return false;
+  const tokens = label.toLowerCase().match(/[a-z][a-z0-9_-]*/g) ?? [];
+  const chain: string[] = [];
+  for (let i = tokens.length - 1; i >= 0 && labelDimensions(tokens[i] as string) !== null; i -= 1)
+    chain.unshift(tokens[i] as string);
+  if (chain.length === 0) return false;
+  const decisive = chain.filter((word) => !isAmbiguousLabelWord(word));
+  return (decisive.length > 0 ? decisive : chain).every((word) =>
+    labelFitsDimension(word, unitDimension),
+  );
+}
+
+/**
+ * Words of a CELL that name what the neighbouring value is, beyond a registered quantity: a count noun, or an identifier-value noun. A
+ * sensor name (`PS1`), `Sensor`, `Event` (a SEL column) and `Note` are not value-naming (F19 WP-E).
+ */
+const VALUE_NOUN =
+  /^(?:count|counts|total|errors?|occurrences?|failures?|retries|slot|bay|port|channel|rank|id|address|addr|offset|register|reg|code|mask|index)$/i;
+export function namesAValue(cell: string): boolean {
+  const word = /([A-Za-z][A-Za-z0-9_-]*)\s*[:=]?\s*$/.exec(cell.trim())?.[1];
+  return word !== undefined && (labelDimensions(word) !== null || VALUE_NOUN.test(word));
+}

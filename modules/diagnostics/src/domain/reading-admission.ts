@@ -21,7 +21,7 @@
  * INELIGIBLE or UNDETERMINED one.
  */
 
-import { labelDimensions, labelFitsDimension } from './labels';
+import { chainFitsDimension, labelDimensions, namesAValue } from './labels';
 import { dimensionOfUnit, isStatusCell } from './measurements';
 
 /** The quantity words a tail may introduce as the NEXT labelled field of the same line (`temp 71 C volt 12.1 V time 812.3 s`). */
@@ -29,11 +29,11 @@ const DIMENSION_NOUN =
   '(?:temp(?:erature)?|volts?|voltage|latency|time|duration|power|frequency|throughput|bandwidth|size|capacity)';
 
 // The closed label registry lives in `labels.ts` (AI-01R-F18): one authority for every source route and for the claim-side hint.
-// In every admitted shape the label's LAST word must name a registered quantity that the unit measures (`labelFitsUnit`): the shape
+// In every admitted shape the label CHAIN (the trailing registered words) must name a quantity that the unit measures (`labelFitsUnit`): the shape
 // alone never establishes a measurement, an unknown label fails closed, and a label whose quantity the unit contradicts is withheld.
 export { labelDimensions };
 const labelFitsUnit = (label: string, unit: string): boolean =>
-  labelFitsDimension(label, dimensionOfUnit(unit));
+  chainFitsDimension(label, dimensionOfUnit(unit));
 
 /** A label that names a reference, a limit or a nameplate figure never names a reading. */
 const NON_READING_LABEL =
@@ -143,11 +143,24 @@ export function admitsReading({ text, span, unit }: ReadingAdmissionInput): bool
   // F17: an assignment or a terse clause is a measurement only when its last word names a REGISTERED quantity that the unit measures.
   // The shape of an assignment alone (`Foo: 24 V`) establishes nothing, and a label whose quantity the unit contradicts
   // (`Temperature: 24 V`) is withheld.
-  if (!labelFitsUnit(last, unit)) return false;
+  if (!labelFitsUnit(segment, unit)) return false;
   return tailIsComplete(ownTail);
 }
 
 /** Whether the quantity is the only thing in its pipe cell (a value-only cell, whose label stands in a neighbouring cell). */
+/**
+ * F19 WP-E. A value alone in its pipe cell establishes lexical alignment, not field provenance: a neighbouring cell (the previous or the
+ * next, never a cell further away) must name what the value is (a registered quantity, a count noun or an identifier-value noun).
+ */
+export function adjacentNamesAValue(
+  text: string,
+  span: readonly [start: number, end: number],
+): boolean {
+  const head = text.slice(0, span[0]).normalize('NFKC').split('|');
+  const tail = text.slice(span[1]).normalize('NFKC').split('|');
+  return [head.at(-2) ?? '', tail[1] ?? ''].some((cell) => namesAValue(cell));
+}
+
 export function aloneInCell(text: string, span: readonly [start: number, end: number]): boolean {
   const own = (side: string, edge: 0 | -1): string => side.split('|').at(edge) ?? '';
   return (

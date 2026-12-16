@@ -816,17 +816,20 @@ test('F18 WP-G: claims without a date, source date metadata and non-observation 
   assert.equal(month.status, 'REJECTED');
 });
 
-test('F18 WP-G: month-name dates are not recognised; their numbers are checked as ordinary numbers (documented limitation)', async () => {
-  // AI-01 v1 does not validate factual event-date assertions in generated observations. A numeric date is rejected; a month-name date is
-  // NOT recognised as a date, so it is accepted whenever its day and year occur as numbers in the cited evidence.
+test('F18 WP-G: month-name dates (F19 migration: now recognised and rejected as factual dates)', async () => {
+  // Before F19 (documented limitation): a month-name date was NOT recognised, so it was accepted whenever its day and year occurred as
+  // numbers in the cited evidence (VALID). After F19 (Owner authorised): the finite month-name recognizer makes it one unsupported
+  // lexeme, so the claim is REJECTED with UNSUPPORTED_NUMERIC_SYNTAX whatever the evidence holds.
   const accidental = await claim(
     'L5: Measured voltage 24 V. Run 13 of 2026.',
     'Measured voltage 24 V on December 13, 2026.',
   );
-  assert.equal(accidental.status, 'VALID', accidental.issues.join());
+  assert.equal(accidental.status, 'REJECTED', accidental.issues.join());
+  assert.ok(accidental.codes.includes('UNSUPPORTED_NUMERIC_SYNTAX'), accidental.issues.join());
   const absent = await claim(
     'L5: Measured voltage 24 V.',
     'Measured voltage 24 V on December 13, 2026.',
   );
   assert.equal(absent.status, 'REJECTED');
+  assert.ok(absent.codes.includes('UNSUPPORTED_NUMERIC_SYNTAX'), absent.issues.join());
 });

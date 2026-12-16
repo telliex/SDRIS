@@ -289,7 +289,9 @@ test('F17 WP2: a negated measurement grounds no reading claim, through the runne
     for (const text of [V24, 'The device recorded a 24 V reading.'])
       await rejected(`L5: ${source}`, text, 'FABRICATED_MEASUREMENT');
   // The admission path (a complete `Label: Value` field with a trailing cue) cannot re-promote a negated candidate either.
-  await rejected('L5: Voltage: 24 V, not measured', V24, 'QUANTITY_ROLE_MISMATCH');
+  // F19 migration (Owner authorised): the retraction tail `, not measured` now makes the candidate ineligible at the source, so the claim's
+  // value is absent. Before F19: REJECTED with QUANTITY_ROLE_MISMATCH. After F19: REJECTED with FABRICATED_MEASUREMENT (still REJECTED).
+  await rejected('L5: Voltage: 24 V, not measured', V24, 'FABRICATED_MEASUREMENT');
   // Pipe and terse shapes with a negator inside their own clause.
   await rejected('L5: Voltage | 24 V | not measured', V24, 'QUANTITY_ROLE_MISMATCH');
 });

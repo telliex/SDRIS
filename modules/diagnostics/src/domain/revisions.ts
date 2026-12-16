@@ -85,9 +85,19 @@
  * that asserts a grounded number with a negated, unavailable, hypothetical or estimated status is rejected as an unsupported quantity
  * role; and a numeric date in a factual observation or summary is an unsupported expression (AI-01 v1 does not validate factual
  * event-date assertions).
+ *
+ * /21 (AI-01R-F19) adds bounded grounding trust-boundary rules: the label of an explicit measurement is a CHAIN (every registered word
+ * directly before the number must measure the unit; an unregistered explicit label alone, before or after the cue, fails closed; an
+ * ambiguous word is judged against its own dimension); an immediately following retraction sentence (`The reading was not valid.`) and a
+ * retraction or correction tail after a comma, a semicolon or a conjunction (`, correction: it was not measured`), complete or cut by an
+ * ellipsis, withhold the reading they refer to; every numeric expression with a slash, division sign or ratio sign, however deeply
+ * bracketed or spaced, is one unsupported lexeme on source AND claim text, and hidden characters are normalised on the claim exactly as
+ * on the source; a value alone in a pipe cell grounds only next to a cell that names what it is (every role in an aligned-only row, a
+ * hexadecimal literal anywhere); and a calendar date written in a factual field (month names included, observation, summary, hypothesis
+ * and limitation) is an unsupported expression, while a scheduling date in a recommendation is masked and nothing else in that field is.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/20';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/21';

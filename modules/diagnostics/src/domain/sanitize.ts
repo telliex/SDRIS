@@ -23,6 +23,7 @@ const INVISIBLE_CLASS =
 // A run of invisible characters that touches a digit on either side. Replacing it with a SPACE would let the sanitizer manufacture a
 // number the original text never contained: `2<ZWJ> V` would become `2 V`, and `1<ZWSP>24 V` would become `1 24 V`, whose `24 V`
 // then grounds a claim about a fragment of an original `124 V`.
+const INVISIBLE_RUN = new RegExp(`${INVISIBLE_CLASS}+`, 'g');
 const NUMERAL_BREAK = new RegExp(
   `(?<=\\p{Nd})${INVISIBLE_CLASS}+|${INVISIBLE_CLASS}+(?=\\p{Nd})`,
   'gu',
@@ -39,11 +40,16 @@ const NUMERAL_CHAR = /[\p{Nd}.,]/u;
  */
 /**
  * The numeral-integrity step shared by SOURCE and CLAIM text (F18 WP-C): an invisible or control run that touches a digit becomes the
- * marker, and horizontal whitespace runs collapse to one space. Line breaks and every other character are kept, so a sign on its own
+ * marker, any other hidden character becomes a space, and horizontal whitespace runs collapse to one space. Line breaks and every other character are kept, so a sign on its own
  * line stays a separate row and no span is invented. Claim text is not otherwise sanitized.
  */
 export const claimNumericText = (input: string): string =>
-  input.replace(NUMERAL_BREAK, NUMERAL_INTEGRITY_MARK).replace(/[ \t\u00a0]+/g, ' ');
+  input
+    .replace(NUMERAL_BREAK, NUMERAL_INTEGRITY_MARK)
+    // A hidden character that touches no digit becomes a space, exactly as in the source: it must not stand between the parts of an
+    // expression (`1 /<ZWSP>(((4)))`) and so make it look like two independent quantities (F19 WP-C).
+    .replace(INVISIBLE_RUN, ' ')
+    .replace(/[ \t\u00a0]+/g, ' ');
 
 export function sanitizeText(input: string, maxChars: number): Sanitized {
   const cleaned = input

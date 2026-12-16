@@ -16,7 +16,7 @@ import {
   type ValidationIssue,
 } from './output';
 import { assessProse } from './prose-safety';
-import { admitsReading, aloneInCell } from './reading-admission';
+import { adjacentNamesAValue, admitsReading, aloneInCell } from './reading-admission';
 import { claimNumericText } from './sanitize';
 import { classifyRow, splitRows } from './source-structure';
 import { jsonStringLeaves, screenModelPayload, screenSensitiveContent } from './screening';
@@ -179,9 +179,15 @@ function mayGround(
   regionText: string,
   span: readonly [number, number],
   terminalStart: number,
+  hex = false,
 ): boolean {
   if (span[0] >= terminalStart) return false;
-  return classified.alignedOnly !== true || aloneInCell(regionText, span);
+  const alone = aloneInCell(regionText, span);
+  // F19 WP-E: in an aligned-only row EVERY role needs a value-naming neighbour; in any other pipe row a bare hexadecimal literal does
+  // (a hexadecimal value is never a reading, and next to a sensor name it is a SEL sensor number).
+  if (classified.alignedOnly === true) return alone && adjacentNamesAValue(regionText, span);
+  if (hex && alone && regionText.includes('|')) return adjacentNamesAValue(regionText, span);
+  return true;
 }
 
 /** A row that ends in a sign (supported or not), possibly followed by opening brackets, hands it to the next row's first number. */
@@ -229,7 +235,16 @@ function sourceQuantities(item: ManifestItem): EntryWithValue[] {
           quantity.role === 'UNKNOWN' &&
           admitsReading({ text: region.text, span: quantity.span, unit });
         const role = admitted ? 'READING' : quantity.role;
-        if (!mayGround(classified, region.text, quantity.span, terminalStart)) continue;
+        if (
+          !mayGround(
+            classified,
+            region.text,
+            quantity.span,
+            terminalStart,
+            /^0x/i.test(quantity.value),
+          )
+        )
+          continue;
         entries.push({
           value: quantity.value,
           source: item,
@@ -519,7 +534,8 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
     // F18 WP-C/WP-G: the claim passes the same numeral-integrity step as the source, and a numeric date in a factual claim is an
     // unsupported expression (AI-01 v1 does not validate factual event-date assertions in generated observations).
     const scan = scanMeasurements(claimNumericText(field.text), {
-      claimDates: field.role === 'observation' || field.path === '$.summary',
+      claimDates: field.role !== 'recommendation',
+      scheduleDates: field.role === 'recommendation',
     });
     if (scan.ambiguous.length > 0)
       add(
