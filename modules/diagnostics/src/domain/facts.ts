@@ -7,11 +7,13 @@
  * A candidate that is not admitted keeps its record and its reason, never enters the index, and no other parsing route can promote it.
  *
  * What the layer adds to the F20 lexer (everything else is the lexer's own decision, reused unchanged):
- *  - the retraction window crosses ROW boundaries of the SAME item (at most {@link FACT_WINDOW_ROWS} following rows, ended by a row that holds a
- *    numeral or a pipe cell, never across items);
+ *  - the retraction window crosses ROW boundaries of the SAME item (at most {@link FACT_WINDOW_ROWS} following rows, never across items).
+ *    Each row is READ first (the lexer orders its sentences); the window ends after a row that holds a number that could be a measurement,
+ *    or at a pipe row. Numbered metadata (`Note 2`, `Error 2`, `Row 7`) and timestamps neither end it nor ground a claim (R1);
  *  - a value alone in a pipe cell needs a UNIQUE role family among its naming neighbours (`Address | 48 | Count` names two);
- *  - a row that only has the front of a SEL row (`alignedOnly`) grounds a value only when it is a unit-bearing decimal alone in its cell next
- *    to a cell that names a compatible quantity: its Event field cannot be established, so ids, counts and hexadecimal values are quarantined;
+ *  - a row that only has the front of a SEL row (`alignedOnly`) grounds NOTHING: a compatible unit proves numeric shape, not which field the
+ *    value stands in (R1). The one structural exception is a row whose second field is a free-text name (`7A | Fan-1-A | 07:16:00 | ...`);
+ *  - a typed occurrence count of a cited FINDING is a metadata-origin COUNT fact decided by the same gate (R1);
  *  - integrity metadata (row cut, text cut, omitted tail rows, window rows) is recorded for audit. `tailOmitted` is evidence only.
  * Expression ownership (a numeral that belongs to an unsupported expression is never an independent quantity) is decided in the lexer BEFORE
  * any token is masked; this layer records those spans as unsupported expressions and never re-reads them.
@@ -20,6 +22,7 @@ import type { ManifestItem } from './input-manifest';
 import {
   dimensionOfUnit,
   scanMeasurements,
+  stripMetadataNumerals,
   valueForms,
   type Dimension,
   type QuantityRole,
@@ -29,7 +32,7 @@ import { fieldWords, kindAccepts, labelDimensions, type ValueShape } from './lab
 import { classifyRow, splitRows } from './source-structure';
 
 export type FactAdmission = 'ADMITTED' | 'INELIGIBLE' | 'UNDETERMINED' | 'WITHHELD' | 'QUARANTINED';
-export type FieldKind = 'PROSE' | 'CELL' | 'EVENT' | 'ALIGNED';
+export type FieldKind = 'PROSE' | 'CELL' | 'EVENT' | 'ALIGNED' | 'META';
 
 /** The maximum number of following rows of the same item that may carry a retraction or correction for a reading. */
 export const FACT_WINDOW_ROWS = 3;
@@ -41,8 +44,14 @@ export interface SourceFact {
   /** The `L<n>` line number quoted for the row, when the row carries one. */
   readonly line: number | null;
   readonly row: number;
-  /** The span inside the ITEM text (sign and written unit included). */
-  readonly span: readonly [start: number, end: number];
+  /** The span inside the ITEM text (sign and written unit included); null for a typed-metadata fact, which has no text span. */
+  readonly span: readonly [start: number, end: number] | null;
+  /** Where the fact comes from: the quoted excerpt text, or a typed metadata field of the cited item (R1). */
+  readonly origin: 'EXCERPT_TEXT' | 'TYPED_METADATA';
+  /** The typed metadata field of a `TYPED_METADATA` fact (`occurrenceCount`); null for an excerpt fact. */
+  readonly metadataField: string | null;
+  /** The opaque identity of the cited source record (finding, test result or log), when the item carries one. */
+  readonly citation: string | null;
   readonly value: string;
   readonly unit: string;
   readonly dimension: Dimension | null;
@@ -83,7 +92,7 @@ export interface ItemFacts {
 /** What the grounding index stores for an admitted fact. */
 export interface AdmittedQuantity {
   readonly value: string;
-  readonly span: readonly [start: number, end: number];
+  readonly span: readonly [start: number, end: number] | null;
   readonly unit: string;
   readonly dimension: Dimension | null;
   readonly role: QuantityRole;
@@ -154,12 +163,58 @@ function followingRows(rows: readonly { readonly text: string }[], index: number
   for (let j = index + 1; j < rows.length && used < FACT_WINDOW_ROWS; j += 1) {
     const text = (rows[j] as { text: string }).text;
     if (!/[A-Za-z]/.test(text)) continue;
-    if (/\d/.test(text) || /[|｜]/.test(text)) break;
+    // A pipe row is a new structured record: it is not a continuation of this one.
+    if (/[|｜]/.test(text)) break;
     tail += (/[.!?;]\s*$/.test(previous) ? ' ' : '. ') + text;
     previous = text;
     used += 1;
+    // R1: the row is READ first (the lexer orders its sentences: a retraction before a new measurement still refers back). Only a row that
+    // introduces a number that could be a measurement ends the window afterwards; numbered metadata (`Note 2`, `Error 2`, `Row 7`) and
+    // timestamps do not.
+    if (/\d/.test(stripMetadataNumerals(text))) break;
   }
   return { tail, used };
+}
+
+const citationOf = (item: ManifestItem): string | null => {
+  const refs = item.refs as Record<string, unknown>;
+  for (const key of ['findingId', 'testResultId', 'unparsedSectionId', 'logId'])
+    if (typeof refs[key] === 'string') return `${key}:${refs[key] as string}`;
+  return null;
+};
+
+/**
+ * The typed metadata facts of an item (R1): the `occurrenceCount` of a cited FINDING. It is a typed COUNT fact of its own origin, decided by
+ * the same admission contract as an excerpt fact (a source observation, a well-formed non-negative safe integer, one fact per item and field)
+ * and never a reading: it can ground a COUNT claim and nothing else. An absent count makes no fact; a malformed one is recorded INELIGIBLE.
+ */
+function metadataFactsOfItem(item: ManifestItem, tailOmitted: boolean): SourceFact[] {
+  if (item.evidenceClass !== 'SOURCE_OBSERVATION' || item.kind !== 'FINDING') return [];
+  const raw = (item.attributes as Record<string, unknown>).occurrenceCount;
+  if (raw === undefined || raw === null) return [];
+  const wellFormed = typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0;
+  return [
+    {
+      id: `${item.key}:meta:occurrenceCount`,
+      itemKey: item.key,
+      line: null,
+      row: -1,
+      span: null,
+      origin: 'TYPED_METADATA',
+      metadataField: 'occurrenceCount',
+      citation: citationOf(item),
+      value: String(raw),
+      unit: '',
+      dimension: null,
+      role: 'COUNT',
+      fieldKind: 'META',
+      fieldFamilies: ['COUNT'],
+      lexerStatus: 'ELIGIBLE',
+      integrity: { rowCut: false, textCut: item.textCut, tailOmitted, windowRows: 0 },
+      admission: wellFormed ? 'ADMITTED' : 'INELIGIBLE',
+      reason: wellFormed ? 'TYPED_METADATA_COUNT' : 'MALFORMED_METADATA_COUNT',
+    },
+  ];
 }
 
 /** Every fact and unsupported span of one source item. Items that are not source observations carry none. */
@@ -173,6 +228,7 @@ export function factsOfItem(item: ManifestItem): ItemFacts {
     return m === null ? null : Number(m[1]);
   };
   const lastLine = lineOf(rows.at(-1)?.start ?? 0);
+  const citation = citationOf(item);
   const tailOmitted = item.lines !== null && lastLine !== null && item.lines[1] > lastLine;
   // Layer 2 of the identifier veto: quantities of this item that an identifier declaration claims (their value and unit).
   const declared: { readonly forms: readonly string[]; readonly unit: string }[] = [];
@@ -194,6 +250,7 @@ export function factsOfItem(item: ManifestItem): ItemFacts {
         region.text + (tail !== '' && !/[.!?;]\s*$/.test(region.text) ? '.' : '') + tail;
       const terminalStart = incompleteTerminalClause(region.text);
       const scan = scanMeasurements(scanned, {
+        numberedMetadata: true,
         continuesSign,
         ...(whole && tail === '' && nextText !== undefined ? { nextText } : {}),
       });
@@ -205,6 +262,29 @@ export function factsOfItem(item: ManifestItem): ItemFacts {
             row: rowIndex,
             span: [region.start + candidate.span[0], region.start + candidate.span[1]],
             kind: candidate.kind,
+          });
+      // R1: numbered metadata (`Note 2`, `Error 2`, `Row 7`) is kept as an INELIGIBLE fact for audit and is never a measurement.
+      for (const candidate of scan.candidates)
+        if (candidate.kind === 'NUMBERED_METADATA' && candidate.span[0] < region.text.length)
+          facts.push({
+            id: `${item.key}:${region.start + candidate.span[0]}`,
+            itemKey: item.key,
+            line: lineOf(row.start),
+            row: rowIndex,
+            span: [region.start + candidate.span[0], region.start + candidate.span[1]],
+            origin: 'EXCERPT_TEXT',
+            metadataField: null,
+            citation,
+            value: scanned.slice(candidate.span[0], candidate.span[1]),
+            unit: '',
+            dimension: null,
+            role: 'METADATA',
+            fieldKind: piped ? 'CELL' : 'PROSE',
+            fieldFamilies: [],
+            lexerStatus: 'ELIGIBLE',
+            integrity: { rowCut: false, textCut: item.textCut, tailOmitted, windowRows: used },
+            admission: 'INELIGIBLE',
+            reason: 'NUMBERED_METADATA',
           });
       const sharedUnit = region.sharedSelUnit
         ? scan.measurements.find((quantity) => quantity.role === 'THRESHOLD')?.unit
@@ -233,6 +313,9 @@ export function factsOfItem(item: ManifestItem): ItemFacts {
           line: lineOf(row.start),
           row: rowIndex,
           span: [region.start + quantity.span[0], region.start + quantity.span[1]] as const,
+          origin: 'EXCERPT_TEXT' as const,
+          metadataField: null,
+          citation,
           value: quantity.value,
           unit: quantity.unit,
           dimension: quantity.dimension,
@@ -290,8 +373,11 @@ export function factsOfItem(item: ManifestItem): ItemFacts {
           continue;
         }
         if (classified.alignedOnly === true) {
-          // The Event field of a row that has only the front of a SEL row cannot be established.
-          if (!alone || shape !== 'UNIT_DECIMAL') {
+          // R1: the Event field of a row that has only the front of a SEL row cannot be established. A compatible unit proves the numeric
+          // SHAPE of a value, not which field of the row it stands in, so such a row grounds nothing. The one structural exception is a
+          // row whose second field is a free-text NAME (`7A | Fan-1-A | 07:16:00 | Voltage | 48 V`): the clock is behind a name column, so
+          // the row is an ordinary table and only a lone unit decimal whose neighbours agree is read (the F15 shape).
+          if (classified.namedSecondField !== true || !alone || shape !== 'UNIT_DECIMAL') {
             record('QUARANTINED', 'EVENT_FIELD_UNRESOLVED', refined);
             continue;
           }
@@ -327,7 +413,7 @@ export function factsOfItem(item: ManifestItem): ItemFacts {
       ? { ...fact, admission: 'INELIGIBLE' as const, reason: 'IDENTIFIER_DECLARED' }
       : fact,
   );
-  return { facts: vetted, unsupported };
+  return { facts: [...vetted, ...metadataFactsOfItem(item, tailOmitted)], unsupported };
 }
 
 /** The ONLY quantities of an item that may ground a generated claim. */

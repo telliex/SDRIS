@@ -116,9 +116,18 @@
  * pipe cell needs ONE role family among the cells that name it (`Address | 48 | Count` names two), and a SEL-fronted row without a date
  * (`7A | 07:16:00 | ...`) grounds only a unit-bearing decimal beside a compatible quantity label, never an id, a count or a hexadecimal value.
  * Rows omitted from the quoted excerpt are recorded (`tailOmitted`) as internal evidence only. Historical stored analyses are not revalidated.
+ *
+ * /24 (AI-01R-F21-C1-R1) closes four source-provenance gaps, again with no published shape change and no new issue code or status: numbered
+ * metadata (`Note 2:`, `Error 2:`, `Row 7`) and timestamps are never measurements and no longer end a retraction search (a row is READ
+ * first, so `The display was reviewed. The reading was invalid. Measured current 3 A.` withholds the earlier reading, and only a row with a
+ * possible measurement ends the window afterwards); `the previous reading was retracted` is a retraction; numeric expressions are owned before
+ * hexadecimal and scientific tokens are masked and across a unit (`0x1 / 4 V`, `1 V * 4 V`) and a dangling sign (`1 / - V`) keeps every
+ * operand out of the index; a SEL-fronted row without a date grounds NOTHING, because a compatible unit proves numeric shape and not field
+ * provenance (the one exception is a row whose second field is a free-text name, `7A | Fan-1-A | 07:16:00 | ...`); and a typed
+ * `occurrenceCount` is a metadata-origin COUNT fact that passes the same admission gate (a malformed count is recorded and grounds nothing).
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/23';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/24';

@@ -180,17 +180,6 @@ function buildScope(items: readonly ManifestItem[]): Scope {
       for (const t of identityTokens(text)) ids.add(normalizeId(t.text));
       for (const w of wordTokens(text)) words.add(normalizeId(w));
     }
-    if (
-      item.evidenceClass === 'SOURCE_OBSERVATION' &&
-      typeof item.attributes.occurrenceCount === 'number'
-    )
-      add(String(item.attributes.occurrenceCount), {
-        source: item,
-        span: null,
-        unit: '',
-        role: 'COUNT',
-        dimension: null,
-      });
     if (item.lines !== null)
       for (let n = item.lines[0]; n <= Math.min(item.lines[1], item.lines[0] + 1000); n += 1)
         lines.add(n);
@@ -596,7 +585,7 @@ export function validateOutput(output: AnalysisOutput, manifest: InputManifest):
                   ))
               ? 'READING'
               : 'UNKNOWN';
-        // A COUNT claim needs an affirmative, unit-less COUNT entry (a typed occurrenceCount or an eligible text count of a cited item):
+        // A COUNT claim needs an affirmative, unit-less COUNT entry (a typed metadata count fact or an eligible text count of a cited item):
         // an entry whose role is UNKNOWN (a record id, a sensor or slot number) never supports it. Conversely a COUNT entry supports
         // only a COUNT claim, so a role-less number cannot borrow it. A reading or threshold always needs affirmative evidence.
         const mismatch =

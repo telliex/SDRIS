@@ -639,10 +639,19 @@ test('F17 WP5: the strict SEL row keeps exactly its event (positive controls)', 
   );
 });
 
+test('F17 WP5 (F21-C1-R1 migration): a numeric id and a clock without a date leave the field identity unresolved', async () => {
+  // Before: `L5: 1 | 07:16:00 | Voltage | 12 V` was VALID as an ordinary table. After: REJECTED, FABRICATED_MEASUREMENT (the front of a SEL row
+  // that lost its date: a compatible unit proves the numeric shape, not the field). The named-table control `Rail | ...` stays VALID below.
+  await rejected(
+    'L5: 1 | 07:16:00 | Voltage | 12 V',
+    'Measured voltage 12 V.',
+    'FABRICATED_MEASUREMENT',
+  );
+});
+
 test('F17 WP5: ordinary tables and plain logs with a clock keep their readings (positive controls)', async () => {
   for (const [source, text] of [
     ['L5: Rail | 07:16:00 | Voltage | 12 V', 'Measured voltage 12 V.'],
-    ['L5: 1 | 07:16:00 | Voltage | 12 V', 'Measured voltage 12 V.'],
     ['L5: kernel | 07:16:00 | Measured voltage 12 V | note', 'Measured voltage 12 V.'],
     [
       'L5: 12 | Memory temperature | 45 C | note | extra | more',

@@ -34,6 +34,9 @@ const factFor = (text: string, value: string, over: Parameters<typeof itemOf>[1]
 };
 const admitted = (text: string, value: string) =>
   admittedQuantities(item(text)).some((q) => q.value === value);
+/** The text span of an excerpt fact (a typed-metadata fact has none). */
+const at = (fact: { readonly span: readonly [number, number] | null }) =>
+  fact.span as readonly [number, number];
 const rejected = async (sections: readonly Section[], claim: string, code?: string, key = 'E2') => {
   const r = await outcome(sections, claim, key);
   assert.equal(
@@ -60,7 +63,7 @@ test('F21 WP-A: a fact records identity, location, quantity, provenance, status,
   assert.equal(volt.itemKey, 'E2');
   assert.equal(volt.line, 5);
   assert.equal(volt.row, 0);
-  assert.equal(text.slice(volt.span[0], volt.span[1]), '24 V');
+  assert.equal(text.slice(at(volt)[0], at(volt)[1]), '24 V');
   assert.deepEqual(
     [
       volt.value,
@@ -78,7 +81,7 @@ test('F21 WP-A: a fact records identity, location, quantity, provenance, status,
   assert.equal(slot.fieldKind, 'CELL');
   assert.deepEqual(slot.fieldFamilies, ['ID_INT']);
   assert.equal(slot.admission, 'ADMITTED');
-  assert.equal(text.slice(slot.span[0], slot.span[1]), '48');
+  assert.equal(text.slice(at(slot)[0], at(slot)[1]), '48');
   assert.deepEqual(volt.integrity, {
     rowCut: false,
     textCut: false,
@@ -120,13 +123,13 @@ test('F21 WP-A: ONE gate: a quantity is in the index exactly when its fact is AD
       assert.equal(f.integrity.rowCut, false, text);
       for (const u of unsupported)
         assert.ok(
-          f.span[1] <= u.span[0] || u.span[1] <= f.span[0],
+          at(f)[1] <= u.span[0] || u.span[1] <= at(f)[0],
           `${text}: ${f.value} overlaps ${u.kind}`,
         );
     }
     for (const f of facts.filter((x) => x.admission !== 'ADMITTED'))
       assert.ok(
-        !index.some((q) => q.span[0] === f.span[0] && q.span[1] === f.span[1]),
+        !index.some((q) => at(q)[0] === at(f)[0] && at(q)[1] === at(f)[1]),
         `${text}: ${f.value}`,
       );
   }
@@ -436,8 +439,14 @@ test('F21 WP-E: positively structured rows keep their capability (plain tables, 
     'The threshold was 50 V.',
   );
   await valid(rows(`L5: ${SEL('Correctable errors count 48')}`), 'The error count was 48.');
-  // a unit-bearing reading cannot be SEL metadata: it stays admitted beside a compatible quantity label in a SEL-fronted row
-  await valid(rows('L5: 7A | 07:16:00 | Voltage | 48 V | note'), 'Measured voltage 48 V.');
+  // F21-C1-R1 (Owner decision): the unit-decimal exception is gone. A compatible unit proves numeric shape, not field provenance, so a
+  // SEL-fronted row with no date grounds nothing; the named-table shape (`7A | Fan-1-A | 07:16:00 | ...`) is the structural exception.
+  await rejected(
+    rows('L5: 7A | 07:16:00 | Voltage | 48 V | note'),
+    'Measured voltage 48 V.',
+    'FABRICATED_MEASUREMENT',
+  );
+  await valid(rows('L5: 7A | Fan-1-A | 07:16:00 | Voltage | 48 V'), 'Measured voltage 48 V.');
   assert.equal(classifyRow('7A | Fan-1-A | 07:16:00 | PS1 | note', 0).kind, 'PLAIN');
   assert.equal(factFor(`L5: ${SEL('Voltage measured 48 V')}`, '48').fieldKind, 'EVENT');
 });

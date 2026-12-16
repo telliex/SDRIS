@@ -543,8 +543,14 @@ test('F19 WP-E: value-naming neighbours and plain tables keep their capability (
   await valid('L5: Rail | 07:16:00 | Voltage | 12 V', 'Measured voltage 12 V.');
   await valid('L5: Run | 2026-1-13 | 10:00:00 | Voltage | 12 V', 'Measured voltage 12 V.');
   await valid('L5: Host | 10:00:00 | Address | 0x2C', 'The device reported 0x2C.');
-  await valid('L5: 7A | 07:16:00 | Voltage | 48 V | note', 'Measured voltage 48 V.');
-  await valid('L5: 7A | 07:16:00 | 48 V | Voltage | note', 'Measured voltage 48 V.');
+  // F21-C1-R1 migration (Engineering Owner decision: a compatible unit proves numeric shape, not field provenance): the SEL-fronted row has a
+  // hexadecimal id and a clock but no date, so its field identity is unresolved. Before: VALID. After: REJECTED, FABRICATED_MEASUREMENT.
+  // The plain-table controls (`Rail | ...`, `Run | 2026-1-13 | ...`, `7A | Fan-1-A | ...`) keep VALID.
+  for (const row of [
+    '7A | 07:16:00 | Voltage | 48 V | note',
+    '7A | 07:16:00 | 48 V | Voltage | note',
+  ])
+    await rejected(`L5: ${row}`, 'Measured voltage 48 V.', 'FABRICATED_MEASUREMENT');
   // F21-C1 migration (Engineering Owner conditionally approved: strict quarantine of SEL-fronted rows whose field roles are unresolved).
   // Fixture `7A | 07:16:00 | Slot | 48 | note`: no date, so `Slot` may be a sensor field and `48` an event field. Before: VALID. After:
   // REJECTED, FABRICATED_MEASUREMENT. The plain-table control below keeps the capability.

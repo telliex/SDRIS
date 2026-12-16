@@ -395,15 +395,93 @@ const RETRACTION_VOCAB = new Set(
 );
 const RETRACTION_WORD =
   /^(?:correction|corrected|retracted|retraction|withdrawn|rescinded|void|voided|invalid|invalidated|rejected|unavailable|unknown|missing|discarded|ignored|bogus|corrupt|corrupted|erroneous|inaccurate|incorrect|wrong|unreliable|faulty|suspect|questionable|dubious|spurious|stale|bad|not|never|no)$/;
+/**
+ * Referent adjectives (R1): `the PREVIOUS reading was retracted` points back at the reading before it. They carry no retraction meaning of
+ * their own (a retraction word is still required) and are not part of the cut-tail prefix rule.
+ */
+const RETRACTION_REFERENT = new Set(['previous', 'prior', 'preceding', 'earlier', 'last', 'above']);
 function isRetractionClause(text: string): boolean {
   if (/\d/.test(text)) return false;
   const words = polarityWords(text);
   return (
     words.length > 0 &&
-    words.every((w) => RETRACTION_VOCAB.has(w)) &&
+    words.every((w) => RETRACTION_VOCAB.has(w) || RETRACTION_REFERENT.has(w)) &&
     words.some((w) => RETRACTION_WORD.test(w))
   );
 }
+/**
+ * Numbered metadata (R1). A finite set of labels that put an ORDINAL or an identifier number next to a word (`Note 2`, `Error 2`, `Row 7`,
+ * `Step 3`), and clock times and ISO dates, are metadata: they are not measurements, they do not end a retraction search and they never
+ * ground a claim. A label with a unit or a count noun (`Errors 2`, `Note 2 V`) is NOT covered: only the singular label directly before the
+ * number. Anything else with a digit stays a possible new measurement.
+ */
+export const ORDINAL_LABELS = [
+  'note',
+  'error',
+  'err',
+  'warning',
+  'warn',
+  'step',
+  'row',
+  'line',
+  'item',
+  'entry',
+  'record',
+  'event',
+  'case',
+  'test',
+  'run',
+  'trial',
+  'attempt',
+  'section',
+  'page',
+  'ref',
+  'ticket',
+  'issue',
+  'footnote',
+] as const;
+const labelNumber = (labels: readonly string[]) =>
+  new RegExp(`\\b(?:${labels.join('|')})\\s*(?:#|no\\.?\\s*)?\\d{1,9}\\)?:?`, 'gi');
+// `record` and `event` numbers keep the identifier rules that already govern them (`Record 12` is a number that exists but is no count), so
+// the SOURCE mask leaves them alone; the retraction search still steps over them.
+const LABEL_NUMBER = labelNumber(ORDINAL_LABELS.filter((l) => l !== 'record' && l !== 'event'));
+const LABEL_NUMBER_ALL = labelNumber(ORDINAL_LABELS);
+/** A unit (or a decimal or clock continuation) right after the number makes it a measurement, not an ordinal. Case-sensitive on purpose. */
+const UNIT_AHEAD =
+  /^(?:[.:]\d|\s*(?:[kKmMGTµμ]?(?:V|A|W|Hz|Ω|B|s|C|F)|%|°|rpm|RPM|[Oo]hms?|[Vv]olts?|[Aa]mps?|[Ww]atts?|[Dd]egrees?|[KMGT]iB)(?![A-Za-z]))/;
+/** Every numbered-metadata occurrence of `text` (already NFKC-normalised): the whole `Note 2:` label and the offset of its digits. */
+export function numberedMetadata(
+  text: string,
+  all = false,
+): {
+  readonly index: number;
+  readonly length: number;
+  readonly digits: readonly [number, number];
+}[] {
+  const found: { index: number; length: number; digits: readonly [number, number] }[] = [];
+  for (const m of text.matchAll(all ? LABEL_NUMBER_ALL : LABEL_NUMBER)) {
+    const digits = /\d{1,9}/.exec(m[0]);
+    if (digits === null) continue;
+    const numEnd = m.index + digits.index + digits[0].length;
+    if (UNIT_AHEAD.test(text.slice(numEnd))) continue;
+    found.push({
+      index: m.index,
+      length: m[0].length,
+      digits: [m.index + digits.index, numEnd],
+    });
+  }
+  return found;
+}
+const TIMESTAMP =
+  /\b\d{4}-\d{1,2}-\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?\b|\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\b/g;
+/** The text with numbered metadata and timestamps removed: what is left shows whether the text holds a number that could be a measurement. */
+export function stripMetadataNumerals(text: string): string {
+  let out = text.normalize('NFKC');
+  for (const m of numberedMetadata(out, true).reverse())
+    out = out.slice(0, m.index) + ' ' + out.slice(m.index + m.length);
+  return out.replace(TIMESTAMP, ' ');
+}
+
 /** The retraction window: after the candidate's sentence, up to two NEUTRAL sentences and then the retraction sentence (three sentences examined). */
 const RETRACTION_WINDOW = 3;
 const RETRACTION_WORDS = [...RETRACTION_VOCAB];
@@ -724,7 +802,8 @@ function isPlusOperator(m: string, j: number): boolean {
 }
 /** The index of the numeral that follows the run of connectors and operators that starts at `i` and holds an operator, or -1. */
 function operandAfter(m: string, i: number): number {
-  let j = i;
+  // R1: a unit written right after the left operand (`1 V * 4`, `1 MT/s / 4`) does not detach it from the operator.
+  let j = i + unitAfter(m.slice(i, i + 24)).length;
   let operator = false;
   while (j < m.length) {
     const c = m[j] as string;
@@ -744,7 +823,14 @@ function operandBefore(m: string, i: number): number {
     else if (!CONNECTOR_CHAR.test(c)) break;
     j -= 1;
   }
-  return operator && isDigitChar(m[j]) ? j + 1 : -1;
+  if (!operator) return -1;
+  if (isDigitChar(m[j])) return j + 1;
+  // R1: the left operand may carry a unit (`1 V * 4`): look back over at most one short unit word to its numeral.
+  const end = j + 1;
+  let k = j;
+  while (k >= 0 && end - k <= 12 && !isDigitChar(m[k]) && /[A-Za-z°µμΩ%/\s]/.test(m[k] as string))
+    k -= 1;
+  return isDigitChar(m[k]) && unitAfter(m.slice(k + 1, end)).length === end - (k + 1) ? k + 1 : -1;
 }
 function expressionSeeds(m: string): [number, number][] {
   const out: [number, number][] = [];
@@ -784,9 +870,11 @@ function danglingSeeds(m: string): [number, number][] {
     if (j >= m.length || !(OPERATOR_CHARS.has(m[j] as string) || isPlusOperator(m, j))) continue;
     const operatorAt = j;
     j += 1;
-    while (j < m.length && /\s/.test(m[j] as string)) j += 1;
-    if (j < m.length && /[\d([{+-]/.test(m[j] as string)) continue;
-    out.push([first, operatorAt + 1]);
+    // Signs and opening brackets after the operator are skipped: an operand must still follow them (`1 / - V` has none).
+    let k = j;
+    while (k < m.length && /[\s([{+-]/.test(m[k] as string)) k += 1;
+    if (isDigitChar(m[k])) continue;
+    out.push([first, Math.max(operatorAt + 1, k)]);
   }
   return out;
 }
@@ -1003,6 +1091,12 @@ export interface ScanOptions {
    * as date metadata (`SCHEDULED_DATE`) and masked, so its component numbers neither ground nor fail; every other number is checked.
    */
   readonly scheduleDates?: boolean;
+  /**
+   * SOURCE text only (R1): a bare number behind an ordinal label (`Note 2`, `Error 2`, `Row 7`) is numbered metadata. It is masked, recorded as
+   * a NON_MEASUREMENT `NUMBERED_METADATA` candidate, and so neither a measurement nor a boundary of the retraction search. The claim side keeps
+   * its own reading of such words.
+   */
+  readonly numberedMetadata?: boolean;
   /** The text continues a previous row that ended in a sign: a number that opens this text has an unknown sign. */
   readonly continuesSign?: boolean;
   /**
@@ -1030,7 +1124,7 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
 
   // 1. Recognised identifiers are masked at the same offsets (never read as numbers) and recorded as NON_MEASUREMENT.
   let masked = text;
-  const hexes = [...text.matchAll(HEX)];
+  let hexes = [...text.matchAll(HEX)];
   masked = mask(masked, HEX);
   for (const [pattern, kind] of [
     [PCI_ADDRESS, 'PCI_ADDRESS'],
@@ -1087,15 +1181,35 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
     }
     masked = mask(masked, pattern);
   }
+  if (options.numberedMetadata === true)
+    for (const m of numberedMetadata(masked)) {
+      const [start, end] = m.digits;
+      candidate('NON_MEASUREMENT', 'NUMBERED_METADATA', start, end, 'NONE', ELIGIBLE);
+      // The whole label (`Note 2:`) is blanked: it is not a cue, and the sentence that follows it is read on its own.
+      masked = masked.slice(0, m.index) + ' '.repeat(m.length) + masked.slice(m.index + m.length);
+    }
   // Ownership BEFORE masking (AI-01R-F21-C1). A scientific literal is a numeral for expression recognition, so `1e3 / 4 V` is ONE
   // expression and `4` is never released as an independent quantity when the literal is masked. Expressions are recognised on a view
   // in which each scientific literal is a run of digits; a literal inside an expression is owned by it (not masked, not a separate
   // candidate), and a standalone literal is consumed whole (unsupported) so neither `24` nor an `e3` remainder is read on its own.
-  const expressionView = masked.replace(SCIENTIFIC, (m) => '9'.repeat(m.length));
+  // A hexadecimal literal is a numeral for recognition too (`0x1 / 4 V`): it was masked above, so its text is restored in the VIEW only.
+  let restored = masked;
+  for (const h of hexes)
+    restored = restored.slice(0, h.index) + h[0] + restored.slice(h.index + h[0].length);
+  const expressionView = restored
+    .replace(HEX, (m) => '9'.repeat(m.length))
+    .replace(SCIENTIFIC, (m) => '9'.repeat(m.length));
   const expressions: [number, number][] = [
     ...expressionSeeds(expressionView),
     ...danglingSeeds(expressionView),
   ];
+  // A hexadecimal literal inside an expression is owned by it: it is un-masked for the lexeme and is not a standalone hex candidate.
+  hexes = hexes.filter((h) => {
+    const end = h.index + h[0].length;
+    if (!expressions.some(([from, to]) => from < end && h.index < to)) return true;
+    masked = masked.slice(0, h.index) + h[0] + masked.slice(end);
+    return false;
+  });
   for (const m of masked.matchAll(SCIENTIFIC)) {
     const end = m.index + m[0].length;
     if (expressions.some(([from, to]) => from < end && m.index < to)) continue;
@@ -1529,7 +1643,9 @@ export function scanMeasurements(input: string, options: ScanOptions = {}): Meas
       if (retraction === null && following.trim() !== '') {
         const later = laterSentences(masked.slice(hardEnd));
         const sentences = later.length > 0 ? later : [following];
-        for (const sentence of sentences.slice(0, RETRACTION_WINDOW)) {
+        for (const raw of sentences.slice(0, RETRACTION_WINDOW)) {
+          // Numbered metadata and timestamps neither retract nor end the search: only a number that could be a measurement does.
+          const sentence = stripMetadataNumerals(raw);
           if (isRetractionClause(sentence)) {
             retraction = 'UNAVAILABLE_READING';
             break;

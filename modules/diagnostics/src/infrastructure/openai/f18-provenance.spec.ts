@@ -635,8 +635,14 @@ test('F18 WP-E: positive controls keep their capability, for every role where th
     'The device read 4890 MB on DIMM_A1.',
   );
   await valid('L5: Host | 10:00:00 | Memory error count 45 | ok', 'The memory count was 45.');
-  // A unit-bearing reading alone in its own cell of an aligned-only row beside a compatible quantity label still grounds.
-  await valid('L5: 7A | 07:16:00 | Voltage | 48 V | Discrete', 'Measured voltage 48 V.');
+  // F21-C1-R1 migration (Engineering Owner decision: a compatible unit proves numeric shape, not field provenance): the SEL-fronted row has a
+  // hexadecimal id and a clock but no date, so its field identity is unresolved. Before: VALID. After: REJECTED, FABRICATED_MEASUREMENT.
+  // The plain-table controls (`Rail | ...`, `Run | 2026-1-13 | ...`, `7A | Fan-1-A | ...`) keep VALID.
+  await rejected(
+    'L5: 7A | 07:16:00 | Voltage | 48 V | Discrete',
+    'Measured voltage 48 V.',
+    'FABRICATED_MEASUREMENT',
+  );
   // F21-C1 migration (Engineering Owner conditionally approved: strict quarantine of SEL-fronted rows whose field roles are unresolved).
   // Fixture: a hexadecimal id and a clock open the row but there is no date, so `Memory error count` may be a sensor field and `45` an
   // event field or a record number: no field role is proven. Before: VALID (role-less number). After: REJECTED, FABRICATED_MEASUREMENT.
