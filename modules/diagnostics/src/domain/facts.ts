@@ -373,18 +373,12 @@ export function factsOfItem(item: ManifestItem): ItemFacts {
           continue;
         }
         if (classified.alignedOnly === true) {
-          // R1: the Event field of a row that has only the front of a SEL row cannot be established. A compatible unit proves the numeric
-          // SHAPE of a value, not which field of the row it stands in, so such a row grounds nothing. The one structural exception is a
-          // row whose second field is a free-text NAME (`7A | Fan-1-A | 07:16:00 | Voltage | 48 V`): the clock is behind a name column, so
-          // the row is an ordinary table and only a lone unit decimal whose neighbours agree is read (the F15 shape).
-          if (classified.namedSecondField !== true || !alone || shape !== 'UNIT_DECIMAL') {
-            record('QUARANTINED', 'EVENT_FIELD_UNRESOLVED', refined);
-            continue;
-          }
-          if (!kindsAgree(region.text, quantity.span, shape, quantity.unit)) {
-            record('QUARANTINED', 'FIELD_ROLE_UNPROVEN', refined);
-            continue;
-          }
+          // R1/R2: the Event field of a row that has only the front of a SEL row (an id, a clock, three more cells, no date) cannot be
+          // established. A compatible unit proves the numeric SHAPE of a value, not which field of the row it stands in, and a
+          // component-looking second field (`Fan-1-A`, `PS1`) is not positive structural provenance either: such a row grounds nothing.
+          // (R1 kept an exception for a free-text second field; the Engineering Owner withdrew it in R2.)
+          record('QUARANTINED', 'EVENT_FIELD_UNRESOLVED', refined);
+          continue;
         } else if (
           /^0x/i.test(quantity.value) &&
           alone &&

@@ -40,12 +40,6 @@ export interface ClassifiedRow {
    * in its own pipe cell may supply a reading, a threshold or a reference; a number embedded in a field supplies none of them.
    */
   readonly alignedOnly?: boolean;
-  /**
-   * R1. Only on an `alignedOnly` row: the field after the id is FREE TEXT (a name such as `Fan-1-A`), not a date, a clock, a placeholder or
-   * empty. The clock then stands behind a name column, so the row is an ordinary table that happens to start with a hexadecimal id; with a
-   * clock, a date, a placeholder or nothing in that slot the row is the front of a SEL row that lost a column and its fields stay unresolved.
-   */
-  readonly namedSecondField?: boolean;
 }
 
 export interface SourceRow {
@@ -256,17 +250,7 @@ export function classifyRow(row: string, start: number): ClassifiedRow {
     return {
       kind: 'PLAIN',
       regions: [{ text: row, start }],
-      ...(alignedOnly
-        ? {
-            alignedOnly,
-            namedSecondField:
-              dateField !== '' &&
-              !clockLike(dateField) &&
-              !dateLike(dateField) &&
-              !/#\s*0x/i.test(dateField) &&
-              !DATE_PLACEHOLDER.test(dateField),
-          }
-        : {}),
+      ...(alignedOnly ? { alignedOnly } : {}),
     };
   }
   const metadata: QuantityRegion = { text: row, start, role: 'METADATA' };

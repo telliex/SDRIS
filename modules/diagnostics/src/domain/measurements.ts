@@ -440,8 +440,29 @@ export const ORDINAL_LABELS = [
   'issue',
   'footnote',
 ] as const;
+/**
+ * R2: identifier and revision labels. They are headers only at the START of a sentence or row (`Id 2: display reviewed`): in the middle of a
+ * sentence (`Record ID 2 was logged`) the existing identifier rules keep governing them.
+ */
+export const HEADER_LABELS = ['id', 'index', 'seq', 'rev', 'revision'] as const;
+/**
+ * The header grammar (R2), finite: LABEL [`#` | `no.`] NUMBER [`(` REVISION-LABEL NUMBER `)`] [`)`] [`:` | `;`]. The revision parenthetical
+ * (`Note 2 (rev 3):`) is part of the header; the terminator is a colon or a semicolon. Nothing else is a header: an unknown label, a label
+ * with a unit or a decimal after the number, and a count noun (`Errors 2`) are not covered.
+ */
 const labelNumber = (labels: readonly string[]) =>
-  new RegExp(`\\b(?:${labels.join('|')})\\s*(?:#|no\\.?\\s*)?\\d{1,9}\\)?:?`, 'gi');
+  new RegExp(
+    `\\b(?:${labels.join('|')})\\s*(?:#|no\\.?\\s*)?\\d{1,9}(?:\\s*\\(\\s*(?:rev|revision|ver|version|v)\\.?\\s*\\d{1,9}\\s*\\))?\\)?[:;]?`,
+    'gi',
+  );
+/**
+ * A bare `#N` identifier is a header only at the START of a sentence or row (`#2: display reviewed`), is not followed by a word character
+ * (`#0x1F` and `#2A` are identifiers of their own) and is subject to the same unit guard. The capture group is the header itself.
+ */
+const HASH_HEADER = new RegExp(
+  `(?:^|[.!?;]\\s+|\\n\\s*)((?:#|\\b(?:${HEADER_LABELS.join('|')})\\s*(?:#|no\\.?\\s*)?)\\d{1,9}(?![\\w.])(?:\\s*\\(\\s*(?:rev|revision|ver|version|v)\\.?\\s*\\d{1,9}\\s*\\))?\\)?[:;]?)`,
+  'gi',
+);
 // `record` and `event` numbers keep the identifier rules that already govern them (`Record 12` is a number that exists but is no count), so
 // the SOURCE mask leaves them alone; the retraction search still steps over them.
 const LABEL_NUMBER = labelNumber(ORDINAL_LABELS.filter((l) => l !== 'record' && l !== 'event'));
@@ -459,18 +480,24 @@ export function numberedMetadata(
   readonly digits: readonly [number, number];
 }[] {
   const found: { index: number; length: number; digits: readonly [number, number] }[] = [];
-  for (const m of text.matchAll(all ? LABEL_NUMBER_ALL : LABEL_NUMBER)) {
-    const digits = /\d{1,9}/.exec(m[0]);
-    if (digits === null) continue;
-    const numEnd = m.index + digits.index + digits[0].length;
-    if (UNIT_AHEAD.test(text.slice(numEnd))) continue;
-    found.push({
-      index: m.index,
-      length: m[0].length,
-      digits: [m.index + digits.index, numEnd],
-    });
+  const add = (index: number, matched: string) => {
+    const digits = /\d{1,9}/.exec(matched);
+    if (digits === null) return;
+    const numEnd = index + digits.index + digits[0].length;
+    if (UNIT_AHEAD.test(text.slice(numEnd))) return;
+    found.push({ index, length: matched.length, digits: [index + digits.index, numEnd] });
+  };
+  for (const m of text.matchAll(all ? LABEL_NUMBER_ALL : LABEL_NUMBER)) add(m.index, m[0]);
+  for (const m of text.matchAll(HASH_HEADER)) {
+    const header = m[1] as string;
+    add(m.index + m[0].length - header.length, header);
   }
-  return found;
+  found.sort((a, b) => a.index - b.index);
+  // Overlapping hits (a label inside another header) keep the first, so a blanked range is never blanked twice.
+  return found.filter(
+    (h, i) =>
+      i === 0 || h.index >= (found[i - 1] as typeof h).index + (found[i - 1] as typeof h).length,
+  );
 }
 const TIMESTAMP =
   /\b\d{4}-\d{1,2}-\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?\b|\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\b/g;
@@ -786,7 +813,35 @@ const OPERATOR_CHARS = new Set(
 const CONNECTOR_CHAR = new RegExp(String.raw`[\s()[\]{}+\-${String.fromCodePoint(0xfffd)}]`);
 const isDigitChar = (c: string | undefined): boolean => c !== undefined && c >= '0' && c <= '9';
 const NUMERAL = /\d+(?:[.,]\d+)*/y;
-/** `x` or `X` between two digits (`1 x 4`, `1x4`) is a multiplication sign; anywhere else it is a letter. */
+/**
+ * The length of a unit written right after a numeral at `i`: a plain unit (` V`) or a bracketed one (` [V]`, `(V)`, R2). Brackets around a
+ * unit are a supported spelling for OWNERSHIP only: they let the numeral stay attached to the operator behind them; the unit itself is
+ * still read by the existing unit rules, and a connected expression is withheld whole either way.
+ */
+function unitLength(m: string, i: number): number {
+  const rest = m.slice(i, i + 24);
+  const plain = unitAfter(rest).length;
+  const bracketed = /^\s*[[(]\s*/.exec(rest);
+  if (bracketed === null) return plain;
+  const unit = unitAfter(rest.slice(bracketed[0].length));
+  const closing = /^\s*[\])]/.exec(rest.slice(bracketed[0].length + unit.length));
+  return unit.length > 0 && closing !== null
+    ? bracketed[0].length + unit.length + closing[0].length
+    : plain;
+}
+/** True when the text before `end` is a numeral followed only by one unit (`1 V`, `1 [V]`): the left operand of an operator written after it. */
+function numeralThenUnit(m: string, end: number): boolean {
+  for (let k = end - 1; k >= 0 && end - k <= 16; k -= 1) {
+    if (!isDigitChar(m[k])) continue;
+    const rest = m.slice(k + 1, end);
+    return rest === '' || unitLength(rest, 0) === rest.length;
+  }
+  return false;
+}
+/**
+ * `x` or `X` between two operands (`1 x 4`, `1x4`, `1 V x 4 V`) is a multiplication sign; anywhere else it is a letter. The left operand
+ * may carry one unit (R2): `1 V x 4` is an expression exactly like `1 x 4`.
+ */
 function isTimesSign(m: string, j: number): boolean {
   const c = m[j];
   if (c !== 'x' && c !== 'X') return false;
@@ -794,16 +849,21 @@ function isTimesSign(m: string, j: number): boolean {
   while (before >= 0 && /[\s)\]}]/.test(m[before] as string)) before -= 1;
   let after = j + 1;
   while (after < m.length && /[\s([{+-]/.test(m[after] as string)) after += 1;
-  return isDigitChar(m[before]) && isDigitChar(m[after]);
+  if (!isDigitChar(m[after])) return false;
+  if (isDigitChar(m[before])) return true;
+  let trimmed = j;
+  while (trimmed > 0 && /\s/.test(m[trimmed - 1] as string)) trimmed -= 1;
+  return numeralThenUnit(m, trimmed);
 }
 /** A `+` written between spaces is an addition operator; a sign attached to its number (`+5`) is not (AI-01R-F21-C1). */
 function isPlusOperator(m: string, j: number): boolean {
-  return m[j] === '+' && /\s/.test(m[j - 1] ?? '') && /\s/.test(m[j + 1] ?? '');
+  // R2: the end of the text counts as the space after it (`4 V +` cut right after the operator is an incomplete expression).
+  return m[j] === '+' && /\s/.test(m[j - 1] ?? '') && /\s/.test(m[j + 1] ?? ' ');
 }
 /** The index of the numeral that follows the run of connectors and operators that starts at `i` and holds an operator, or -1. */
 function operandAfter(m: string, i: number): number {
   // R1: a unit written right after the left operand (`1 V * 4`, `1 MT/s / 4`) does not detach it from the operator.
-  let j = i + unitAfter(m.slice(i, i + 24)).length;
+  let j = i + unitLength(m, i);
   let operator = false;
   while (j < m.length) {
     const c = m[j] as string;
@@ -825,12 +885,15 @@ function operandBefore(m: string, i: number): number {
   }
   if (!operator) return -1;
   if (isDigitChar(m[j])) return j + 1;
-  // R1: the left operand may carry a unit (`1 V * 4`): look back over at most one short unit word to its numeral.
-  const end = j + 1;
-  let k = j;
-  while (k >= 0 && end - k <= 12 && !isDigitChar(m[k]) && /[A-Za-z°µμΩ%/\s]/.test(m[k] as string))
-    k -= 1;
-  return isDigitChar(m[k]) && unitAfter(m.slice(k + 1, end)).length === end - (k + 1) ? k + 1 : -1;
+  // R1/R2: the left operand may carry a unit (`1 V * 4`, `1 [V] * 4`): look back over at most one short unit to its numeral.
+  let end = j + 1;
+  while (end < m.length && /[\])]/.test(m[end] as string)) end += 1;
+  for (let k = j; k >= 0 && end - k <= 16; k -= 1) {
+    if (!isDigitChar(m[k])) continue;
+    const rest = m.slice(k + 1, end);
+    return unitLength(rest, 0) === rest.length ? k + 1 : -1;
+  }
+  return -1;
 }
 function expressionSeeds(m: string): [number, number][] {
   const out: [number, number][] = [];
@@ -866,6 +929,8 @@ function danglingSeeds(m: string): [number, number][] {
     const first = numeral.index;
     if (first > 0 && /[\w./]/.test(m[first - 1] as string)) continue;
     let j = first + numeral[0].length;
+    // R2: a unit written between the numeral and its operator (`1 V / -`) does not detach the operator.
+    j += unitLength(m, j);
     while (j < m.length && /\s/.test(m[j] as string)) j += 1;
     if (j >= m.length || !(OPERATOR_CHARS.has(m[j] as string) || isPlusOperator(m, j))) continue;
     const operatorAt = j;

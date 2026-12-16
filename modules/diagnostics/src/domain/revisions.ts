@@ -123,11 +123,18 @@
  * possible measurement ends the window afterwards); `the previous reading was retracted` is a retraction; numeric expressions are owned before
  * hexadecimal and scientific tokens are masked and across a unit (`0x1 / 4 V`, `1 V * 4 V`) and a dangling sign (`1 / - V`) keeps every
  * operand out of the index; a SEL-fronted row without a date grounds NOTHING, because a compatible unit proves numeric shape and not field
- * provenance (the one exception is a row whose second field is a free-text name, `7A | Fan-1-A | 07:16:00 | ...`); and a typed
+ * provenance (R1 kept one exception for a free-text second field; /25 withdraws it); and a typed
  * `occurrenceCount` is a metadata-origin COUNT fact that passes the same admission gate (a malformed count is recorded and grounds nothing).
+ *
+ * /25 (AI-01R-F21-C1-R2) closes three remaining source-provenance gaps, again with no published shape change and no new issue code or status:
+ * the metadata header grammar is finite and covers a semicolon terminator, a revision parenthetical (`Note 2 (rev 3):`) and the sentence-start
+ * headers `Id 2:`, `#2:` and `Rev 3:`, so a header row neither grounds a reading nor ends a retraction search; a unit between an operand and
+ * its operator (`1 V x 4 V`, `1 V / -`, `1 [V] / 4 V`) keeps the whole expression one unsupported lexeme and releases no operand, and a
+ * dangling `+` at the end of the text is incomplete; and the R1 exception for a free-text second field (`7A | Fan-1-A | 07:16:00 | Voltage |
+ * 48 V`) is withdrawn by Owner decision, so every dateless SEL-fronted row grounds nothing.
  */
 export const PROMPT_REVISION = 'sdris-ai-prompt/4';
 export const OUTPUT_SCHEMA_REVISION = 'sdris.ai-analysis-output/2';
 export const RESULT_SCHEMA_REVISION = 'sdris.ai-analysis-record/6';
 export const MANIFEST_REVISION = 'sdris.ai-input-manifest/5';
-export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/24';
+export const VALIDATION_RULES_REVISION = 'sdris-ai-validation/25';
